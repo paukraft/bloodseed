@@ -1,0 +1,66 @@
+/// `java.util.Random`, which Minecraft uses for terrain and caves. Only the low 48 bits of a seed count.
+namespace bloodseed.java_random
+
+const A: u64 = 0x5deece66d
+const C: u64 = 11
+const MASK: u64 = (1 << 48) - 1
+
+@derive(Copy)
+pub struct Random { pub state: u64 }
+
+@inline(always)
+pub fn Random.new(seed: u64) -> Random { Random { state: (seed ^ A) & MASK } }
+
+@inline(always) @overflow(wrap)
+pub fn Random.next(mut r: Random, bits: u64) -> i32 {
+    r.state = (r.state * A + C) & MASK
+    (r.state >> (48 - bits)).to_u32().to_i32()
+}
+
+@inline(always)
+pub fn Random.int(mut r: Random) -> i32 { r.next(32) }
+
+/// A number from 0 to `n - 1`.
+@inline(always) @overflow(wrap)
+pub fn Random.below(mut r: Random, n: i32) -> i32 {
+    let bits = r.next(31)
+    if n & (n - 1) == 0 { return ((n.to_i64() * bits.to_i64()) >> 31).to_i32() }
+    let v = bits % n
+    while bits - v + (n - 1) < 0 {
+        bits = r.next(31)
+        v = bits % n
+    }
+    v
+}
+
+@inline(always) @overflow(wrap)
+pub fn Random.long(mut r: Random) -> u64 {
+    let high = r.next(32).to_i64()
+    ((high << 32) + r.next(32).to_i64()).to_u64()
+}
+
+@inline(always)
+pub fn Random.float(mut r: Random) -> f32 { r.next(24).to_f32() * 5.9604645e-8 }
+
+@inline(always)
+pub fn Random.double(mut r: Random) -> f64 {
+    let high = r.next(26).to_i64()
+    ((high << 27) + r.next(27).to_i64()).to_f64() * 1.1102230246251565e-16
+}
+
+/// As if `n` numbers had been drawn.
+@overflow(wrap)
+pub fn Random.skip(mut r: Random, n: u64) {
+    let (mul, add, by, to): (u64, u64, u64, u64) = (1, 0, A, C)
+    let left = n
+    while left > 0 {
+        if left & 1 == 1 {
+            mul = mul * by
+            add = add * by + to
+        }
+        to = (by + 1) * to
+        by = by * by
+        left >>= 1
+    }
+    r.state = (r.state * mul + add) & MASK
+}

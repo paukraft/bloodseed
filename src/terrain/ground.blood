@@ -1,0 +1,55 @@
+/// The raw ground of 1.16 and 1.17: stone, water up to the sea level, and air. Between the densities of
+/// `bloodseed.density` the ground is mixed, and stone is where it is above zero.
+namespace bloodseed.ground
+
+/// Blocks between two densities.
+const WIDE: u64 = 4
+const HIGH: u64 = 8
+const LEVELS: u64 = bloodseed.density.LEVELS
+/// Columns of density along one side of a chunk, and biomes, two more on each side.
+const SIDE: u64 = 5
+const BIOMES: u64 = 9
+
+pub struct Ground {
+    pub noise: bloodseed.density.Density
+    biomes: bloodseed.fine.Maker
+    seed: u64
+    /// The biomes around the chunk, `BIOMES` by `BIOMES` cells of 4 blocks from two cells outside on.
+    pub grid: bloodseed.gen.Grid
+    /// Densities, column by column from the bottom.
+    density: Vec<f64>
+}
+
+pub fn Ground.new(seed: u64) -> Ground fails { bloodseed.version.UnknownLayer } {
+    Ground { noise: bloodseed.density.Density.new(seed), biomes: bloodseed.fine.Maker.new(.V1_16, "full:4")?, seed, grid: bloodseed.gen.Grid {}, density: Vec.filled(SIDE * SIDE * LEVELS, 0.0) }
+}
+
+/// Fills a chunk with stone, water and air.
+pub fn Ground.fill(mut g: Ground, x: i64, z: i64, mut c: bloodseed.chunk.Chunk) {
+    c.x = x
+    c.z = z
+    g.biomes.fill(g.seed, x * 4 - 2, z * 4 - 2, BIOMES, BIOMES, mut g.grid)
+    for i in 0..SIDE { for j in 0..SIDE {
+        let at = (i * SIDE + j) * LEVELS
+        g.noise.column(g.grid, x * 4 + i.to_i64(), z * 4 + j.to_i64(), i, j, mut g.density[at..at + LEVELS])
+    } }
+    for i in 0..4u64 { for j in 0..4u64 {
+        let (a, b) = ((i * SIDE + j) * LEVELS, ((i + 1) * SIDE + j) * LEVELS)
+        for k in 0..LEVELS - 1 {
+            let d: [f64; 8] = [g.density[a + k], g.density[a + LEVELS + k], g.density[b + k], g.density[b + LEVELS + k], g.density[a + k + 1], g.density[a + LEVELS + k + 1], g.density[b + k + 1], g.density[b + LEVELS + k + 1]]
+            for dy in 0..HIGH {
+                let t = dy.to_f64() / 8.0
+                let (nw, sw, ne, se) = (bloodseed.noise.mix(t, d[0], d[4]), bloodseed.noise.mix(t, d[1], d[5]), bloodseed.noise.mix(t, d[2], d[6]), bloodseed.noise.mix(t, d[3], d[7]))
+                let y = k * HIGH + dy
+                for dx in 0..WIDE {
+                    let u = dx.to_f64() / 4.0
+                    let (north, south) = (bloodseed.noise.mix(u, nw, ne), bloodseed.noise.mix(u, sw, se))
+                    for dz in 0..WIDE {
+                        let v = bloodseed.noise.mix(dz.to_f64() / 4.0, north, south)
+                        c.blocks[bloodseed.chunk.at(i * WIDE + dx, y, j * WIDE + dz)] = if v > 0.0 { bloodseed.blocks.STONE } else if y < 63 { bloodseed.blocks.WATER } else { bloodseed.blocks.AIR }
+                    }
+                }
+            }
+        }
+    } }
+}

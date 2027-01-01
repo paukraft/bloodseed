@@ -1,0 +1,88 @@
+/// How dense the ground of 1.16 and 1.17 is, every 4 x 8 x 4 blocks: noise, and how high the biomes around want it.
+namespace bloodseed.density
+
+/// Densities in a column.
+pub const LEVELS: u64 = 33
+
+/// Minecraft stretches the noise by this much, and wraps the main noise tighter.
+const ACROSS: f64 = 684.412 * 0.9999999814507745
+const ACROSS_MAIN: f64 = ACROSS / 80.0
+const UP_MAIN: f64 = ACROSS / 160.0
+
+/// The noise of one world.
+pub struct Density {
+    low: bloodseed.noise.Octaves
+    high: bloodseed.noise.Octaves
+    main: bloodseed.noise.Octaves
+    pub surface: bloodseed.noise.Octaves
+    depth: bloodseed.noise.Octaves
+}
+
+pub fn Density.new(seed: u64) -> Density {
+    let r = bloodseed.java_random.Random.new(seed)
+    let low = bloodseed.noise.Octaves.new(mut r, 16)
+    let high = bloodseed.noise.Octaves.new(mut r, 16)
+    let main = bloodseed.noise.Octaves.new(mut r, 8)
+    let surface = bloodseed.noise.Octaves.new(mut r, 4)
+    r.skip(2620)
+    Density { low, high, main, surface, depth: bloodseed.noise.Octaves.new(mut r, 16) }
+}
+
+/// How much a biome counts at a distance of up to two cells.
+const NEAR: [[f32; 5]; 5] = weights()
+
+fn weights() -> [[f32; 5]; 5] {
+    let out: [[f32; 5]; 5] = [[0.0; 5]; 5]
+    for j in 0..5u64 { for i in 0..5u64 {
+        let (x, z) = (i.to_f32() - 2.0, j.to_f32() - 2.0)
+        out[j][i] = 10.0 / std.f64.sqrt((x * x + z * z + 0.2).to_f64()).to_f32()
+    } }
+    out
+}
+
+/// The densities of the column at cell (`x`, `z`) of 4 blocks. `i` and `j` are its place in `grid`, two cells from the corner.
+pub fn Density.column(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64, i: u64, j: u64, mut out: [f64]) {
+    let (scale, depth, all): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let here = bloodseed.climate.OF[grid.at(i + 2, j + 2).to_u64()].depth
+    for a in 0..5u64 { for b in 0..5u64 {
+        let c = bloodseed.climate.OF[grid.at(i + a, j + b).to_u64()]
+        let half: f32 = if c.depth > here { 0.5 } else { 1.0 }
+        let w = half * NEAR[b][a] / (c.depth + 2.0)
+        scale += c.scale * w
+        depth += c.depth * w
+        all += w
+    } }
+    let lift = (depth / all * 0.5 - 0.125).to_f64() * 0.265625
+    let steep = 96.0 / (scale / all * 0.9 + 0.1).to_f64()
+    let rough = g.depth.height((x * 200).to_f64(), (z * 200).to_f64(), 1.0, 0.0)
+    let r = (if rough < 0.0 { -rough * 0.3 } else { rough }) * 24.575625 - 2.0
+    let bump = if r < 0.0 { r * 0.009486607142857142 } else { std.num.min(r, 1.0) * 0.006640625 }
+    for y in 0..LEVELS {
+        let d = g.noise(x, y.to_i64(), z)
+        let t = 1.0 - y.to_f64() * 2.0 / 32.0 + bump
+        let s = ((t * 1.0 + -0.46875) + lift) * steep
+        d = if s > 0.0 { d + s * 4.0 } else { d + s }
+        // The top of the world fades out.
+        d = bloodseed.noise.mix_inside(-10.0, d, (32.0 - y.to_f64() - 0.0) / 3.0)
+        out[y] = d
+    }
+}
+
+/// The noise at a point: between a low and a high one, where the main noise says.
+fn Density.noise(g: Density, x: i64, y: i64, z: i64) -> f64 {
+    let (low, high, main, n): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 1.0)
+    let (fx, fy, fz) = (x.to_f64(), y.to_f64(), z.to_f64())
+    for k in 0..16u64 {
+        let (a, b, c) = (bloodseed.noise.wrap(fx * ACROSS * n), bloodseed.noise.wrap(fy * ACROSS * n), bloodseed.noise.wrap(fz * ACROSS * n))
+        let step = ACROSS * n
+        low += g.low.list[k].perlin(a, b, c, step, fy * step) / n
+        high += g.high.list[k].perlin(a, b, c, step, fy * step) / n
+        if k < 8 {
+            let up = UP_MAIN * n
+            main += g.main.list[k].perlin(bloodseed.noise.wrap(fx * ACROSS_MAIN * n), bloodseed.noise.wrap(fy * UP_MAIN * n), bloodseed.noise.wrap(fz * ACROSS_MAIN * n), up, fy * up) / n
+        }
+        n /= 2.0
+    }
+    bloodseed.noise.mix_inside(low / 512.0, high / 512.0, (main / 10.0 + 1.0) / 2.0)
+}
+

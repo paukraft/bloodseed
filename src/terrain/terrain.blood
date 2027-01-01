@@ -1,0 +1,29 @@
+/// Worlds of 1.16 and 1.17 in blocks, as deep as you ask for.
+///
+/// Every stage needs those before it. Structures, trees, ores and lakes are not made.
+namespace bloodseed.terrain
+
+/// How much of the world to make.
+@derive(Copy, Eq, Ord)
+pub enum Stage {
+    /// Stone, water and air.
+    Noise
+    /// Grass, sand, bedrock and what else lies on top.
+    Surface
+    /// Caves and ravines.
+    Carved
+    /// The caves and ravines below the sea, which are full of water.
+    Flooded
+}
+
+/// Makes chunks of one world.
+pub struct World { priv ground: bloodseed.ground.Ground }
+
+pub fn World.new(seed: u64) -> World fails { bloodseed.version.UnknownLayer } { World { ground: bloodseed.ground.Ground.new(seed)? } }
+
+/// Makes the chunk at (`x`, `z`), counted in chunks.
+pub fn World.fill(mut w: World, x: i64, z: i64, stage: Stage, mut c: bloodseed.chunk.Chunk) {
+    w.ground.fill(x, z, mut c)
+}
+
+pub fn World.seed(w: World) -> u64 { w.ground.seed }

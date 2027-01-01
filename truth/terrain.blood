@@ -1,0 +1,85 @@
+namespace bloodseed.golden_terrain
+
+/// terrain FILE [STAGE]: compares chunks with those that Mojang's own code made. Exit code 1 if one differs.
+/// terrain bench STAGE [CHUNKS]: nanoseconds for a chunk and for a new world, one thread, best of five rounds.
+/// terrain dump SEED X Z STAGE: prints all blocks of a chunk, like `Terrain.java dump`.
+fn stage(name: str) -> bloodseed.terrain.Stage { match name { "noise" => .Noise, "surface" => .Surface, "carved" => .Carved, _ => .Flooded } }
+
+/// FNV-1a over the names of the blocks.
+fn hash(c: bloodseed.chunk.Chunk) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for b in c.blocks {
+        let name = std.bytes.of_str(bloodseed.blocks.NAMES[b.to_u64()])
+        for k in name { h = (h ^ k.to_u64()).wrapping_mul(0x100000001b3) }
+        h = (h ^ 10).wrapping_mul(0x100000001b3)
+    }
+    h
+}
+
+fn compare(path: str, only: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer } {
+    let c = bloodseed.chunk.Chunk.new()
+    let (seed, world): (u64, bloodseed.terrain.World) = (0, bloodseed.terrain.World.new(0)?)
+    let (all, bad): ([u64; 4], [u64; 4]) = ([0; 4], [0; 4])
+    for line in std.sys.Fs.read_text(path)?.lines() {
+        let f = line.split(" ")
+        if only != "" && f[3] != only { continue }
+        let s = std.num.parse_i64(f[0])?.to_u64()
+        if s != seed { seed = s; world = bloodseed.terrain.World.new(s)? }
+        let (x, z, k) = (std.num.parse_i64(f[1])?, std.num.parse_i64(f[2])?, match f[3] { "noise" => 0u64, "surface" => 1, "carved" => 2, _ => 3 })
+        world.fill(x, z, stage(f[3]), mut c)
+        all[k] += 1
+        let h = hash(c)
+        if std.enc.hex_str([(h >> (56 - 8 * i)).to_u8() for i in 0..8u64]) != f[4] {
+            bad[k] += 1
+            if bad[k] < 6 { std.sys.Stdio.eprintln("differs: $line") }
+        }
+    }
+    let sum: u64 = 0
+    for k in 0..4u64 {
+        if all[k] > 0 { std.sys.Stdio.write_out("${["noise", "surface", "carved", "flooded"][k]}: ${all[k]} chunks, ${bad[k]} differ\n")? }
+        sum += bad[k]
+    }
+    sum
+}
+
+fn dump(a: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer } {
+    let c = bloodseed.chunk.Chunk.new()
+    let w = bloodseed.terrain.World.new(std.num.parse_i64(a[1])?.to_u64())?
+    w.fill(std.num.parse_i64(a[2])?, std.num.parse_i64(a[3])?, stage(a[4]), mut c)
+    let out = ""
+    for b in c.blocks { out.push(bloodseed.blocks.NAMES[b.to_u64()]); out.push("\n") }
+    std.sys.Stdio.write_out(out)?
+}
+
+fn bench(name: str, n: u64) needs { std.sys.Stdio } fails { std.sys.IoError, bloodseed.version.UnknownLayer } {
+    let c = bloodseed.chunk.Chunk.new()
+    let (chunk, near, world, sum): (u64, u64, u64, u64) = (std.u64.MAX, std.u64.MAX, std.u64.MAX, 0)
+    for round in 0..5u64 {
+        let t = std.perf.now_ns()
+        for k in 0..64u64 { sum += bloodseed.terrain.World.new(k * 0x9e3779b9 + round)?.seed() & 1 }
+        world = std.num.min(world, (std.perf.now_ns() - t) / 64)
+        let w = bloodseed.terrain.World.new(round * 977)?
+        t = std.perf.now_ns()
+        for k in 0..n {
+            w.fill((k * 7919 % 100003).to_i64() - 50000, (k * 104729 % 100019).to_i64() - 50000, stage(name), mut c)
+            sum += c.blocks[k & 65535].to_u64()
+        }
+        chunk = std.num.min(chunk, (std.perf.now_ns() - t) / n)
+        t = std.perf.now_ns()
+        for k in 0..n {
+            w.fill((k % 32).to_i64() + 1000, (k / 32).to_i64(), stage(name), mut c)
+            sum += c.blocks[k & 65535].to_u64()
+        }
+        near = std.num.min(near, (std.perf.now_ns() - t) / n)
+    }
+    std.sys.Stdio.write_out("$name: $chunk ns for a chunk anywhere, $near ns for one next to the last, $world ns for a new world (${sum % 10})\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        try {
+            if a.len() == 5 { dump(a)?; 0 } else if a[0] == "bench" { bench(a[1], if a.len() > 2 { std.num.parse_u64(a[2])? } else { 1024 })?; 0 } else if compare(a[0], if a.len() > 1 { a[1].clone() } else { "" })? > 0 { 1 } else { 0 }
+        } catch { _ => { std.sys.Stdio.eprintln("cannot read or compare ${a[0]}"); 2 } }
+    }
+}

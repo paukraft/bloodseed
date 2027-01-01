@@ -1,0 +1,26 @@
+/// 16 x 16 blocks from the bottom of the world to the top.
+namespace bloodseed.chunk
+
+pub const HEIGHT: u64 = 256
+pub const SEA: i32 = 63
+
+pub struct Chunk {
+    /// In units of 16 blocks.
+    pub x: i64
+    pub z: i64
+    /// Layer by layer from the bottom, each row by row from north to south: see `at`.
+    pub blocks: Vec<u8>
+}
+
+pub fn Chunk.new() -> Chunk { Chunk { x: 0, z: 0, blocks: Vec.filled(65536, bloodseed.blocks.AIR) } }
+
+/// Where a block is in `blocks`. All three count within the chunk.
+@inline(always)
+pub fn at(x: u64, y: u64, z: u64) -> u64 { y << 8 | z << 4 | x }
+
+/// The first layer above all blocks of a column. Water counts as a block.
+pub fn Chunk.top(c: Chunk, x: u64, z: u64) -> u64 {
+    let y = HEIGHT
+    while y > 0 && c.blocks[at(x, y - 1, z)] == bloodseed.blocks.AIR { y -= 1 }
+    y
+}

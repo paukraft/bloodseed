@@ -1,0 +1,100 @@
+/// What each biome of 1.16 and 1.17 says about the ground. `truth/Terrain.java biomes` prints this table from the game.
+namespace bloodseed.climate
+
+/// How the top of the ground is made.
+@derive(Copy, Eq)
+pub enum Builder { Default, Mountain, GravellyMountain, ShatteredSavanna, GiantTreeTaiga, Swamp, Badlands, WoodedBadlands, ErodedBadlands, FrozenOcean }
+
+@derive(Copy)
+pub struct Climate {
+    pub id: u16
+    pub depth: f32
+    pub scale: f32
+    pub temperature: f32
+    pub builder: Builder
+    pub top: u8
+    pub under: u8
+    pub underwater: u8
+    /// Oceans have fewer caves, and some that are full of water.
+    pub sea: bool
+}
+
+pub const CLIMATES: [Climate; 68] = [
+    Climate { id: 0, depth: -1.0, scale: 0.1, temperature: 0.5, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: true }
+    Climate { id: 1, depth: 0.125, scale: 0.05, temperature: 0.8, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 2, depth: 0.125, scale: 0.05, temperature: 2.0, builder: .Default, top: bloodseed.blocks.SAND, under: bloodseed.blocks.SAND, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 3, depth: 1.0, scale: 0.5, temperature: 0.2, builder: .Mountain, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 4, depth: 0.1, scale: 0.2, temperature: 0.7, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 5, depth: 0.2, scale: 0.2, temperature: 0.25, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 6, depth: -0.2, scale: 0.1, temperature: 0.8, builder: .Swamp, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 7, depth: -0.5, scale: 0.0, temperature: 0.5, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 10, depth: -1.0, scale: 0.1, temperature: 0.0, builder: .FrozenOcean, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: true }
+    Climate { id: 11, depth: -0.5, scale: 0.0, temperature: 0.0, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 12, depth: 0.125, scale: 0.05, temperature: 0.0, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 13, depth: 0.45, scale: 0.3, temperature: 0.0, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 14, depth: 0.2, scale: 0.3, temperature: 0.9, builder: .Default, top: bloodseed.blocks.MYCELIUM, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 15, depth: 0.0, scale: 0.025, temperature: 0.9, builder: .Default, top: bloodseed.blocks.MYCELIUM, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 16, depth: 0.0, scale: 0.025, temperature: 0.8, builder: .Default, top: bloodseed.blocks.SAND, under: bloodseed.blocks.SAND, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 17, depth: 0.45, scale: 0.3, temperature: 2.0, builder: .Default, top: bloodseed.blocks.SAND, under: bloodseed.blocks.SAND, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 18, depth: 0.45, scale: 0.3, temperature: 0.7, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 19, depth: 0.45, scale: 0.3, temperature: 0.25, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 20, depth: 0.8, scale: 0.3, temperature: 0.2, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 21, depth: 0.1, scale: 0.2, temperature: 0.95, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 22, depth: 0.45, scale: 0.3, temperature: 0.95, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 23, depth: 0.1, scale: 0.2, temperature: 0.95, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 24, depth: -1.8, scale: 0.1, temperature: 0.5, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: true }
+    Climate { id: 25, depth: 0.1, scale: 0.8, temperature: 0.2, builder: .Default, top: bloodseed.blocks.STONE, under: bloodseed.blocks.STONE, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 26, depth: 0.0, scale: 0.025, temperature: 0.05, builder: .Default, top: bloodseed.blocks.SAND, under: bloodseed.blocks.SAND, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 27, depth: 0.1, scale: 0.2, temperature: 0.6, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 28, depth: 0.45, scale: 0.3, temperature: 0.6, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 29, depth: 0.1, scale: 0.2, temperature: 0.7, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 30, depth: 0.2, scale: 0.2, temperature: -0.5, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 31, depth: 0.45, scale: 0.3, temperature: -0.5, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 32, depth: 0.2, scale: 0.2, temperature: 0.3, builder: .GiantTreeTaiga, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 33, depth: 0.45, scale: 0.3, temperature: 0.3, builder: .GiantTreeTaiga, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 34, depth: 1.0, scale: 0.5, temperature: 0.2, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 35, depth: 0.125, scale: 0.05, temperature: 1.2, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 36, depth: 1.5, scale: 0.025, temperature: 1.0, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 37, depth: 0.1, scale: 0.2, temperature: 2.0, builder: .Badlands, top: bloodseed.blocks.RED_SAND, under: bloodseed.blocks.WHITE_TERRACOTTA, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 38, depth: 1.5, scale: 0.025, temperature: 2.0, builder: .WoodedBadlands, top: bloodseed.blocks.RED_SAND, under: bloodseed.blocks.WHITE_TERRACOTTA, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 39, depth: 1.5, scale: 0.025, temperature: 2.0, builder: .Badlands, top: bloodseed.blocks.RED_SAND, under: bloodseed.blocks.WHITE_TERRACOTTA, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 44, depth: -1.0, scale: 0.1, temperature: 0.5, builder: .Default, top: bloodseed.blocks.SAND, under: bloodseed.blocks.SAND, underwater: bloodseed.blocks.SAND, sea: true }
+    Climate { id: 45, depth: -1.0, scale: 0.1, temperature: 0.5, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.SAND, sea: true }
+    Climate { id: 46, depth: -1.0, scale: 0.1, temperature: 0.5, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: true }
+    Climate { id: 47, depth: -1.8, scale: 0.1, temperature: 0.5, builder: .Default, top: bloodseed.blocks.SAND, under: bloodseed.blocks.SAND, underwater: bloodseed.blocks.SAND, sea: true }
+    Climate { id: 48, depth: -1.8, scale: 0.1, temperature: 0.5, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.SAND, sea: true }
+    Climate { id: 49, depth: -1.8, scale: 0.1, temperature: 0.5, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: true }
+    Climate { id: 50, depth: -1.8, scale: 0.1, temperature: 0.5, builder: .FrozenOcean, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: true }
+    Climate { id: 129, depth: 0.125, scale: 0.05, temperature: 0.8, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 130, depth: 0.225, scale: 0.25, temperature: 2.0, builder: .Default, top: bloodseed.blocks.SAND, under: bloodseed.blocks.SAND, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 131, depth: 1.0, scale: 0.5, temperature: 0.2, builder: .GravellyMountain, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 132, depth: 0.1, scale: 0.4, temperature: 0.7, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 133, depth: 0.3, scale: 0.4, temperature: 0.25, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 134, depth: -0.1, scale: 0.3, temperature: 0.8, builder: .Swamp, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 140, depth: 0.425, scale: 0.45000002, temperature: 0.0, builder: .Default, top: bloodseed.blocks.SNOW_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 149, depth: 0.2, scale: 0.4, temperature: 0.95, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 151, depth: 0.2, scale: 0.4, temperature: 0.95, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 155, depth: 0.2, scale: 0.4, temperature: 0.6, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 156, depth: 0.55, scale: 0.5, temperature: 0.6, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 157, depth: 0.2, scale: 0.4, temperature: 0.7, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 158, depth: 0.3, scale: 0.4, temperature: -0.5, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 160, depth: 0.2, scale: 0.2, temperature: 0.25, builder: .GiantTreeTaiga, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 161, depth: 0.2, scale: 0.2, temperature: 0.25, builder: .GiantTreeTaiga, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 162, depth: 1.0, scale: 0.5, temperature: 0.2, builder: .GravellyMountain, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 163, depth: 0.3625, scale: 1.225, temperature: 1.1, builder: .ShatteredSavanna, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 164, depth: 1.05, scale: 1.2125001, temperature: 1.0, builder: .ShatteredSavanna, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 165, depth: 0.1, scale: 0.2, temperature: 2.0, builder: .ErodedBadlands, top: bloodseed.blocks.RED_SAND, under: bloodseed.blocks.WHITE_TERRACOTTA, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 166, depth: 0.45, scale: 0.3, temperature: 2.0, builder: .WoodedBadlands, top: bloodseed.blocks.RED_SAND, under: bloodseed.blocks.WHITE_TERRACOTTA, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 167, depth: 0.45, scale: 0.3, temperature: 2.0, builder: .Badlands, top: bloodseed.blocks.RED_SAND, under: bloodseed.blocks.WHITE_TERRACOTTA, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 168, depth: 0.1, scale: 0.2, temperature: 0.95, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+    Climate { id: 169, depth: 0.45, scale: 0.3, temperature: 0.95, builder: .Default, top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL, sea: false }
+]
+
+/// `CLIMATES` by the number of the biome.
+pub const OF: [Climate; 256] = sorted()
+
+fn sorted() -> [Climate; 256] {
+    let out: [Climate; 256] = [CLIMATES[0]; 256]
+    for c in CLIMATES { out[c.id.to_u64()] = c }
+    out
+}

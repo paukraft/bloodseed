@@ -1,0 +1,122 @@
+/// Perlin and simplex noise as Minecraft adds it up, to the last bit.
+namespace bloodseed.noise
+
+/// Directions of the slopes. Both kinds of noise share them.
+const SLOPES: [[f64; 3]; 16] = [
+    [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0], [1.0, -1.0, 0.0], [-1.0, -1.0, 0.0]
+    [1.0, 0.0, 1.0], [-1.0, 0.0, 1.0], [1.0, 0.0, -1.0], [-1.0, 0.0, -1.0]
+    [0.0, 1.0, 1.0], [0.0, -1.0, 1.0], [0.0, 1.0, -1.0], [0.0, -1.0, -1.0]
+    [1.0, 1.0, 0.0], [0.0, -1.0, 1.0], [-1.0, 1.0, 0.0], [0.0, -1.0, -1.0]
+]
+
+@inline(always)
+pub fn mix(t: f64, a: f64, b: f64) -> f64 { a + t * (b - a) }
+
+/// Like `mix`, but stays between `a` and `b`.
+@inline(always)
+pub fn mix_inside(a: f64, b: f64, t: f64) -> f64 { if t < 0.0 { a } else if t > 1.0 { b } else { mix(t, a, b) } }
+
+@inline(always)
+fn fade(t: f64) -> f64 { t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+
+/// Keeps a coordinate small enough to be exact.
+@inline(always)
+pub fn wrap(v: f64) -> f64 { v - std.f64.floor(v / 33554432.0 + 0.5) * 33554432.0 }
+
+/// A shift and a shuffled list of 0 to 255.
+pub struct Octave { pub x: f64, pub y: f64, pub z: f64, pub p: [u8; 256] }
+
+pub fn Octave.new(mut r: bloodseed.java_random.Random) -> Octave {
+    let (x, y, z) = (r.double() * 256.0, r.double() * 256.0, r.double() * 256.0)
+    let p: [u8; 256] = [0; 256]
+    for i in 0..256u64 { p[i] = i.to_u8() }
+    for i in 0..256u64 {
+        let j = i + r.below(256 - i.to_i32()).to_u64()
+        let v = p[i]
+        p[i] = p[j]
+        p[j] = v
+    }
+    Octave { x, y, z, p }
+}
+
+@inline(always) @overflow(wrap)
+fn Octave.at(o: Octave, i: i64) -> i64 { o.p[(i & 255).to_u64()].to_i64() }
+
+@inline(always)
+fn slope(h: i64, x: f64, y: f64, z: f64) -> f64 {
+    let g = SLOPES[(h & 15).to_u64()]
+    g[0] * x + g[1] * y + g[2] * z
+}
+
+/// Perlin noise. Minecraft flattens it in steps of `step` up and down, but not by more than `most`.
+@overflow(wrap)
+pub fn Octave.perlin(o: Octave, x: f64, y: f64, z: f64, step: f64, most: f64) -> f64 {
+    let (fx, fy, fz) = (x + o.x, y + o.y, z + o.z)
+    let (ix, iy, iz) = (std.f64.floor(fx), std.f64.floor(fy), std.f64.floor(fz))
+    let (dx, dy, dz) = (fx - ix, fy - iy, fz - iz)
+    let (u, v, w) = (fade(dx), fade(dy), fade(dz))
+    if step != 0.0 { dy = dy - std.f64.floor(std.num.min(most, dy) / step) * step }
+    let (i, j, k) = (ix.to_i64(), iy.to_i64(), iz.to_i64())
+    let (a, b) = (o.at(i) + j, o.at(i + 1) + j)
+    let (aa, ab, ba, bb) = (o.at(a) + k, o.at(a + 1) + k, o.at(b) + k, o.at(b + 1) + k)
+    let low = mix(v, mix(u, slope(o.at(aa), dx, dy, dz), slope(o.at(ba), dx - 1.0, dy, dz)), mix(u, slope(o.at(ab), dx, dy - 1.0, dz), slope(o.at(bb), dx - 1.0, dy - 1.0, dz)))
+    let high = mix(v, mix(u, slope(o.at(aa + 1), dx, dy, dz - 1.0), slope(o.at(ba + 1), dx - 1.0, dy, dz - 1.0)), mix(u, slope(o.at(ab + 1), dx, dy - 1.0, dz - 1.0), slope(o.at(bb + 1), dx - 1.0, dy - 1.0, dz - 1.0)))
+    mix(w, low, high)
+}
+
+const SKEW: f64 = 0.3660254037844386
+const UNSKEW: f64 = 0.21132486540518713
+
+@inline(always)
+fn corner(h: i64, x: f64, y: f64) -> f64 {
+    let t = 0.5 - x * x - y * y
+    if t < 0.0 { return 0.0 }
+    let g = SLOPES[h.to_u64()]
+    t * t * (t * t) * (g[0] * x + g[1] * y)
+}
+
+/// Simplex noise in two dimensions.
+@overflow(wrap)
+pub fn Octave.simplex(o: Octave, x: f64, y: f64) -> f64 {
+    let s = (x + y) * SKEW
+    let (i, j) = (std.f64.floor(x + s), std.f64.floor(y + s))
+    let t = (i + j) * UNSKEW
+    let (dx, dy) = (x - (i - t), y - (j - t))
+    let (a, b): (i64, i64) = if dx > dy { (1, 0) } else { (0, 1) }
+    let (x1, y1) = (dx - a.to_f64() + UNSKEW, dy - b.to_f64() + UNSKEW)
+    let (x2, y2) = (dx - 1.0 + 2.0 * UNSKEW, dy - 1.0 + 2.0 * UNSKEW)
+    let (p, q) = (i.to_i64() & 255, j.to_i64() & 255)
+    let h0 = o.at(p + o.at(q)) % 12
+    let h1 = o.at(p + a + o.at(q + b)) % 12
+    let h2 = o.at(p + 1 + o.at(q + 1)) % 12
+    70.0 * (corner(h0, dx, dy) + corner(h1, x1, y1) + corner(h2, x2, y2))
+}
+
+/// Several octaves. The first has the finest waves.
+pub struct Octaves { pub list: Vec<Octave> }
+
+pub fn Octaves.new(mut r: bloodseed.java_random.Random, n: u64) -> Octaves { Octaves { list: [Octave.new(mut r) for _ in 0..n] } }
+
+/// Perlin octaves as a height: a wave twice as long is twice as high. `y` plays no part.
+pub fn Octaves.height(o: Octaves, x: f64, z: f64, step: f64, most: f64) -> f64 {
+    let n = o.list.len()
+    let (sum, size, weight) = (0.0f64, 1.0 / (1u64 << (n - 1)).to_f64(), (1u64 << (n - 1)).to_f64() / ((1u64 << n) - 1).to_f64())
+    for i in 0..n {
+        let q = o.list[n - 1 - i]
+        sum += q.perlin(wrap(x * size), -q.y, wrap(z * size), step * size, most * size) * weight
+        size *= 2.0
+        weight /= 2.0
+    }
+    sum
+}
+
+/// Simplex octaves. `shifted` adds the shift of each octave.
+pub fn Octaves.simplex(o: Octaves, x: f64, z: f64, shifted: bool) -> f64 {
+    let (sum, size, weight) = (0.0f64, 1.0f64, 1.0 / ((1u64 << o.list.len()) - 1).to_f64())
+    for q in o.list {
+        sum += q.simplex(x * size + (if shifted { q.x } else { 0.0 }), z * size + (if shifted { q.y } else { 0.0 })) * weight
+        size /= 2.0
+        weight *= 2.0
+    }
+    sum
+}

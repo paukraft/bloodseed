@@ -1,0 +1,38 @@
+/// The blocks that the ground is made of, as small numbers.
+namespace bloodseed.blocks
+
+pub const AIR: u8 = 0
+pub const CAVE_AIR: u8 = 1
+pub const WATER: u8 = 2
+pub const LAVA: u8 = 3
+pub const STONE: u8 = 4
+pub const BEDROCK: u8 = 5
+pub const GRASS_BLOCK: u8 = 6
+pub const DIRT: u8 = 7
+pub const COARSE_DIRT: u8 = 8
+pub const PODZOL: u8 = 9
+pub const MYCELIUM: u8 = 10
+pub const GRAVEL: u8 = 11
+pub const SAND: u8 = 12
+pub const SANDSTONE: u8 = 13
+pub const RED_SAND: u8 = 14
+pub const RED_SANDSTONE: u8 = 15
+pub const SNOW_BLOCK: u8 = 16
+pub const ICE: u8 = 17
+pub const PACKED_ICE: u8 = 18
+pub const MAGMA_BLOCK: u8 = 19
+pub const OBSIDIAN: u8 = 20
+pub const TERRACOTTA: u8 = 21
+pub const WHITE_TERRACOTTA: u8 = 22
+pub const ORANGE_TERRACOTTA: u8 = 23
+pub const YELLOW_TERRACOTTA: u8 = 24
+pub const BROWN_TERRACOTTA: u8 = 25
+pub const RED_TERRACOTTA: u8 = 26
+pub const LIGHT_GRAY_TERRACOTTA: u8 = 27
+
+/// Names as in the game, without `minecraft:`.
+pub const NAMES: [str; 28] = [
+    "air", "cave_air", "water", "lava", "stone", "bedrock", "grass_block", "dirt", "coarse_dirt", "podzol", "mycelium", "gravel", "sand", "sandstone", "red_sand"
+    "red_sandstone", "snow_block", "ice", "packed_ice", "magma_block", "obsidian", "terracotta", "white_terracotta", "orange_terracotta", "yellow_terracotta"
+    "brown_terracotta", "red_terracotta", "light_gray_terracotta"
+]
