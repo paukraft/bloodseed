@@ -49,6 +49,8 @@ Cells of 4096 blocks: (-3,-2) (-3,-1) (-2,1) (1,-2) (2,-2) (3,-2) (1,1) (4,1). A
 | bloodseed, AVX2 | 2.5 x 10^16 | 9.3 x 10^16 | 218 seconds, measured (98 to 228) |
 | **bloodseed** | **3.8 x 10^16** | **1.4 x 10^17** | **156 seconds, measured (72 to 161)** |
 
+The launch film says 149 seconds for this, the median of three earlier runs on one machine, and 7.4 seconds on 28 machines.
+
 Against the fastest filter the full run is 111,000 times faster (86,000 to 130,000). All 18 full runs found the same
 183,965,067,060 seeds. By chance alone one expects 183,963,600,529: of 2^25 low parts 130,714 can have all eight cells, and
 each of them has the eight cells once in 5^8 seeds.
