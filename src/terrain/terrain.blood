@@ -1,6 +1,7 @@
 /// Worlds of 1.16 and 1.17 in blocks, as deep as you ask for.
 ///
-/// Every stage needs those before it. Structures, trees, ores and lakes are not made.
+/// Every stage needs those before it. Structures, trees, ores and lakes are not made, and the ground is not levelled for
+/// villages and outposts.
 namespace bloodseed.terrain
 
 /// How much of the world to make.
@@ -17,13 +18,35 @@ pub enum Stage {
 }
 
 /// Makes chunks of one world.
-pub struct World { priv ground: bloodseed.ground.Ground }
+pub struct World {
+    priv ground: bloodseed.ground.Ground
+    priv surface: bloodseed.surface.Surface
+    priv caves: bloodseed.caves.Caves
+    /// Salts the borders of biomes.
+    priv salt: u64
+    /// The biome of every column.
+    priv biomes: [u8; 256]
+}
 
-pub fn World.new(seed: u64) -> World fails { bloodseed.version.UnknownLayer } { World { ground: bloodseed.ground.Ground.new(seed)? } }
+pub fn World.new(seed: u64) -> World fails { bloodseed.version.UnknownLayer } {
+    World { ground: bloodseed.ground.Ground.new(seed)?, surface: bloodseed.surface.Surface.new(seed), caves: bloodseed.caves.Caves.new(seed), salt: bloodseed.zoomer.hidden(seed), biomes: [0; 256] }
+}
 
 /// Makes the chunk at (`x`, `z`), counted in chunks.
 pub fn World.fill(mut w: World, x: i64, z: i64, stage: Stage, mut c: bloodseed.chunk.Chunk) {
     w.ground.fill(x, z, mut c)
+    if stage == .Noise { return }
+    for j in 0..16u64 { for i in 0..16u64 {
+        let (a, b) = bloodseed.zoomer.cell(w.salt, x * 16 + i.to_i64(), z * 16 + j.to_i64())
+        w.biomes[j << 4 | i] = w.ground.grid.at((a - x * 4 + 2).to_u64(), (b - z * 4 + 2).to_u64()).to_u8()
+    } }
+    w.surface.cover(w.ground.noise.surface, w.biomes, mut c)
+    if stage == .Surface { return }
+    let corner = w.ground.grid.at(2, 2).to_u8()
+    let tops: [u8; 256] = [0; 256]
+    for i in 0..256u64 { tops[i] = bloodseed.climate.OF[w.biomes[i].to_u64()].top }
+    w.caves.carve(corner, tops, false, mut c)
+    if stage == .Flooded { w.caves.carve(corner, tops, true, mut c) }
 }
 
 pub fn World.seed(w: World) -> u64 { w.ground.seed }

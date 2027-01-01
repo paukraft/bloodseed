@@ -1,0 +1,237 @@
+/// What lies on top of the ground in 1.16 and 1.17: grass, sand, terracotta, icebergs, and bedrock at the bottom.
+///
+/// The game draws from one row of random numbers for a whole chunk, so the columns have to be made in order.
+namespace bloodseed.surface
+
+const SEA: i32 = bloodseed.chunk.SEA
+
+/// Noise that is the same in all worlds.
+struct Shared { info: bloodseed.noise.Octaves, frozen: bloodseed.noise.Octaves }
+
+/// What the surface needs of one world.
+pub struct Surface {
+    seed: u64
+    shared: Shared
+    /// Icebergs, and how high they are at most. The pillars of eroded badlands use the same noise.
+    lumps: bloodseed.noise.Octaves
+    roof: bloodseed.noise.Octaves
+    bands: [u8; 64]
+    shift: bloodseed.noise.Octaves
+}
+
+pub fn Surface.new(seed: u64) -> Surface {
+    let (a, b, c) = (bloodseed.java_random.Random.new(2345), bloodseed.java_random.Random.new(3456), bloodseed.java_random.Random.new(seed))
+    let shared = Shared { info: bloodseed.noise.Octaves.new(mut a, 1), frozen: bloodseed.noise.Octaves.new(mut b, 3) }
+    let lumps = bloodseed.noise.Octaves.new(mut c, 4)
+    let roof = bloodseed.noise.Octaves.new(mut c, 1)
+    let (bands, shift) = clay(seed)
+    Surface { seed, shared, lumps, roof, bands, shift }
+}
+
+/// The coloured layers of the badlands.
+fn clay(seed: u64) -> ([u8; 64], bloodseed.noise.Octaves) {
+    let out: [u8; 64] = [bloodseed.blocks.TERRACOTTA; 64]
+    let r = bloodseed.java_random.Random.new(seed)
+    let shift = bloodseed.noise.Octaves.new(mut r, 1)
+    let i: u64 = 0
+    while i < 64 {
+        i += r.below(5).to_u64() + 1
+        if i < 64 { out[i] = bloodseed.blocks.ORANGE_TERRACOTTA }
+        i += 1
+    }
+    for (colour, least) in [(bloodseed.blocks.YELLOW_TERRACOTTA, 1u64), (bloodseed.blocks.BROWN_TERRACOTTA, 2), (bloodseed.blocks.RED_TERRACOTTA, 1)] {
+        for _ in 0..r.below(4) + 2 {
+            let thick = r.below(3).to_u64() + least
+            let from = r.below(64).to_u64()
+            for k in from..std.num.min(64, from + thick) { out[k] = colour }
+        }
+    }
+    let at: u64 = 0
+    for _ in 0..r.below(3) + 3 {
+        at += r.below(16).to_u64() + 4
+        if at >= 64 { continue }
+        out[at] = bloodseed.blocks.WHITE_TERRACOTTA
+        if at > 1 && r.next(1) != 0 { out[at - 1] = bloodseed.blocks.LIGHT_GRAY_TERRACOTTA }
+        if at < 63 && r.next(1) != 0 { out[at + 1] = bloodseed.blocks.LIGHT_GRAY_TERRACOTTA }
+    }
+    (out, shift)
+}
+
+/// The three blocks of a surface.
+@derive(Copy)
+struct Layers { top: u8, under: u8, underwater: u8 }
+
+const GRASS: Layers = Layers { top: bloodseed.blocks.GRASS_BLOCK, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL }
+const STONE: Layers = Layers { top: bloodseed.blocks.STONE, under: bloodseed.blocks.STONE, underwater: bloodseed.blocks.GRAVEL }
+const GRAVEL: Layers = Layers { top: bloodseed.blocks.GRAVEL, under: bloodseed.blocks.GRAVEL, underwater: bloodseed.blocks.GRAVEL }
+const COARSE: Layers = Layers { top: bloodseed.blocks.COARSE_DIRT, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL }
+const PODZOL: Layers = Layers { top: bloodseed.blocks.PODZOL, under: bloodseed.blocks.DIRT, underwater: bloodseed.blocks.GRAVEL }
+
+/// One column of the chunk while it is made.
+struct Column { x: i64, z: i64, at: u64, top: u64, noise: f64 }
+
+/// Covers the ground. `biomes` has the biome of every column, row by row from north to south.
+pub fn Surface.cover(s: Surface, noise: bloodseed.noise.Octaves, biomes: [u8], mut c: bloodseed.chunk.Chunk) {
+    let r = bloodseed.java_random.Random.new(chunk_seed(c.x, c.z))
+    for x in 0..16u64 { for z in 0..16u64 {
+        let (bx, bz) = (c.x * 16 + x.to_i64(), c.z * 16 + z.to_i64())
+        let n = noise.simplex(bx.to_f64() * 0.0625, bz.to_f64() * 0.0625, true) * 0.55 * 15.0
+        let col = Column { x: bx, z: bz, at: z << 4 | x, top: c.top(x, z), noise: n }
+        let b = bloodseed.climate.OF[biomes[z << 4 | x].to_u64()]
+        let own = Layers { top: b.top, under: b.under, underwater: b.underwater }
+        match b.builder {
+            .Default => s.plain(col, b, own, mut r, mut c)
+            .Mountain => s.plain(col, b, if n > 1.0 { STONE } else { GRASS }, mut r, mut c)
+            .GravellyMountain => s.plain(col, b, if n < -1.0 || n > 2.0 { GRAVEL } else if n > 1.0 { STONE } else { GRASS }, mut r, mut c)
+            .ShatteredSavanna => s.plain(col, b, if n > 1.75 { STONE } else if n > -0.5 { COARSE } else { GRASS }, mut r, mut c)
+            .GiantTreeTaiga => s.plain(col, b, if n > 1.75 { COARSE } else if n > -0.95 { PODZOL } else { GRASS }, mut r, mut c)
+            .Swamp => {
+                // Puddles.
+                let at = (SEA - 1).to_u64() << 8 | col.at
+                if col.top == SEA.to_u64() && s.shared.info.simplex(bx.to_f64() * 0.25, bz.to_f64() * 0.25, false) > 0.0 { c.blocks[at] = bloodseed.blocks.WATER }
+                s.plain(col, b, own, mut r, mut c)
+            }
+            .FrozenOcean => s.icebergs(col, b, own, mut r, mut c)
+            .Badlands => s.badlands(col, b, own, false, 0.0, 15, mut r, mut c)
+            .WoodedBadlands => s.badlands(col, b, own, true, 0.0, 15, mut r, mut c)
+            .ErodedBadlands => s.badlands(col, b, own, false, s.pillar(col), 256, mut r, mut c)
+        }
+    } }
+    for z in 0..16u64 { for x in 0..16u64 { for down in 0..5u64 {
+        let y = 4 - down
+        if y.to_i32() <= r.below(5) { c.blocks[bloodseed.chunk.at(x, y, z)] = bloodseed.blocks.BEDROCK }
+    } } }
+}
+
+@overflow(wrap)
+fn chunk_seed(x: i64, z: i64) -> u64 { (x * 341873128712 + z * 132897987541).to_u64() }
+
+/// How thick the surface is.
+fn thickness(noise: f64, mut r: bloodseed.java_random.Random) -> i32 { std.f64.trunc(noise / 3.0 + 3.0 + r.double() * 0.25).to_i32() }
+
+/// Whether water freezes at the sea level. Only frozen oceans have warm spots.
+fn Surface.freezes(s: Surface, b: bloodseed.climate.Climate, x: i64, z: i64) -> bool { s.temperature(b, x, z) < 0.15 }
+
+fn Surface.temperature(s: Surface, b: bloodseed.climate.Climate, x: i64, z: i64) -> f32 {
+    if b.builder != .FrozenOcean { return b.temperature }
+    let (fx, fz) = (x.to_f64(), z.to_f64())
+    let warm = s.shared.frozen.simplex(fx * 0.05, fz * 0.05, false) * 7.0 + s.shared.info.simplex(fx * 0.2, fz * 0.2, false)
+    if warm < 0.3 && s.shared.info.simplex(fx * 0.09, fz * 0.09, false) < 0.8 { 0.2 } else { b.temperature }
+}
+
+/// Most surfaces: a top block, some layers below it, sandstone under sand.
+fn Surface.plain(s: Surface, col: Column, b: bloodseed.climate.Climate, l: Layers, mut r: bloodseed.java_random.Random, mut c: bloodseed.chunk.Chunk) {
+    let thick = thickness(col.noise, mut r)
+    let (top, under, left): (u8, u8, i32) = (l.top, l.under, -1)
+    for down in 0..col.top {
+        let y = (col.top - 1 - down).to_i32()
+        let at = y.to_u64() << 8 | col.at
+        let here = c.blocks[at]
+        if here == bloodseed.blocks.AIR { left = -1; continue }
+        if here != bloodseed.blocks.STONE { continue }
+        if left == -1 {
+            if thick <= 0 { top = bloodseed.blocks.AIR; under = bloodseed.blocks.STONE } else if y >= SEA - 4 && y <= SEA + 1 { top = l.top; under = l.under }
+            if y < SEA && top == bloodseed.blocks.AIR { top = if s.freezes(b, col.x, col.z) { bloodseed.blocks.ICE } else { bloodseed.blocks.WATER } }
+            left = thick
+            if y >= SEA - 1 { c.blocks[at] = top } else if y < SEA - 7 - thick {
+                top = bloodseed.blocks.AIR
+                under = bloodseed.blocks.STONE
+                c.blocks[at] = l.underwater
+            } else { c.blocks[at] = under }
+        } else if left > 0 { deeper(at, y, thick, mut left, mut under, mut r, mut c) }
+    }
+}
+
+/// One more layer below the top.
+fn deeper(at: u64, y: i32, thick: i32, mut left: i32, mut under: u8, mut r: bloodseed.java_random.Random, mut c: bloodseed.chunk.Chunk) {
+    left -= 1
+    c.blocks[at] = under
+    if left != 0 || thick <= 1 || under != bloodseed.blocks.SAND && under != bloodseed.blocks.RED_SAND { return }
+    left = r.below(4) + std.num.max(0, y - 63)
+    under = if under == bloodseed.blocks.SAND { bloodseed.blocks.SANDSTONE } else { bloodseed.blocks.RED_SANDSTONE }
+}
+
+fn Surface.icebergs(s: Surface, col: Column, b: bloodseed.climate.Climate, l: Layers, mut r: bloodseed.java_random.Random, mut c: bloodseed.chunk.Chunk) {
+    let (high, low): (f64, f64) = (0.0, 0.0)
+    let (fx, fz) = (col.x.to_f64(), col.z.to_f64())
+    let lump = std.num.min(std.f64.abs(col.noise), s.lumps.simplex(fx * 0.1, fz * 0.1, false) * 15.0)
+    if lump > 1.8 {
+        high = std.num.min(lump * lump * 1.2, std.f64.ceil(std.f64.abs(s.roof.simplex(fx * 0.09765625, fz * 0.09765625, false)) * 40.0) + 14.0)
+        if s.temperature(b, col.x, col.z) > 0.1 { high -= 2.0 }
+        if high > 2.0 { low = SEA.to_f64() - high - 7.0; high += SEA.to_f64() } else { high = 0.0 }
+    }
+    let thick = thickness(col.noise, mut r)
+    let (top, under, left, snow): (u8, u8, i32, i32) = (l.top, l.under, -1, 0)
+    let most = 2 + r.below(4)
+    let from = SEA + 18 + r.below(10)
+    let (ice_to, ice_from) = (std.f64.trunc(high).to_i32(), std.f64.trunc(low).to_i32())
+    let highest = std.num.max(col.top, (ice_to + 1).to_u64())
+    for down in 0..=highest {
+        let y = (highest - down).to_i32()
+        let at = y.to_u64() << 8 | col.at
+        let here = c.blocks[at]
+        if here == bloodseed.blocks.AIR && y < ice_to && r.double() > 0.01 { here = bloodseed.blocks.PACKED_ICE } else if here == bloodseed.blocks.WATER && y > ice_from && y < SEA && low != 0.0 && r.double() > 0.15 { here = bloodseed.blocks.PACKED_ICE }
+        c.blocks[at] = here
+        if here == bloodseed.blocks.AIR { left = -1; continue }
+        if here == bloodseed.blocks.PACKED_ICE && snow <= most && y > from { c.blocks[at] = bloodseed.blocks.SNOW_BLOCK; snow += 1; continue }
+        if here != bloodseed.blocks.STONE { continue }
+        if left == -1 {
+            if thick <= 0 { top = bloodseed.blocks.AIR; under = bloodseed.blocks.STONE } else if y >= SEA - 4 && y <= SEA + 1 { top = l.top; under = l.under }
+            if y < SEA && top == bloodseed.blocks.AIR { top = if s.freezes(b, col.x, col.z) { bloodseed.blocks.ICE } else { bloodseed.blocks.WATER } }
+            left = thick
+            if y >= SEA - 1 { c.blocks[at] = top } else if y < SEA - 7 - thick {
+                top = bloodseed.blocks.AIR
+                under = bloodseed.blocks.STONE
+                c.blocks[at] = bloodseed.blocks.GRAVEL
+            } else { c.blocks[at] = under }
+        } else if left > 0 { deeper(at, y, thick, mut left, mut under, mut r, mut c) }
+    }
+}
+
+/// How high a pillar of the eroded badlands reaches here.
+fn Surface.pillar(s: Surface, col: Column) -> f64 {
+    let (fx, fz) = (col.x.to_f64(), col.z.to_f64())
+    let lump = std.num.min(std.f64.abs(col.noise), s.lumps.simplex(fx * 0.25, fz * 0.25, false) * 15.0)
+    if lump <= 0.0 { return 0.0 }
+    std.num.min(lump * lump * 2.5, std.f64.ceil(std.f64.abs(s.roof.simplex(fx * 0.001953125, fz * 0.001953125, false)) * 50.0) + 14.0) + 64.0
+}
+
+fn Surface.band(s: Surface, x: i64, y: i32, z: i64) -> u8 {
+    let shift = std.f64.floor(s.shift.simplex(x.to_f64() / 512.0, z.to_f64() / 512.0, false) * 2.0 + 0.5).to_i32()
+    s.bands[((y + shift + 64) % 64).to_u64()]
+}
+
+/// Layers of terracotta, at most `most` of them. `wooded` badlands have grass on their heights.
+fn Surface.badlands(s: Surface, col: Column, b: bloodseed.climate.Climate, l: Layers, wooded: bool, pillar: f64, most: i32, mut r: bloodseed.java_random.Random, mut c: bloodseed.chunk.Chunk) {
+    let thick = thickness(col.noise, mut r)
+    let plain = std.f64.cos(col.noise / 3.0 * 3.141592653589793) > 0.0
+    let (top, under, left, sandy, made): (u8, u8, i32, bool, i32) = (bloodseed.blocks.WHITE_TERRACOTTA, l.under, -1, false, 0)
+    let rise = std.f64.trunc(pillar).to_i32()
+    let highest = std.num.max(col.top, if pillar > 0.0 { (rise + 1).to_u64() } else { 0 })
+    for down in 0..=highest {
+        let y = (highest - down).to_i32()
+        if made >= most { break }
+        let at = y.to_u64() << 8 | col.at
+        if c.blocks[at] == bloodseed.blocks.AIR && y < rise { c.blocks[at] = bloodseed.blocks.STONE }
+        if c.blocks[at] == bloodseed.blocks.AIR { left = -1; continue }
+        if c.blocks[at] != bloodseed.blocks.STONE { continue }
+        if left == -1 {
+            sandy = false
+            if thick <= 0 { top = bloodseed.blocks.AIR; under = bloodseed.blocks.STONE } else if y >= SEA - 4 && y <= SEA + 1 { top = bloodseed.blocks.WHITE_TERRACOTTA; under = l.under }
+            if y < SEA && top == bloodseed.blocks.AIR { top = bloodseed.blocks.WATER }
+            left = thick + std.num.max(0, y - SEA)
+            if y < SEA - 1 { c.blocks[at] = if under == bloodseed.blocks.WHITE_TERRACOTTA { bloodseed.blocks.ORANGE_TERRACOTTA } else { under } } else if wooded && y > 86 + thick * 2 {
+                c.blocks[at] = if plain { bloodseed.blocks.COARSE_DIRT } else { bloodseed.blocks.GRASS_BLOCK }
+            } else if y > SEA + 3 + thick {
+                c.blocks[at] = if y < 64 || y > 127 { bloodseed.blocks.ORANGE_TERRACOTTA } else if plain { bloodseed.blocks.TERRACOTTA } else { s.band(col.x, y, col.z) }
+            } else {
+                c.blocks[at] = l.top
+                sandy = true
+            }
+        } else if left > 0 {
+            left -= 1
+            c.blocks[at] = if sandy { bloodseed.blocks.ORANGE_TERRACOTTA } else { s.band(col.x, y, col.z) }
+        }
+        made += 1
+    }
+}

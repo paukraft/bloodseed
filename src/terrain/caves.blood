@@ -1,0 +1,286 @@
+/// Caves and ravines of 1.16 and 1.17.
+///
+/// Each starts in one chunk and winds through up to eight others. Where it goes depends on the seed and that chunk alone,
+/// so a tunnel is known without making any blocks.
+namespace bloodseed.caves
+
+/// Chunks on each side from which a cave can come.
+pub const REACH: i64 = 8
+/// Steps of the longest tunnel.
+const LENGTH: i32 = 112
+const PI: f32 = 3.1415927
+const QUARTER: f32 = 1.5707964
+/// Below this is lava.
+const LAVA_BELOW: u64 = 11
+
+/// What a cave is.
+@derive(Copy, Eq)
+pub enum Kind { Cave, Ravine }
+
+/// Sine as the game knows it: from a table.
+pub struct Caves { seed: u64, sines: Vec<f32>, done: Vec<u64>, widths: [f32; 256] }
+
+pub fn Caves.new(seed: u64) -> Caves {
+    Caves { seed, sines: [std.f64.sin(i.to_f64() * 3.141592653589793 * 2.0 / 65536.0).to_f32() for i in 0..65536u64], done: Vec.filled(1024, 0), widths: [0.0; 256] }
+}
+
+@inline(always)
+fn Caves.sin(c: Caves, a: f32) -> f32 { c.sines[((a * 10430.378).to_i32() & 65535).to_u64()] }
+
+@inline(always)
+fn Caves.cos(c: Caves, a: f32) -> f32 { c.sines[((a * 10430.378 + 16384.0).to_i32() & 65535).to_u64()] }
+
+/// The chunk that is carved, and how.
+struct Job { x: i64, z: i64, flooded: bool, kind: Kind, tops: [u8; 256] }
+
+/// A tunnel on its way.
+@derive(Copy)
+struct Path { seed: u64, x: f64, y: f64, z: f64, wide: f32, turn: f32, tilt: f32, from: i32, to: i32, tall: f64 }
+
+/// The seed of a cave that starts in chunk (`x`, `z`).
+@overflow(wrap)
+fn start(seed: u64, x: i64, z: i64) -> bloodseed.java_random.Random {
+    let r = bloodseed.java_random.Random.new(seed)
+    let (a, b) = (r.long(), r.long())
+    bloodseed.java_random.Random.new(x.to_u64() * a ^ z.to_u64() * b ^ seed)
+}
+
+/// Carves a chunk. `biome` is that of its corner, and `tops` has the top block of the biome in every column, row by row
+/// from north to south. `flooded` carves below the sea, which comes after all others.
+pub fn Caves.carve(mut c: Caves, biome: u8, tops: [u8; 256], flooded: bool, mut out: bloodseed.chunk.Chunk) {
+    let sea = bloodseed.climate.OF[biome.to_u64()].sea
+    if flooded && !sea { return }
+    for w in mut c.done { w = 0 }
+    let caves: f32 = if sea { 0.06666667 } else { 0.14285715 }
+    // The order of the list decides the seed.
+    let list: [(Kind, f32); 2] = if flooded { [(.Ravine, 0.02), (.Cave, caves)] } else { [(.Cave, caves), (.Ravine, 0.02)] }
+    for x in out.x - REACH..=out.x + REACH { for z in out.z - REACH..=out.z + REACH {
+        for n in 0..2u64 {
+            let (kind, chance) = list[n]
+            let r = start(c.seed.wrapping_add(n), x, z)
+            if r.float() > chance { continue }
+            let job = Job { x: out.x, z: out.z, flooded, kind, tops }
+            if kind == .Cave { c.caves(job, x, z, mut r, mut out) } else { c.ravine(job, x, z, mut r, mut out) }
+        }
+    } }
+    // The game forgets which air is a cave where 16 whole layers are empty.
+    for k in 0..16u64 {
+        let empty = out.blocks[k << 12..(k + 1) << 12].all({ b => b <= bloodseed.blocks.CAVE_AIR })
+        if empty { std.slice.fill(mut out.blocks[k << 12..(k + 1) << 12], bloodseed.blocks.AIR) }
+    }
+}
+
+/// All caves that start in chunk (`x`, `z`).
+fn Caves.caves(mut c: Caves, job: Job, x: i64, z: i64, mut r: bloodseed.java_random.Random, mut out: bloodseed.chunk.Chunk) {
+    let a = r.below(15) + 1
+    let b = r.below(a) + 1
+    for _ in 0..r.below(b) {
+        let px = (x * 16 + r.below(16).to_i64()).to_f64()
+        let deep = r.below(120) + 8
+        let py = r.below(deep).to_f64()
+        let pz = (z * 16 + r.below(16).to_i64()).to_f64()
+        let tunnels = 1
+        if r.below(4) == 0 {
+            let wide = 1.0 + r.float() * 6.0
+            let seed = r.long()
+            let w = 1.5 + (c.sin(QUARTER) * wide).to_f64()
+            c.ball(job, seed, px + 1.0, py, pz, w, w * 0.5, mut out)
+            tunnels += r.below(4)
+        }
+        for _ in 0..tunnels {
+            let turn = r.float() * 6.2831855
+            let tilt = (r.float() - 0.5) / 4.0
+            let first = r.float() * 2.0
+            let wide = first + r.float()
+            if r.below(10) == 0 {
+                let f = r.float()
+                wide *= f * r.float() * 3.0 + 1.0
+            }
+            let to = LENGTH - r.below(LENGTH / 4)
+            c.tunnel(job, Path { seed: r.long(), x: px, y: py, z: pz, wide, turn, tilt, from: 0, to, tall: 1.0 }, mut out)
+        }
+    }
+}
+
+/// Whether the tunnel can still come to the chunk.
+fn near(job: Job, p: Path, step: i32) -> bool {
+    let (dx, dz) = (p.x - (job.x * 16 + 8).to_f64(), p.z - (job.z * 16 + 8).to_f64())
+    let (left, far) = ((p.to - step).to_f64(), (p.wide + 2.0 + 16.0).to_f64())
+    dx * dx + dz * dz - left * left <= far * far
+}
+
+fn Caves.tunnel(mut c: Caves, job: Job, path: Path, mut out: bloodseed.chunk.Chunk) {
+    let p = path
+    let r = bloodseed.java_random.Random.new(p.seed)
+    let fork = r.below(p.to / 2) + p.to / 4
+    let steep = r.below(6) == 0
+    let (bend, lift): (f32, f32) = (0.0, 0.0)
+    for k in p.from.to_u64()..p.to.to_u64() {
+        let step = k.to_i32()
+        let w = 1.5 + (c.sin(PI * step.to_f32() / p.to.to_f32()) * p.wide).to_f64()
+        let flat = c.cos(p.tilt)
+        p.x += (c.cos(p.turn) * flat).to_f64()
+        p.y += c.sin(p.tilt).to_f64()
+        p.z += (c.sin(p.turn) * flat).to_f64()
+        p.tilt *= if steep { 0.92 } else { 0.7 }
+        p.tilt += lift * 0.1
+        p.turn += bend * 0.1
+        lift *= 0.9
+        bend *= 0.75
+        lift += swing(mut r) * 2.0
+        bend += swing(mut r) * 4.0
+        if step == fork && p.wide > 1.0 {
+            for side in [-QUARTER, QUARTER] {
+                let seed = r.long()
+                let wide = r.float() * 0.5 + 0.5
+                c.tunnel(job, Path { seed, x: p.x, y: p.y, z: p.z, wide, turn: p.turn + side, tilt: p.tilt / 3.0, from: step, to: p.to, tall: 1.0 }, mut out)
+            }
+            return
+        }
+        if r.below(4) == 0 { continue }
+        if !near(job, p, step) { return }
+        c.ball(job, p.seed, p.x, p.y, p.z, w, w * p.tall, mut out)
+    }
+}
+
+@inline(always)
+fn swing(mut r: bloodseed.java_random.Random) -> f32 {
+    let a = r.float()
+    let b = r.float()
+    (a - b) * r.float()
+}
+
+fn Caves.ravine(mut c: Caves, job: Job, x: i64, z: i64, mut r: bloodseed.java_random.Random, mut out: bloodseed.chunk.Chunk) {
+    let px = (x * 16 + r.below(16).to_i64()).to_f64()
+    let deep = r.below(40) + 8
+    let py = (r.below(deep) + 20).to_f64()
+    let pz = (z * 16 + r.below(16).to_i64()).to_f64()
+    let turn = r.float() * 6.2831855
+    let tilt = (r.float() - 0.5) * 2.0 / 8.0
+    let first = r.float() * 2.0
+    let wide = (first + r.float()) * 2.0
+    let to = LENGTH - r.below(LENGTH / 4)
+    let p = Path { seed: r.long(), x: px, y: py, z: pz, wide, turn, tilt, from: 0, to, tall: 3.0 }
+    let q = bloodseed.java_random.Random.new(p.seed)
+    let width: f32 = 1.0
+    for y in 0..256u64 {
+        if y == 0 || q.below(3) == 0 {
+            let f = q.float()
+            width = 1.0 + f * q.float()
+        }
+        c.widths[y] = width * width
+    }
+    let (bend, lift): (f32, f32) = (0.0, 0.0)
+    for k in 0..to.to_u64() {
+        let step = k.to_i32()
+        let w = 1.5 + (c.sin(step.to_f32() * PI / to.to_f32()) * p.wide).to_f64()
+        let h = w * p.tall
+        w *= q.float().to_f64() * 0.25 + 0.75
+        h *= q.float().to_f64() * 0.25 + 0.75
+        let flat = c.cos(p.tilt)
+        p.x += (c.cos(p.turn) * flat).to_f64()
+        p.y += c.sin(p.tilt).to_f64()
+        p.z += (c.sin(p.turn) * flat).to_f64()
+        p.tilt *= 0.7
+        p.tilt += lift * 0.05
+        p.turn += bend * 0.05
+        lift *= 0.8
+        bend *= 0.5
+        lift += swing(mut q) * 2.0
+        bend += swing(mut q) * 4.0
+        if q.below(4) == 0 { continue }
+        if !near(job, p, step) { return }
+        c.ball(job, p.seed, p.x, p.y, p.z, w, h, mut out)
+    }
+}
+
+fn floor(v: f64) -> i64 { std.f64.floor(v).to_i64() }
+
+/// Carves one ball out of the chunk, `w` blocks wide and `h` high from its middle.
+@overflow(wrap)
+fn Caves.ball(mut c: Caves, job: Job, seed: u64, x: f64, y: f64, z: f64, w: f64, h: f64, mut out: bloodseed.chunk.Chunk) {
+    let (mx, mz) = ((job.x * 16 + 8).to_f64(), (job.z * 16 + 8).to_f64())
+    if x < mx - 16.0 - w * 2.0 || z < mz - 16.0 - w * 2.0 || x > mx + 16.0 + w * 2.0 || z > mz + 16.0 + w * 2.0 { return }
+    let (x0, x1) = (std.num.max(floor(x - w) - job.x * 16 - 1, 0), std.num.min(floor(x + w) - job.x * 16 + 1, 16))
+    let (y0, y1) = (std.num.max(floor(y - h) - 1, 1), std.num.min(floor(y + h) + 1, 248))
+    let (z0, z1) = (std.num.max(floor(z - w) - job.z * 16 - 1, 0), std.num.min(floor(z + w) - job.z * 16 + 1, 16))
+    if x0 >= x1 || z0 >= z1 { return }
+    if !job.flooded && wet(out, x0, x1, y0, y1, z0, z1) { return }
+    let r = bloodseed.java_random.Random.new(seed + job.x.to_u64() + job.z.to_u64())
+    for i in x0..x1 {
+        let dx = ((i + job.x * 16).to_f64() + 0.5 - x) / w
+        for j in z0..z1 {
+            let dz = ((j + job.z * 16).to_f64() + 0.5 - z) / w
+            if dx * dx + dz * dz >= 1.0 { continue }
+            let grassy = false
+            let k = y1
+            while k > y0 {
+                let dy = ((k - 1).to_f64() + 0.5 - y) / h
+                let outside = if job.kind == .Cave { dy <= -0.7 || dx * dx + dy * dy + dz * dz >= 1.0 } else { (dx * dx + dz * dz) * c.widths[(k - 1).to_u64()].to_f64() + dy * dy / 6.0 >= 1.0 }
+                if !outside {
+                    let at = k.to_u64() << 8 | j.to_u64() << 4 | i.to_u64()
+                    if c.done[at >> 6] >> (at & 63) & 1 == 0 {
+                        c.done[at >> 6] |= 1 << (at & 63)
+                        if job.flooded { flood(job.kind, at, mut r, mut out) } else { dig(job, at, mut grassy, mut out) }
+                    }
+                }
+                k -= 1
+            }
+        }
+    }
+}
+
+/// Whether the walls of the box touch water. Then the game leaves the ball out.
+fn wet(c: bloodseed.chunk.Chunk, x0: i64, x1: i64, y0: i64, y1: i64, z0: i64, z1: i64) -> bool {
+    for x in x0..x1 { for z in z0..z1 {
+        let edge = x == x0 || x == x1 - 1 || z == z0 || z == z1 - 1
+        let y = y0 - 1
+        while y <= y1 + 1 {
+            if c.blocks[y.to_u64() << 8 | z.to_u64() << 4 | x.to_u64()] == bloodseed.blocks.WATER { return true }
+            if y != y1 + 1 && !edge { y = y1 }
+            y += 1
+        }
+    } }
+    false
+}
+
+/// Blocks that a cave can take away, by number.
+const SOFT: [bool; 32] = soft()
+
+fn soft() -> [bool; 32] {
+    let out: [bool; 32] = [false; 32]
+    for b in [bloodseed.blocks.STONE, bloodseed.blocks.DIRT, bloodseed.blocks.COARSE_DIRT, bloodseed.blocks.PODZOL, bloodseed.blocks.GRASS_BLOCK, bloodseed.blocks.MYCELIUM, bloodseed.blocks.SANDSTONE, bloodseed.blocks.RED_SANDSTONE, bloodseed.blocks.PACKED_ICE] { out[b.to_u64()] = true }
+    for b in bloodseed.blocks.TERRACOTTA..=bloodseed.blocks.LIGHT_GRAY_TERRACOTTA { out[b.to_u64()] = true }
+    out
+}
+
+fn dig(job: Job, at: u64, mut grassy: bool, mut c: bloodseed.chunk.Chunk) {
+    let (here, above) = (c.blocks[at], c.blocks[at + 256])
+    if here == bloodseed.blocks.GRASS_BLOCK || here == bloodseed.blocks.MYCELIUM { grassy = true }
+    let falls = here == bloodseed.blocks.SAND || here == bloodseed.blocks.GRAVEL
+    if !SOFT[here.to_u64()] && !(falls && above != bloodseed.blocks.WATER) { return }
+    if at >> 8 < LAVA_BELOW { c.blocks[at] = bloodseed.blocks.LAVA; return }
+    c.blocks[at] = bloodseed.blocks.CAVE_AIR
+    if grassy && c.blocks[at - 256] == bloodseed.blocks.DIRT { c.blocks[at - 256] = job.tops[at & 255] }
+}
+
+/// Takes a block away below the sea and lets water in. Only caves melt packed ice, ravines do not.
+fn flood(kind: Kind, at: u64, mut r: bloodseed.java_random.Random, mut c: bloodseed.chunk.Chunk) {
+    let (x, y, z) = (at & 15, at >> 8, at >> 4 & 15)
+    if y >= 63 { return }
+    let here = c.blocks[at]
+    let hard = here == bloodseed.blocks.RED_SAND || here == bloodseed.blocks.BEDROCK || here == bloodseed.blocks.ICE || kind == .Ravine && here == bloodseed.blocks.PACKED_ICE || here == bloodseed.blocks.SNOW_BLOCK || here == bloodseed.blocks.MAGMA_BLOCK
+    if hard { return }
+    if y == 10 { c.blocks[at] = if r.float() < 0.25 { bloodseed.blocks.MAGMA_BLOCK } else { bloodseed.blocks.OBSIDIAN }; return }
+    if y < 10 { c.blocks[at] = bloodseed.blocks.LAVA; return }
+    // The game means to fill this block when one beside it is open. At the border of the chunk it fills the last block it
+    // looked at instead.
+    let last = at
+    for (dx, dz) in [(0i64, -1i64), (1, 0), (0, 1), (-1, 0)] {
+        let (i, j) = (x.to_i64() + dx, z.to_i64() + dz)
+        if i < 0 || j < 0 || i > 15 || j > 15 { c.blocks[last] = bloodseed.blocks.WATER; return }
+        last = bloodseed.chunk.at(i.to_u64(), y, j.to_u64())
+        if c.blocks[last] <= bloodseed.blocks.CAVE_AIR { c.blocks[last] = bloodseed.blocks.WATER; return }
+    }
+    c.blocks[at] = bloodseed.blocks.WATER
+}

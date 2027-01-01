@@ -1,0 +1,44 @@
+/// The biome of every single block column in 1.16 and 1.17: the map in cells of 4 blocks with frayed borders.
+namespace bloodseed.zoomer
+
+/// Salts the borders. The game hides the seed behind a hash here.
+pub fn hidden(seed: u64) -> u64 {
+    let (bytes, out): ([u8; 8], [u8; 32]) = ([0; 8], [0; 32])
+    for i in 0..8u64 { bytes[i] = (seed >> (8 * i)).to_u8() }
+    std.crypto.sha256_into(bytes, mut out)
+    let h: u64 = 0
+    for i in 0..8u64 { h |= out[i].to_u64() << (8 * i) }
+    h
+}
+
+@inline(always)
+fn fiddle(s: u64) -> f64 { (((s.to_i64() >> 24) & 1023).to_f64() / 1024.0 - 0.5) * 0.9 }
+
+/// How far a corner seems to be.
+@overflow(wrap)
+fn distance(salt: u64, x: i64, y: i64, z: i64, dx: f64, dy: f64, dz: f64) -> f64 {
+    let (a, b, c) = (x.to_u64(), y.to_u64(), z.to_u64())
+    let s = bloodseed.rng.step(bloodseed.rng.step(bloodseed.rng.step(salt, a), b), c)
+    s = bloodseed.rng.step(bloodseed.rng.step(bloodseed.rng.step(s, a), b), c)
+    let fx = dx + fiddle(s)
+    s = bloodseed.rng.step(s, salt)
+    let fy = dy + fiddle(s)
+    s = bloodseed.rng.step(s, salt)
+    let fz = dz + fiddle(s)
+    fz * fz + fy * fy + fx * fx
+}
+
+/// The cell of 4 blocks whose biome the column at block (`x`, `z`) has.
+pub fn cell(salt: u64, x: i64, z: i64) -> (i64, i64) {
+    let (bx, bz) = (x - 2, z - 2)
+    let (cx, cz) = (bx >> 2, bz >> 2)
+    let (dx, dz) = ((bx & 3).to_f64() / 4.0, (bz & 3).to_f64() / 4.0)
+    let (best, least): (u64, f64) = (0, std.f64.INFINITY)
+    for k in 0..8u64 {
+        let (i, j, l) = ((k >> 2).to_i64(), (k >> 1 & 1).to_i64(), (k & 1).to_i64())
+        // The game asks for the bottom of the world, which lies in the middle between two cells.
+        let d = distance(salt, cx + i, j - 1, cz + l, dx - i.to_f64(), 0.5 - j.to_f64(), dz - l.to_f64())
+        if d < least { least = d; best = k }
+    }
+    (cx + (best >> 2).to_i64(), cz + (best & 1).to_i64())
+}

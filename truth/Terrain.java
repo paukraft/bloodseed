@@ -11,6 +11,7 @@ import java.util.*;
  *   Terrain golden JAR MAP OUT           write the golden file
  *   Terrain dump   JAR MAP SEED CX CZ STAGE    print all blocks of a chunk, for finding a wrong one
  *   Terrain biomes JAR MAP               print what each biome says about the ground
+ *   Terrain bench  JAR MAP [CHUNKS]      nanoseconds for a chunk up to each stage, one thread, best of the rounds after the warm up
  *
  * Stages: noise (stone, water, air), surface (grass, sand, bedrock), carved (caves and ravines), flooded (those under water).
  * Structures are left out: the game bends the ground below villages and outposts.
@@ -127,25 +128,40 @@ public class Terrain {
     }
 
     /** The blocks of a chunk after each stage, 256 layers from the bottom, each row by row from north to south. */
-    String[][] chunk(int cx, int cz) throws Exception {
+    String[][] chunk(int cx, int cz) throws Exception { return chunk(cx, cz, null); }
+
+    /** With `times` the blocks are not read, and the nanoseconds of each stage are added there. */
+    String[][] chunk(int cx, int cz, long[] times) throws Exception {
+        long t0 = System.nanoTime();
         Object pos = make(L + "ChunkPos", new Class<?>[] { int.class, int.class }, cx, cz);
         Object none = field(C + "UpgradeData", "EMPTY").get(null);
         Object chunk = make(C + "ProtoChunk", new Class<?>[] { type(L + "ChunkPos"), type(C + "UpgradeData") }, pos, none);
         makeBiomes.invoke(generator, biomes, chunk);
+        long t1 = System.nanoTime();
         Object level = java.lang.reflect.Proxy.newProxyInstance(loader, new Class<?>[] { type(L + "LevelAccessor") }, (p, m, a) -> {
             if (type(C + "ChunkAccess").isAssignableFrom(m.getReturnType())) return chunk;
             throw new UnsupportedOperationException(m.toString());
         });
         Object structures = make(L + "StructureFeatureManager", new Class<?>[] { type(L + "LevelAccessor"), type(G + "WorldGenSettings") }, level, null);
         String[][] out = new String[STAGES.length][];
+        long t2 = System.nanoTime();
         fill.invoke(generator, level, structures, chunk);
-        out[0] = read(chunk, cx, cz);
+        long t3 = System.nanoTime();
+        if (times == null) out[0] = read(chunk, cx, cz);
+        long t4 = System.nanoTime();
         surface.invoke(generator, region, chunk);
-        out[1] = read(chunk, cx, cz);
+        long t5 = System.nanoTime();
+        if (times == null) out[1] = read(chunk, cx, cz);
+        long t6 = System.nanoTime();
         carve.invoke(generator, seed, biomeManager, chunk, field(G + "GenerationStep$Carving", "AIR").get(null));
-        out[2] = read(chunk, cx, cz);
+        long t7 = System.nanoTime();
+        if (times == null) out[2] = read(chunk, cx, cz);
+        long t8 = System.nanoTime();
         carve.invoke(generator, seed, biomeManager, chunk, field(G + "GenerationStep$Carving", "LIQUID").get(null));
-        out[3] = read(chunk, cx, cz);
+        if (times == null) out[3] = read(chunk, cx, cz); else {
+            long[] d = { t1 - t0 + t3 - t2, t5 - t4, t7 - t6, System.nanoTime() - t8 };
+            for (int k = 0; k < 4; k++) times[k] += d[k];
+        }
         return out;
     }
 
@@ -214,6 +230,20 @@ public class Terrain {
         start();
         System.setOut(out);
         if (a[0].equals("biomes")) { printBiomes(out); return; }
+        if (a[0].equals("bench")) {
+            int n = a.length > 3 ? Integer.parseInt(a[3]) : 1024, rounds = 12;
+            long[] best = { Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE };
+            for (int r = 0; r < rounds; r++) {
+                Terrain t = new Terrain(r % 5 * 977);
+                long[] times = new long[4];
+                for (long k = 0; k < n; k++) t.chunk((int) (k * 7919 % 100003) - 50000, (int) (k * 104729 % 100019) - 50000, times);
+                // The first rounds only warm up the compiler.
+                if (r >= rounds / 2) for (int k = 0; k < 4; k++) best[k] = Math.min(best[k], times[k] / n);
+            }
+            long sum = 0;
+            for (int k = 0; k < 4; k++) out.println(STAGES[k] + ": " + (sum += best[k]) + " ns for a chunk up to here, " + best[k] + " of them for this stage");
+            return;
+        }
         if (a[0].equals("dump")) {
             String[] b = new Terrain(Long.parseLong(a[3])).chunk(Integer.parseInt(a[4]), Integer.parseInt(a[5]))[Arrays.asList(STAGES).indexOf(a[6])];
             StringBuilder s = new StringBuilder();
