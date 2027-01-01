@@ -71,7 +71,11 @@ pub fn Builder.build(mut b: Builder, mut s: Structure, mut scene: bloodseed.scen
     let _ = b.seed()
     match s {
         .Nothing => ()
-        .Mine(m) => m.build(mut scene, mut r)
+        .Mine(m) => {
+            let mine = m.clone()
+            mine.build(mut scene, mut r)
+            s = .Mine(mine)
+        }
         .Stronghold(h) => h.build(mut scene, mut r)
         .Temple(t) => t.build(mut scene, mut r)
         .Monument(m) => m.build(mut scene, mut r)

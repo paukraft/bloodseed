@@ -86,6 +86,8 @@ fn build(path: str, only: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails 
             for (piece, b) in thing.pieces() { text.push("$piece ${b.x0} ${b.y0} ${b.z0} ${b.x1} ${b.y1} ${b.z1}\n") }
             counts[n].0 += 1
         } else {
+            // The game built every chunk with a new structure here, which remembers nothing of the other chunks.
+            thing = builder.make(bloodseed.places.KINDS[n], std.num.parse_i64(f[1])?, std.num.parse_i64(f[2])?)?
             scene.prepare(mut builder.heights.world, std.num.parse_i64(f[4])?, std.num.parse_i64(f[5])?, mut chunk)
             let (step, k) = bloodseed.places.KINDS[n].turn()
             let r = bloodseed.pieces.block_random(builder.seed(), scene.cx, scene.cz, k, step)

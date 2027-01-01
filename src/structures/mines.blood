@@ -34,6 +34,10 @@ struct Part {
     rails: bool
     spider: bool
     two_floored: bool
+    /// What happened in the chunks before: the game gives up a part for good when it finds water beside it, and a nest gets only
+    /// one spawner.
+    given_up: bool
+    nested: bool
 }
 
 /// A laid-out mineshaft: its timber kind, enclosing box, every piece in game order, and starting-room entrances.
@@ -178,12 +182,12 @@ fn add_piece(mut l: Layout, mut r: bloodseed.java_random.Random, x: i64, y: i64,
     let roll = r.below(100)
     let made: Option<Part> = if roll >= 80 {
         match fit_crossing(l, mut r, x, y, z, side) {
-            .Some(box) => .Some(Part { kind: .Crossing, box, facing: .None, dir: side, depth: next_depth, sections: 0, rails: false, spider: false, two_floored: box.y1 - box.y0 + 1 > 3 })
+            .Some(box) => .Some(Part { kind: .Crossing, box, facing: .None, dir: side, depth: next_depth, sections: 0, rails: false, spider: false, two_floored: box.y1 - box.y0 + 1 > 3, given_up: false, nested: false })
             .None => .None
         }
     } else if roll >= 70 {
         match fit_stairs(l, x, y, z, side) {
-            .Some(box) => .Some(Part { kind: .Stairs, box, facing: .Some(side), dir: side, depth: next_depth, sections: 0, rails: false, spider: false, two_floored: false })
+            .Some(box) => .Some(Part { kind: .Stairs, box, facing: .Some(side), dir: side, depth: next_depth, sections: 0, rails: false, spider: false, two_floored: false, given_up: false, nested: false })
             .None => .None
         }
     } else {
@@ -192,7 +196,7 @@ fn add_piece(mut l: Layout, mut r: bloodseed.java_random.Random, x: i64, y: i64,
                 let rails = r.below(3) == 0
                 let spider = !rails && r.below(23) == 0
                 let span = if side == .North || side == .South { box.z1 - box.z0 + 1 } else { box.x1 - box.x0 + 1 }
-                .Some(Part { kind: .Corridor, box, facing: .Some(side), dir: side, depth: next_depth, sections: (span / 5).to_i32(), rails, spider, two_floored: false })
+                .Some(Part { kind: .Corridor, box, facing: .Some(side), dir: side, depth: next_depth, sections: (span / 5).to_i32(), rails, spider, two_floored: false, given_up: false, nested: false })
             }
             .None => .None
         }
@@ -356,7 +360,7 @@ pub fn make(b: bloodseed.structures.Builder, x: i64, z: i64, biome: u8) -> Mine 
     let z1 = rz + 7 + r.below(6).to_i64()
     let room = Part {
         kind: .Room, box: bloodseed.pieces.Box { x0: rx, y0: 50, z0: rz, x1, y1, z1 }
-        facing: .None, dir: .North, depth: 0, sections: 0, rails: false, spider: false, two_floored: false
+        facing: .None, dir: .North, depth: 0, sections: 0, rails: false, spider: false, two_floored: false, given_up: false, nested: false
     }
     let l = Layout {
         parts: Vec.with_capacity(128)
@@ -597,9 +601,9 @@ fn edges_liquid(box: bloodseed.pieces.Box, clip: bloodseed.pieces.Box, s: bloods
     false
 }
 
-/// Builds the part of the mineshaft that lies in the middle chunk of `s`.
+/// Builds the part of the mineshaft that lies in the middle chunk of `s`. The mine remembers what happened: see `Part`.
 @overflow(wrap)
-pub fn Mine.build(m: Mine, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random) {
+pub fn Mine.build(mut m: Mine, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random) {
     let clip = bloodseed.pieces.chunk_box(s.cx, s.cz)
     if !m.bb.meets(clip) { return }
     let planks = if m.mesa { DARK_OAK_PLANKS } else { OAK_PLANKS }
@@ -609,8 +613,8 @@ pub fn Mine.build(m: Mine, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_r
     let oz = s.cz * 16
     for i in 0..m.parts.len() {
         let p = m.parts[i]
-        if !p.box.meets(clip) { continue }
-        if edges_liquid(p.box, clip, s) { continue }
+        if p.given_up || !p.box.meets(clip) { continue }
+        if edges_liquid(p.box, clip, s) { m.parts[i].given_up = true; continue }
         let b = p.box
         match p.kind {
             .Room => {
@@ -628,7 +632,6 @@ pub fn Mine.build(m: Mine, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_r
                 fill_local(f, p.dir, mut s, 0, 0, 0, 2, 1, max_z, CAVE_AIR)
                 fill_maybe_clipped(f, p.dir, mut s, mut r, 0.8f32, 0, 2, 0, 2, 2, max_z, CAVE_AIR, false)
                 if p.spider { fill_maybe_clipped(f, p.dir, mut s, mut r, 0.6f32, 0, 0, 0, 2, 1, max_z, COBWEB, true) }
-                let placed_spider = false
                 for sec in 0..p.sections {
                     let z = (2 + sec * 5).to_i64()
                     place_support(f, mut s, mut r, z, planks, fence_w, fence_e)
@@ -642,11 +645,11 @@ pub fn Mine.build(m: Mine, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_r
                     place_cobweb(f, mut s, mut r, 0.05f32, 2, 2, z + 2)
                     if r.below(100) == 0 { place_cart_chest(f, mut s, mut r, 2, 0, z - 1) }
                     if r.below(100) == 0 { place_cart_chest(f, mut s, mut r, 0, 0, z + 1) }
-                    if p.spider && !placed_spider {
+                    if p.spider && !m.parts[i].nested {
                         let sz = z - 1 + r.below(3).to_i64()
                         let (wx, wy, wz) = f.at(1, 0, sz)
                         if clip.has(wx, wy, wz) && f.covered(s, 1, 0, sz) {
-                            placed_spider = true
+                            m.parts[i].nested = true
                             s.set(wx - ox, wy, wz - oz, SPAWNER)
                         }
                     }
