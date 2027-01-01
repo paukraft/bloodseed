@@ -1,0 +1,96 @@
+/// Ground that is levelled for villages and outposts: raised below their houses, and cut away above.
+namespace bloodseed.footing
+
+/// What a structure wants from the ground around it.
+pub struct Footing {
+    /// Houses that do not follow the ground: their box, and the height at which the ground should lie.
+    pub houses: Vec<(bloodseed.pieces.Box, i64)>
+    /// Places where two pieces meet, with the height of the ground there.
+    pub joints: Vec<(i64, i64, i64)>
+}
+
+/// How far a house reaches, in every direction.
+const REACH: i64 = 12
+
+/// How much a house adds to the density around it, by the distance along z, x and y, each from -12 to 11.
+const PULL: [f32; 13824] = pulls()
+
+fn pulls() -> [f32; 13824] {
+    let out: [f32; 13824] = [0.0; 13824]
+    for i in 0..13824u64 {
+        let (z, x, y) = ((i / 576).to_f64() - 12.0, (i / 24 % 24).to_f64() - 12.0, (i % 24).to_f64() - 12.0)
+        let (flat, up) = (x * x + z * z, y + 0.5)
+        let near = std.f64.pow(2.718281828459045, -(up * up / 16.0 + flat / 16.0))
+        out[i] = (-up * inverse_root(up * up / 2.0 + flat / 2.0) / 2.0 * near).to_f32()
+    }
+    out
+}
+
+/// One over the square root, as roughly as the game knows it.
+@overflow(wrap)
+fn inverse_root(v: f64) -> f64 {
+    let guess = std.f64.from_bits(6910469410427058090 - (v.to_bits() >> 1))
+    guess * (1.5 - 0.5 * v * guess * guess)
+}
+
+@inline
+fn pull(x: i64, y: i64, z: i64) -> f64 {
+    let (i, j, k) = (x + REACH, y + REACH, z + REACH)
+    if i < 0 || i > 23 || j < 0 || j > 23 || k < 0 || k > 23 { 0.0 } else { PULL[(k * 576 + i * 24 + j).to_u64()].to_f64() }
+}
+
+/// How far a place lies outside from `a` to `b`.
+@inline
+fn outside(v: i64, a: i64, b: i64) -> i64 { std.num.max(0, std.num.max(a - v, v - b)) }
+
+/// The parts of `all` that change chunk (`x`, `z`), and the layers that they change.
+pub fn near(all: Vec<Footing>, x: i64, z: i64) -> (Footing, i64, i64) {
+    let here = Footing { houses: [], joints: [] }
+    let (x0, z0, low, high): (i64, i64, i64, i64) = (x * 16, z * 16, 256, -1)
+    for f in all {
+        for (b, ground) in f.houses {
+            if b.x1 < x0 - REACH || b.x0 > x0 + 15 + REACH || b.z1 < z0 - REACH || b.z0 > z0 + 15 + REACH { continue }
+            here.houses.push((b, ground))
+            low = std.num.min(low, ground - REACH)
+            high = std.num.max(high, ground + REACH - 1)
+        }
+        for (a, ground, c) in f.joints {
+            if a <= x0 - REACH || c <= z0 - REACH || a >= x0 + 15 + REACH || c >= z0 + 15 + REACH { continue }
+            here.joints.push((a, ground, c))
+            low = std.num.min(low, ground - REACH)
+            high = std.num.max(high, ground + REACH - 1)
+        }
+    }
+    (here, std.num.max(low, 0), std.num.min(high, 255))
+}
+
+/// The bits of the densities that decide the layers from `low` to `high`, 8 layers apart.
+pub fn levels(low: i64, high: i64) -> u32 {
+    let out: u32 = 0
+    for k in low / 8..=std.num.min(high / 8 + 1, 31) { out |= 1u32 << k.to_u32() }
+    out
+}
+
+@inline
+fn mix(t: f64, a: f64, b: f64) -> f64 { a + t * (b - a) }
+
+/// Mixes the layers from `low` to `high` again, now with the houses. `density` has the 5 x 5 columns of `bloodseed.ground`, exact
+/// in these layers.
+pub fn Footing.level(f: Footing, density: [f64], low: i64, high: i64, mut c: bloodseed.chunk.Chunk) {
+    for y in low..=high {
+        let (k, up) = ((y / 8).to_u64(), (y % 8).to_f64() / 8.0)
+        for z in 0..16i64 { for x in 0..16i64 {
+            let at = (x / 4 * 5 + z / 4).to_u64() * bloodseed.density.LEVELS + k
+            let (south, east) = (bloodseed.density.LEVELS, 5 * bloodseed.density.LEVELS)
+            let (across, along) = ((x % 4).to_f64() / 4.0, (z % 4).to_f64() / 4.0)
+            let north = mix(across, mix(up, density[at], density[at + 1]), mix(up, density[at + east], density[at + east + 1]))
+            let far = mix(across, mix(up, density[at + south], density[at + south + 1]), mix(up, density[at + east + south], density[at + east + south + 1]))
+            let d = std.num.clamp(mix(along, north, far) / 200.0, -1.0, 1.0)
+            d = d / 2.0 - d * d * d / 24.0
+            let (wx, wz) = (c.x * 16 + x, c.z * 16 + z)
+            for (b, ground) in f.houses { d += pull(outside(wx, b.x0, b.x1), y - ground, outside(wz, b.z0, b.z1)) * 0.8 }
+            for (jx, ground, jz) in f.joints { d += pull(wx - jx, y - ground, wz - jz) * 0.4 }
+            c.blocks[(y << 8 | z << 4 | x).to_u64()] = if d > 0.0 { bloodseed.blocks.STONE } else if y < 63 { bloodseed.blocks.WATER } else { bloodseed.blocks.AIR }
+        } }
+    }
+}

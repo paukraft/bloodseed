@@ -377,7 +377,7 @@ fn wrap_scales(v: f64, mut dst: [f64]) requires dst.len() <= 16 {
 /// Skips noise for levels that only touch cells whose 8 corners are all provably positive (`+10.0`) or all
 /// provably negative (`-10.0`); every block mixed by `Ground.fill` is identical to the exact densities.
 @overflow(wrap)
-pub fn Density.chunk_signs(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64, mut out: [f64]) {
+pub fn Density.chunk_signs(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64, exact: u32, mut out: [f64]) {
     if out.len() < 25 * LEVELS { return }
 
     // Fetch 9x9 biome depths and scales once for all 25 columns.
@@ -427,7 +427,7 @@ pub fn Density.chunk_signs(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64,
     }
 
     // A 4x8x4 cell is settled iff all 8 corners are provably pos or all 8 are provably neg.
-    let need_y: [u32; 25] = [0; 25]
+    let need_y: [u32; 25] = [exact; 25]
     for ci in 0..4u64 { for cj in 0..4u64 {
         let (c00, c01, c10, c11) = (ci * 5 + cj, ci * 5 + cj + 1, (ci + 1) * 5 + cj, (ci + 1) * 5 + cj + 1)
         let p4 = pos_mask[c00] & pos_mask[c01] & pos_mask[c10] & pos_mask[c11]

@@ -1,0 +1,494 @@
+/// Desert temples, jungle temples, swamp huts and buried treasure.
+namespace bloodseed.temples
+
+const AIR: u16 = bloodseed.scene.AIR
+const STONE: u16 = bloodseed.states.of("stone")
+const GRANITE: u16 = bloodseed.states.of("granite")
+const DIORITE: u16 = bloodseed.states.of("diorite")
+const ANDESITE: u16 = bloodseed.states.of("andesite")
+const COBBLESTONE: u16 = bloodseed.states.of("cobblestone")
+const MOSSY_COBBLESTONE: u16 = bloodseed.states.of("mossy_cobblestone")
+const SPRUCE_PLANKS: u16 = bloodseed.states.of("spruce_planks")
+const OAK_LOG: u16 = bloodseed.states.of("oak_log[axis=y]")
+const OAK_FENCE: u16 = bloodseed.states.of("oak_fence[east=false,north=false,south=false,waterlogged=false,west=false]")
+const POTTED_RED_MUSHROOM: u16 = bloodseed.states.of("potted_red_mushroom")
+const CRAFTING_TABLE: u16 = bloodseed.states.of("crafting_table")
+const CAULDRON: u16 = bloodseed.states.of("cauldron[level=0]")
+const WATER: u16 = bloodseed.states.of("water[level=0]")
+const LAVA: u16 = bloodseed.states.of("lava[level=0]")
+const SAND: u16 = bloodseed.states.of("sand")
+const SANDSTONE: u16 = bloodseed.states.of("sandstone")
+const CHISELED_SANDSTONE: u16 = bloodseed.states.of("chiseled_sandstone")
+const CUT_SANDSTONE: u16 = bloodseed.states.of("cut_sandstone")
+const SANDSTONE_SLAB: u16 = bloodseed.states.of("sandstone_slab[type=bottom,waterlogged=false]")
+const ORANGE_TERRACOTTA: u16 = bloodseed.states.of("orange_terracotta")
+const BLUE_TERRACOTTA: u16 = bloodseed.states.of("blue_terracotta")
+const STONE_PRESSURE_PLATE: u16 = bloodseed.states.of("stone_pressure_plate[powered=false]")
+const TNT: u16 = bloodseed.states.of("tnt[unstable=false]")
+const CHISELED_STONE_BRICKS: u16 = bloodseed.states.of("chiseled_stone_bricks")
+
+const SPRUCE_STAIRS_N: u16 = bloodseed.states.of("spruce_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]")
+const SPRUCE_STAIRS_S: u16 = bloodseed.states.of("spruce_stairs[facing=south,half=bottom,shape=straight,waterlogged=false]")
+const SPRUCE_STAIRS_E: u16 = bloodseed.states.of("spruce_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]")
+const SPRUCE_STAIRS_W: u16 = bloodseed.states.of("spruce_stairs[facing=west,half=bottom,shape=straight,waterlogged=false]")
+const SPRUCE_STAIRS_N_OR: u16 = bloodseed.states.of("spruce_stairs[facing=north,half=bottom,shape=outer_right,waterlogged=false]")
+const SPRUCE_STAIRS_N_OL: u16 = bloodseed.states.of("spruce_stairs[facing=north,half=bottom,shape=outer_left,waterlogged=false]")
+const SPRUCE_STAIRS_S_OL: u16 = bloodseed.states.of("spruce_stairs[facing=south,half=bottom,shape=outer_left,waterlogged=false]")
+const SPRUCE_STAIRS_S_OR: u16 = bloodseed.states.of("spruce_stairs[facing=south,half=bottom,shape=outer_right,waterlogged=false]")
+
+const SAND_STAIRS_N: u16 = bloodseed.states.of("sandstone_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]")
+const SAND_STAIRS_S: u16 = bloodseed.states.of("sandstone_stairs[facing=south,half=bottom,shape=straight,waterlogged=false]")
+const SAND_STAIRS_E: u16 = bloodseed.states.of("sandstone_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]")
+const SAND_STAIRS_W: u16 = bloodseed.states.of("sandstone_stairs[facing=west,half=bottom,shape=straight,waterlogged=false]")
+
+const COBBLE_STAIRS_N: u16 = bloodseed.states.of("cobblestone_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]")
+const COBBLE_STAIRS_S: u16 = bloodseed.states.of("cobblestone_stairs[facing=south,half=bottom,shape=straight,waterlogged=false]")
+const COBBLE_STAIRS_E: u16 = bloodseed.states.of("cobblestone_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]")
+const COBBLE_STAIRS_W: u16 = bloodseed.states.of("cobblestone_stairs[facing=west,half=bottom,shape=straight,waterlogged=false]")
+
+const HOOK_E: u16 = bloodseed.states.of("tripwire_hook[attached=true,facing=east,powered=false]")
+const HOOK_W: u16 = bloodseed.states.of("tripwire_hook[attached=true,facing=west,powered=false]")
+const HOOK_N: u16 = bloodseed.states.of("tripwire_hook[attached=true,facing=north,powered=false]")
+const HOOK_S: u16 = bloodseed.states.of("tripwire_hook[attached=true,facing=south,powered=false]")
+const TRIP_EW: u16 = bloodseed.states.of("tripwire[attached=true,disarmed=false,east=true,north=false,powered=false,south=false,west=true]")
+const TRIP_NS: u16 = bloodseed.states.of("tripwire[attached=true,disarmed=false,east=false,north=true,powered=false,south=true,west=false]")
+
+const WIRE_NS: u16 = bloodseed.states.of("redstone_wire[east=none,north=side,power=0,south=side,west=none]")
+const WIRE_NW: u16 = bloodseed.states.of("redstone_wire[east=none,north=side,power=0,south=none,west=side]")
+const WIRE_EW: u16 = bloodseed.states.of("redstone_wire[east=side,north=none,power=0,south=none,west=side]")
+const WIRE_SW: u16 = bloodseed.states.of("redstone_wire[east=none,north=none,power=0,south=side,west=side]")
+const WIRE_N_SUP: u16 = bloodseed.states.of("redstone_wire[east=none,north=side,power=0,south=up,west=none]")
+const WIRE_ALL: u16 = bloodseed.states.of("redstone_wire[east=side,north=side,power=0,south=side,west=side]")
+
+const DISPENSER_FIRST: u16 = bloodseed.states.of("dispenser[facing=north,triggered=true]")
+const DISPENSER_N: u16 = bloodseed.states.of("dispenser[facing=north,triggered=false]")
+const DISPENSER_W: u16 = bloodseed.states.of("dispenser[facing=west,triggered=false]")
+const VINE_S: u16 = bloodseed.states.of("vine[east=false,north=false,south=true,up=false,west=false]")
+const VINE_E: u16 = bloodseed.states.of("vine[east=true,north=false,south=false,up=false,west=false]")
+const LEVER_N: u16 = bloodseed.states.of("lever[face=wall,facing=north,powered=false]")
+const PISTON_U: u16 = bloodseed.states.of("sticky_piston[extended=false,facing=up]")
+const PISTON_W: u16 = bloodseed.states.of("sticky_piston[extended=false,facing=west]")
+const REPEATER_N: u16 = bloodseed.states.of("repeater[delay=1,facing=north,locked=false,powered=false]")
+
+/// A single-piece scattered structure: desert temple, jungle temple, swamp hut, or buried treasure.
+@derive(Copy)
+pub struct Temple {
+    pub kind: bloodseed.places.Kind
+    pub box: bloodseed.pieces.Box
+    pub facing: Option<bloodseed.pieces.Side>
+}
+
+/// Lays out the scattered piece for one of the four kinds starting in chunk (`x`, `z`).
+pub fn make(b: bloodseed.structures.Builder, kind: bloodseed.places.Kind, x: i64, z: i64) -> Temple {
+    let (bx, bz) = (x * 16, z * 16)
+    if kind == .BuriedTreasure {
+        let box = bloodseed.pieces.Box { x0: bx + 9, y0: 90, z0: bz + 9, x1: bx + 9, y1: 90, z1: bz + 9 }
+        return Temple { kind, box, facing: .None }
+    }
+    let r = bloodseed.pieces.shape_random(b.seed(), x, z)
+    let facing = bloodseed.pieces.FLAT[r.below(4).to_u64()]
+    let (w, h, d): (i64, i64, i64) = match kind {
+        .DesertTemple => (21, 15, 21)
+        .JungleTemple => (12, 10, 15)
+        _ => (7, 7, 9)
+    }
+    let (dx, dz) = if facing == .North || facing == .South { (w, d) } else { (d, w) }
+    let box = bloodseed.pieces.Box { x0: bx, y0: 64, z0: bz, x1: bx + dx - 1, y1: 64 + h - 1, z1: bz + dz - 1 }
+    Temple { kind, box, facing: .Some(facing) }
+}
+
+/// The piece name and its box.
+pub fn Temple.pieces(t: Temple) -> Vec<(str, bloodseed.pieces.Box)> {
+    let name = match t.kind {
+        .DesertTemple => "tedp"
+        .JungleTemple => "tejp"
+        .SwampHut => "tesh"
+        _ => "btp"
+    }
+    [(name, t.box)]
+}
+
+/// Builds the part of the temple that lies in the middle chunk of the scene.
+pub fn Temple.build(t: Temple, mut s: bloodseed.scene.Scene) {
+    let clip = bloodseed.pieces.chunk_box(s.cx, s.cz)
+    if !t.box.meets(clip) { return }
+    match t.kind {
+        .BuriedTreasure => build_treasure(t.box, mut s, clip)
+        .SwampHut => build_swamp_hut(t, mut s, clip)
+        .DesertTemple => build_desert_temple(t, mut s, clip)
+        .JungleTemple => build_jungle_temple(t, mut s, clip)
+        _ => ()
+    }
+}
+
+/// Shifts a scattered piece's box vertically to the average height of the ground under its footprint inside `clip`.
+fn ground_box(box: bloodseed.pieces.Box, s: bloodseed.scene.Scene, clip: bloodseed.pieces.Box, y_offset: i64) -> Option<bloodseed.pieces.Box> {
+    let (sum, count): (i64, i64) = (0, 0)
+    let (ox, oz) = (s.cx * 16, s.cz * 16)
+    for z in box.z0..=box.z1 {
+        if z < clip.z0 || z > clip.z1 { continue }
+        for x in box.x0..=box.x1 {
+            if x < clip.x0 || x > clip.x1 { continue }
+            sum += s.height(.BlockingNoLeaves, x - ox, z - oz)
+            count += 1
+        }
+    }
+    if count == 0 { return .None }
+    .Some(box.moved(0, sum / count - box.y0 + y_offset, 0))
+}
+
+@inline
+fn is_treasure_base(state: u16) -> bool {
+    state == SANDSTONE || state == STONE || state == ANDESITE || state == GRANITE || state == DIORITE
+}
+
+@inline
+fn is_air_or_still_liquid(state: u16) -> bool {
+    bloodseed.states.is(state, bloodseed.states.AIR) || state == WATER || state == LAVA
+}
+
+fn build_treasure(box: bloodseed.pieces.Box, mut s: bloodseed.scene.Scene, clip: bloodseed.pieces.Box) {
+    let r = bloodseed.pieces.block_random(s.seed, s.cx, s.cz, 1, 3)
+    let (x, z) = (box.x0, box.z0)
+    let y = s.height(.OldFloor, x - s.cx * 16, z - s.cz * 16)
+    while y > 0 {
+        let cur = bloodseed.pieces.block(s, x, y, z)
+        let below = bloodseed.pieces.block(s, x, y - 1, z)
+        if is_treasure_base(below) {
+            let cover = if is_air_or_still_liquid(cur) { SAND } else { cur }
+            for side in [bloodseed.pieces.Side.Down, .Up, .North, .South, .West, .East] {
+                let (dx, dy, dz) = side.step()
+                let (nx, ny, nz) = (x + dx, y + dy, z + dz)
+                if is_air_or_still_liquid(bloodseed.pieces.block(s, nx, ny, nz)) {
+                    let under = bloodseed.pieces.block(s, nx, ny - 1, nz)
+                    let block = if is_air_or_still_liquid(under) && side != .Up { below } else { cover }
+                    bloodseed.pieces.set_block(mut s, nx, ny, nz, block)
+                }
+            }
+            let f = bloodseed.pieces.Frame { box: bloodseed.pieces.Box { x0: x, y0: y, z0: z, x1: x, y1: y, z1: z }, facing: .None, clip }
+            let _ = f.chest(mut s, mut r, x, y, z)
+            return
+        }
+        y -= 1
+    }
+}
+
+fn build_swamp_hut(t: Temple, mut s: bloodseed.scene.Scene, clip: bloodseed.pieces.Box) {
+    let .Some(box) = ground_box(t.box, s, clip, 0) else { return }
+    let f = bloodseed.pieces.Frame { box, facing: t.facing, clip }
+    // Floor, ceiling, porch and walls.
+    f.fill(mut s, 1, 1, 1, 5, 1, 7, SPRUCE_PLANKS, SPRUCE_PLANKS, false)
+    f.fill(mut s, 1, 4, 2, 5, 4, 7, SPRUCE_PLANKS, SPRUCE_PLANKS, false)
+    f.fill(mut s, 2, 1, 0, 4, 1, 0, SPRUCE_PLANKS, SPRUCE_PLANKS, false)
+    f.fill(mut s, 2, 2, 2, 3, 3, 2, SPRUCE_PLANKS, SPRUCE_PLANKS, false)
+    f.fill(mut s, 1, 2, 3, 1, 3, 6, SPRUCE_PLANKS, SPRUCE_PLANKS, false)
+    f.fill(mut s, 5, 2, 3, 5, 3, 6, SPRUCE_PLANKS, SPRUCE_PLANKS, false)
+    f.fill(mut s, 2, 2, 7, 4, 3, 7, SPRUCE_PLANKS, SPRUCE_PLANKS, false)
+    // Corner posts.
+    f.fill(mut s, 1, 0, 2, 1, 3, 2, OAK_LOG, OAK_LOG, false)
+    f.fill(mut s, 5, 0, 2, 5, 3, 2, OAK_LOG, OAK_LOG, false)
+    f.fill(mut s, 1, 0, 7, 1, 3, 7, OAK_LOG, OAK_LOG, false)
+    f.fill(mut s, 5, 0, 7, 5, 3, 7, OAK_LOG, OAK_LOG, false)
+    // Windows, interior and porch rails.
+    f.put(mut s, OAK_FENCE, 2, 3, 2)
+    f.put(mut s, OAK_FENCE, 3, 3, 7)
+    f.put(mut s, AIR, 1, 3, 4)
+    f.put(mut s, AIR, 5, 3, 4)
+    f.put(mut s, AIR, 5, 3, 5)
+    f.put(mut s, POTTED_RED_MUSHROOM, 1, 3, 5)
+    f.put(mut s, CRAFTING_TABLE, 3, 2, 6)
+    f.put(mut s, CAULDRON, 4, 2, 6)
+    f.put(mut s, OAK_FENCE, 1, 2, 1)
+    f.put(mut s, OAK_FENCE, 5, 2, 1)
+    // Roof overhang stairs.
+    f.fill(mut s, 0, 4, 1, 6, 4, 1, SPRUCE_STAIRS_N, SPRUCE_STAIRS_N, false)
+    f.fill(mut s, 0, 4, 2, 0, 4, 7, SPRUCE_STAIRS_E, SPRUCE_STAIRS_E, false)
+    f.fill(mut s, 6, 4, 2, 6, 4, 7, SPRUCE_STAIRS_W, SPRUCE_STAIRS_W, false)
+    f.fill(mut s, 0, 4, 8, 6, 4, 8, SPRUCE_STAIRS_S, SPRUCE_STAIRS_S, false)
+    f.put(mut s, SPRUCE_STAIRS_N_OR, 0, 4, 1)
+    f.put(mut s, SPRUCE_STAIRS_N_OL, 6, 4, 1)
+    f.put(mut s, SPRUCE_STAIRS_S_OL, 0, 4, 8)
+    f.put(mut s, SPRUCE_STAIRS_S_OR, 6, 4, 8)
+    // Stilts down to the ground.
+    for z in [2i64, 7] { for x in [1i64, 5] { f.stand(mut s, OAK_LOG, x, -1, z) } }
+}
+
+fn desert_mural(f: bloodseed.pieces.Frame, mut s: bloodseed.scene.Scene, x: i64, z: i64, along_x: bool) {
+    let rows: [(u16, u16, u16); 7] = [
+        (CUT_SANDSTONE, ORANGE_TERRACOTTA, CUT_SANDSTONE)
+        (CUT_SANDSTONE, ORANGE_TERRACOTTA, CUT_SANDSTONE)
+        (ORANGE_TERRACOTTA, CHISELED_SANDSTONE, ORANGE_TERRACOTTA)
+        (CUT_SANDSTONE, ORANGE_TERRACOTTA, CUT_SANDSTONE)
+        (ORANGE_TERRACOTTA, CHISELED_SANDSTONE, ORANGE_TERRACOTTA)
+        (ORANGE_TERRACOTTA, ORANGE_TERRACOTTA, ORANGE_TERRACOTTA)
+        (CUT_SANDSTONE, CUT_SANDSTONE, CUT_SANDSTONE)
+    ]
+    for i in 0..7u64 {
+        let (a, b, c) = rows[i]
+        let y = 2 + i.to_i64()
+        if along_x {
+            f.put(mut s, a, x - 1, y, z)
+            f.put(mut s, b, x, y, z)
+            f.put(mut s, c, x + 1, y, z)
+        } else {
+            f.put(mut s, a, x, y, z - 1)
+            f.put(mut s, b, x, y, z)
+            f.put(mut s, c, x, y, z + 1)
+        }
+    }
+}
+
+fn build_desert_temple(t: Temple, mut s: bloodseed.scene.Scene, clip: bloodseed.pieces.Box) {
+    let r = bloodseed.pieces.block_random(s.seed, s.cx, s.cz, 3, 4)
+    let f = bloodseed.pieces.Frame { box: t.box, facing: t.facing, clip }
+    // Base and stepped pyramid shell.
+    f.fill(mut s, 0, -4, 0, 20, 0, 20, SANDSTONE, SANDSTONE, false)
+    for i in 1..=9i64 {
+        f.fill(mut s, i, i, i, 20 - i, i, 20 - i, SANDSTONE, SANDSTONE, false)
+        f.fill(mut s, i + 1, i, i + 1, 19 - i, i, 19 - i, AIR, AIR, false)
+    }
+    for x in 0..21i64 { for z in 0..21i64 { f.stand(mut s, SANDSTONE, x, -5, z) } }
+    // Front corner towers.
+    for ox in [0i64, 16] {
+        f.fill(mut s, ox, 0, 0, ox + 4, 9, 4, SANDSTONE, AIR, false)
+        f.fill(mut s, ox + 1, 10, 1, ox + 3, 10, 3, SANDSTONE, SANDSTONE, false)
+        f.put(mut s, SAND_STAIRS_N, ox + 2, 10, 0)
+        f.put(mut s, SAND_STAIRS_S, ox + 2, 10, 4)
+        f.put(mut s, SAND_STAIRS_E, ox, 10, 2)
+        f.put(mut s, SAND_STAIRS_W, ox + 4, 10, 2)
+    }
+    // Front doorway and tower passages.
+    f.fill(mut s, 8, 0, 0, 12, 4, 4, SANDSTONE, AIR, false)
+    f.fill(mut s, 9, 1, 0, 11, 3, 4, AIR, AIR, false)
+    for (x, y) in [(9i64, 1i64), (9, 2), (9, 3), (10, 3), (11, 3), (11, 2), (11, 1)] { f.put(mut s, CUT_SANDSTONE, x, y, 1) }
+    f.fill(mut s, 4, 1, 1, 8, 3, 3, SANDSTONE, AIR, false)
+    f.fill(mut s, 4, 1, 2, 8, 2, 2, AIR, AIR, false)
+    f.fill(mut s, 12, 1, 1, 16, 3, 3, SANDSTONE, AIR, false)
+    f.fill(mut s, 12, 1, 2, 16, 2, 2, AIR, AIR, false)
+    // Main hall ceiling, skylight and central columns.
+    f.fill(mut s, 5, 4, 5, 15, 4, 15, SANDSTONE, SANDSTONE, false)
+    f.fill(mut s, 9, 4, 9, 11, 4, 11, AIR, AIR, false)
+    for x in [8i64, 12] { for z in [8i64, 12] { f.fill(mut s, x, 1, z, x, 3, z, CUT_SANDSTONE, CUT_SANDSTONE, false) } }
+    // Side walls, upper windows and tower staircases.
+    f.fill(mut s, 1, 1, 5, 4, 4, 11, SANDSTONE, SANDSTONE, false)
+    f.fill(mut s, 16, 1, 5, 19, 4, 11, SANDSTONE, SANDSTONE, false)
+    f.fill(mut s, 6, 7, 9, 6, 7, 11, SANDSTONE, SANDSTONE, false)
+    f.fill(mut s, 14, 7, 9, 14, 7, 11, SANDSTONE, SANDSTONE, false)
+    f.fill(mut s, 5, 5, 9, 5, 7, 11, CUT_SANDSTONE, CUT_SANDSTONE, false)
+    f.fill(mut s, 15, 5, 9, 15, 7, 11, CUT_SANDSTONE, CUT_SANDSTONE, false)
+    for (x, y) in [(5i64, 5i64), (5, 6), (6, 6), (15, 5), (15, 6), (14, 6)] { f.put(mut s, AIR, x, y, 10) }
+    f.fill(mut s, 2, 4, 4, 2, 6, 4, AIR, AIR, false)
+    f.fill(mut s, 18, 4, 4, 18, 6, 4, AIR, AIR, false)
+    f.put(mut s, SAND_STAIRS_N, 2, 4, 5)
+    f.put(mut s, SAND_STAIRS_N, 2, 3, 4)
+    f.put(mut s, SAND_STAIRS_N, 18, 4, 5)
+    f.put(mut s, SAND_STAIRS_N, 18, 3, 4)
+    f.fill(mut s, 1, 1, 3, 2, 2, 3, SANDSTONE, SANDSTONE, false)
+    f.fill(mut s, 18, 1, 3, 19, 2, 3, SANDSTONE, SANDSTONE, false)
+    f.put(mut s, SANDSTONE, 1, 1, 2)
+    f.put(mut s, SANDSTONE, 19, 1, 2)
+    f.put(mut s, SANDSTONE_SLAB, 1, 2, 2)
+    f.put(mut s, SANDSTONE_SLAB, 19, 2, 2)
+    f.put(mut s, SAND_STAIRS_W, 2, 1, 2)
+    f.put(mut s, SAND_STAIRS_E, 18, 1, 2)
+    // Interior colonnades.
+    f.fill(mut s, 4, 3, 5, 4, 3, 17, SANDSTONE, SANDSTONE, false)
+    f.fill(mut s, 16, 3, 5, 16, 3, 17, SANDSTONE, SANDSTONE, false)
+    f.fill(mut s, 3, 1, 5, 4, 2, 16, AIR, AIR, false)
+    f.fill(mut s, 15, 1, 5, 16, 2, 16, AIR, AIR, false)
+    let z = 5i64
+    while z <= 17 {
+        f.put(mut s, CUT_SANDSTONE, 4, 1, z)
+        f.put(mut s, CHISELED_SANDSTONE, 4, 2, z)
+        f.put(mut s, CUT_SANDSTONE, 16, 1, z)
+        f.put(mut s, CHISELED_SANDSTONE, 16, 2, z)
+        z += 2
+    }
+    // Terracotta floor cross.
+    for (x, pz) in [(10i64, 7i64), (10, 8), (9, 9), (11, 9), (8, 10), (12, 10), (7, 10), (13, 10), (9, 11), (11, 11), (10, 12), (10, 13)] {
+        f.put(mut s, ORANGE_TERRACOTTA, x, 0, pz)
+    }
+    f.put(mut s, BLUE_TERRACOTTA, 10, 0, 10)
+    // Tower murals and front trim.
+    desert_mural(f, mut s, 0, 2, false)
+    desert_mural(f, mut s, 20, 2, false)
+    desert_mural(f, mut s, 2, 0, true)
+    desert_mural(f, mut s, 18, 0, true)
+    f.fill(mut s, 8, 4, 0, 12, 6, 0, CUT_SANDSTONE, CUT_SANDSTONE, false)
+    f.put(mut s, AIR, 8, 6, 0)
+    f.put(mut s, AIR, 12, 6, 0)
+    f.put(mut s, ORANGE_TERRACOTTA, 9, 5, 0)
+    f.put(mut s, CHISELED_SANDSTONE, 10, 5, 0)
+    f.put(mut s, ORANGE_TERRACOTTA, 11, 5, 0)
+    // Hidden treasure pit and TNT trap.
+    f.fill(mut s, 8, -14, 8, 12, -11, 12, CUT_SANDSTONE, CUT_SANDSTONE, false)
+    f.fill(mut s, 8, -10, 8, 12, -10, 12, CHISELED_SANDSTONE, CHISELED_SANDSTONE, false)
+    f.fill(mut s, 8, -9, 8, 12, -9, 12, CUT_SANDSTONE, CUT_SANDSTONE, false)
+    f.fill(mut s, 8, -8, 8, 12, -1, 12, SANDSTONE, SANDSTONE, false)
+    f.fill(mut s, 9, -11, 9, 11, -1, 11, AIR, AIR, false)
+    f.put(mut s, STONE_PRESSURE_PLATE, 10, -11, 10)
+    f.fill(mut s, 9, -13, 9, 11, -13, 11, TNT, AIR, false)
+    for (ax, az, bx, bz) in [(8i64, 10i64, 7i64, 10i64), (12, 10, 13, 10), (10, 8, 10, 7), (10, 12, 10, 13)] {
+        f.put(mut s, AIR, ax, -11, az)
+        f.put(mut s, AIR, ax, -10, az)
+        f.put(mut s, CHISELED_SANDSTONE, bx, -10, bz)
+        f.put(mut s, CUT_SANDSTONE, bx, -11, bz)
+    }
+    for side in bloodseed.pieces.FLAT {
+        let (dx, _, dz) = side.step()
+        let _ = f.chest(mut s, mut r, 10 + dx * 2, -11, 10 + dz * 2)
+    }
+}
+
+@inline
+fn moss_stone(mut r: bloodseed.java_random.Random, _edge: bool) -> u16 {
+    if r.float() < 0.4 { COBBLESTONE } else { MOSSY_COBBLESTONE }
+}
+
+fn dispenser(f: bloodseed.pieces.Frame, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, state: u16, x: i64, y: i64, z: i64) {
+    let (a, b, c) = f.at(x, y, z)
+    if !f.clip.has(a, b, c) { return }
+    let cur = bloodseed.pieces.block(s, a, b, c)
+    if cur >= DISPENSER_FIRST && cur < DISPENSER_FIRST + 12 { return }
+    f.put(mut s, state, x, y, z)
+    let _ = r.long()
+}
+
+fn build_jungle_temple(t: Temple, mut s: bloodseed.scene.Scene, clip: bloodseed.pieces.Box) {
+    let .Some(box) = ground_box(t.box, s, clip, 0) else { return }
+    let r = bloodseed.pieces.block_random(s.seed, s.cx, s.cz, 2, 4)
+    let f = bloodseed.pieces.Frame { box, facing: t.facing, clip }
+    // Main mossy cobblestone shell and roof tiers.
+    f.fill_with(mut s, mut r, 0, -4, 0, 11, 0, 14, false, moss_stone)
+    f.fill_with(mut s, mut r, 2, 1, 2, 9, 2, 2, false, moss_stone)
+    f.fill_with(mut s, mut r, 2, 1, 12, 9, 2, 12, false, moss_stone)
+    f.fill_with(mut s, mut r, 2, 1, 3, 2, 2, 11, false, moss_stone)
+    f.fill_with(mut s, mut r, 9, 1, 3, 9, 2, 11, false, moss_stone)
+    f.fill_with(mut s, mut r, 1, 3, 1, 10, 6, 1, false, moss_stone)
+    f.fill_with(mut s, mut r, 1, 3, 13, 10, 6, 13, false, moss_stone)
+    f.fill_with(mut s, mut r, 1, 3, 2, 1, 6, 12, false, moss_stone)
+    f.fill_with(mut s, mut r, 10, 3, 2, 10, 6, 12, false, moss_stone)
+    f.fill_with(mut s, mut r, 2, 3, 2, 9, 3, 12, false, moss_stone)
+    f.fill_with(mut s, mut r, 2, 6, 2, 9, 6, 12, false, moss_stone)
+    f.fill_with(mut s, mut r, 3, 7, 3, 8, 7, 11, false, moss_stone)
+    f.fill_with(mut s, mut r, 4, 8, 4, 7, 8, 10, false, moss_stone)
+    // Interior clearances and windows.
+    f.clear(mut s, 3, 1, 3, 8, 2, 11)
+    f.clear(mut s, 4, 3, 6, 7, 3, 9)
+    f.clear(mut s, 2, 4, 2, 9, 5, 12)
+    f.clear(mut s, 4, 6, 5, 7, 6, 9)
+    f.clear(mut s, 5, 7, 6, 6, 7, 8)
+    f.clear(mut s, 5, 1, 2, 6, 2, 2)
+    f.clear(mut s, 5, 2, 12, 6, 2, 12)
+    f.clear(mut s, 5, 5, 1, 6, 5, 1)
+    f.clear(mut s, 5, 5, 13, 6, 5, 13)
+    f.put(mut s, AIR, 1, 5, 5)
+    f.put(mut s, AIR, 10, 5, 5)
+    f.put(mut s, AIR, 1, 5, 9)
+    f.put(mut s, AIR, 10, 5, 9)
+    // Buttresses and roof battlements.
+    for z in [0i64, 14] {
+        f.fill_with(mut s, mut r, 2, 4, z, 2, 5, z, false, moss_stone)
+        f.fill_with(mut s, mut r, 4, 4, z, 4, 5, z, false, moss_stone)
+        f.fill_with(mut s, mut r, 7, 4, z, 7, 5, z, false, moss_stone)
+        f.fill_with(mut s, mut r, 9, 4, z, 9, 5, z, false, moss_stone)
+    }
+    f.fill_with(mut s, mut r, 5, 6, 0, 6, 6, 0, false, moss_stone)
+    for x in [0i64, 11] {
+        let z = 2i64
+        while z <= 12 {
+            f.fill_with(mut s, mut r, x, 4, z, x, 5, z, false, moss_stone)
+            z += 2
+        }
+        f.fill_with(mut s, mut r, x, 6, 5, x, 6, 5, false, moss_stone)
+        f.fill_with(mut s, mut r, x, 6, 9, x, 6, 9, false, moss_stone)
+    }
+    f.fill_with(mut s, mut r, 2, 7, 2, 2, 9, 2, false, moss_stone)
+    f.fill_with(mut s, mut r, 9, 7, 2, 9, 9, 2, false, moss_stone)
+    f.fill_with(mut s, mut r, 2, 7, 12, 2, 9, 12, false, moss_stone)
+    f.fill_with(mut s, mut r, 9, 7, 12, 9, 9, 12, false, moss_stone)
+    f.fill_with(mut s, mut r, 4, 9, 4, 4, 9, 4, false, moss_stone)
+    f.fill_with(mut s, mut r, 7, 9, 4, 7, 9, 4, false, moss_stone)
+    f.fill_with(mut s, mut r, 4, 9, 10, 4, 9, 10, false, moss_stone)
+    f.fill_with(mut s, mut r, 7, 9, 10, 7, 9, 10, false, moss_stone)
+    f.fill_with(mut s, mut r, 5, 9, 7, 6, 9, 7, false, moss_stone)
+    // Stairs and upper walkways.
+    f.put(mut s, COBBLE_STAIRS_N, 5, 9, 6)
+    f.put(mut s, COBBLE_STAIRS_N, 6, 9, 6)
+    f.put(mut s, COBBLE_STAIRS_S, 5, 9, 8)
+    f.put(mut s, COBBLE_STAIRS_S, 6, 9, 8)
+    for x in 4..=7i64 { f.put(mut s, COBBLE_STAIRS_N, x, 0, 0) }
+    for x in [4i64, 7] {
+        f.put(mut s, COBBLE_STAIRS_N, x, 1, 8)
+        f.put(mut s, COBBLE_STAIRS_N, x, 2, 9)
+        f.put(mut s, COBBLE_STAIRS_N, x, 3, 10)
+    }
+    f.fill_with(mut s, mut r, 4, 1, 9, 4, 1, 9, false, moss_stone)
+    f.fill_with(mut s, mut r, 7, 1, 9, 7, 1, 9, false, moss_stone)
+    f.fill_with(mut s, mut r, 4, 1, 10, 7, 2, 10, false, moss_stone)
+    f.fill_with(mut s, mut r, 5, 4, 5, 6, 4, 5, false, moss_stone)
+    f.put(mut s, COBBLE_STAIRS_E, 4, 4, 5)
+    f.put(mut s, COBBLE_STAIRS_W, 7, 4, 5)
+    // Basement stairs and corridors.
+    for i in 0..4i64 {
+        f.put(mut s, COBBLE_STAIRS_S, 5, -i, 6 + i)
+        f.put(mut s, COBBLE_STAIRS_S, 6, -i, 6 + i)
+        f.clear(mut s, 5, -i, 7 + i, 6, -i, 9 + i)
+    }
+    f.clear(mut s, 1, -3, 12, 10, -1, 13)
+    f.clear(mut s, 1, -3, 1, 3, -1, 13)
+    f.clear(mut s, 1, -3, 1, 9, -1, 5)
+    let z = 1i64
+    while z <= 13 { f.fill_with(mut s, mut r, 1, -3, z, 1, -2, z, false, moss_stone); z += 2 }
+    z = 2
+    while z <= 12 { f.fill_with(mut s, mut r, 1, -1, z, 3, -1, z, false, moss_stone); z += 2 }
+    f.fill_with(mut s, mut r, 2, -2, 1, 5, -2, 1, false, moss_stone)
+    f.fill_with(mut s, mut r, 7, -2, 1, 9, -2, 1, false, moss_stone)
+    f.fill_with(mut s, mut r, 6, -3, 1, 6, -3, 1, false, moss_stone)
+    f.fill_with(mut s, mut r, 6, -1, 1, 6, -1, 1, false, moss_stone)
+    // First tripwire trap.
+    f.put(mut s, HOOK_E, 1, -3, 8)
+    f.put(mut s, HOOK_W, 4, -3, 8)
+    f.put(mut s, TRIP_EW, 2, -3, 8)
+    f.put(mut s, TRIP_EW, 3, -3, 8)
+    for wz in [7i64, 6, 5, 4, 3, 2] { f.put(mut s, WIRE_NS, 5, -3, wz) }
+    f.put(mut s, WIRE_NW, 5, -3, 1)
+    f.put(mut s, WIRE_EW, 4, -3, 1)
+    f.put(mut s, MOSSY_COBBLESTONE, 3, -3, 1)
+    dispenser(f, mut s, mut r, DISPENSER_N, 3, -2, 1)
+    f.put(mut s, VINE_S, 3, -2, 2)
+    // Second tripwire trap and main chest.
+    f.put(mut s, HOOK_N, 7, -3, 1)
+    f.put(mut s, HOOK_S, 7, -3, 5)
+    f.put(mut s, TRIP_NS, 7, -3, 2)
+    f.put(mut s, TRIP_NS, 7, -3, 3)
+    f.put(mut s, TRIP_NS, 7, -3, 4)
+    f.put(mut s, WIRE_EW, 8, -3, 6)
+    f.put(mut s, WIRE_SW, 9, -3, 6)
+    f.put(mut s, WIRE_N_SUP, 9, -3, 5)
+    f.put(mut s, MOSSY_COBBLESTONE, 9, -3, 4)
+    f.put(mut s, WIRE_NS, 9, -2, 4)
+    dispenser(f, mut s, mut r, DISPENSER_W, 9, -2, 3)
+    f.put(mut s, VINE_E, 8, -1, 3)
+    f.put(mut s, VINE_E, 8, -2, 3)
+    let _ = f.chest(mut s, mut r, 8, -3, 3)
+    for (mx, my, mz) in [(9i64, -3i64, 2i64), (8, -3, 1), (4, -3, 5), (5, -2, 5), (5, -1, 5), (6, -3, 5), (7, -2, 5), (7, -1, 5), (8, -3, 5)] {
+        f.put(mut s, MOSSY_COBBLESTONE, mx, my, mz)
+    }
+    f.fill_with(mut s, mut r, 9, -1, 1, 9, -1, 5, false, moss_stone)
+    // Lever puzzle and hidden chest.
+    f.clear(mut s, 8, -3, 8, 10, -1, 10)
+    for lx in 8..=10i64 { f.put(mut s, CHISELED_STONE_BRICKS, lx, -2, 11) }
+    for lx in 8..=10i64 { f.put(mut s, LEVER_N, lx, -2, 12) }
+    f.fill_with(mut s, mut r, 8, -3, 8, 8, -3, 10, false, moss_stone)
+    f.fill_with(mut s, mut r, 10, -3, 8, 10, -3, 10, false, moss_stone)
+    f.put(mut s, MOSSY_COBBLESTONE, 10, -2, 9)
+    f.put(mut s, WIRE_NS, 8, -2, 9)
+    f.put(mut s, WIRE_NS, 8, -2, 10)
+    f.put(mut s, WIRE_ALL, 10, -1, 9)
+    f.put(mut s, PISTON_U, 9, -2, 8)
+    f.put(mut s, PISTON_W, 10, -2, 8)
+    f.put(mut s, PISTON_W, 10, -1, 8)
+    f.put(mut s, REPEATER_N, 10, -2, 10)
+    let _ = f.chest(mut s, mut r, 9, -3, 10)
+}

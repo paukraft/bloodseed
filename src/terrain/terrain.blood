@@ -1,7 +1,7 @@
 /// Worlds of 1.16 and 1.17 in blocks, as deep as you ask for.
 ///
-/// Every stage needs those before it. Structures, trees, ores and lakes are not made, and the ground is not levelled for
-/// villages and outposts.
+/// Every stage needs those before it. Trees, ores and lakes come later, see `bloodseed.place`, and structures too, see
+/// `bloodseed.structures`.
 namespace bloodseed.terrain
 
 /// How much of the world to make.
@@ -19,7 +19,8 @@ pub enum Stage {
 
 /// Makes chunks of one world.
 pub struct World {
-    priv ground: bloodseed.ground.Ground
+    /// Set `ground.footings` to level the land for structures.
+    pub ground: bloodseed.ground.Ground
     priv surface: bloodseed.surface.Surface
     priv caves: bloodseed.caves.Caves
     /// Salts the borders of biomes.

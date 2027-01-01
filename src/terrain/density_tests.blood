@@ -255,7 +255,7 @@ test "chunk_signs matches scalar reference bit-for-bit on real densities and eve
         let (d_got, d_want) = (Density.new(s), RefDensity.new(s))
         for ch in chunks {
             maker.fill(s, ch.0 * 4 - 2, ch.1 * 4 - 2, 9, 9, mut grid)
-            d_got.chunk_signs(grid, ch.0 * 4, ch.1 * 4, mut got)
+            d_got.chunk_signs(grid, ch.0 * 4, ch.1 * 4, 0, mut got)
             d_want.chunk(grid, ch.0 * 4, ch.1 * 4, mut want)
             assert_chunk_signs_matches(got, want)
         }
@@ -270,14 +270,14 @@ test "chunk_signs matches scalar reference across synthetic uniform and extreme 
     let want = Vec.filled(25 * LEVELS, 0.0f64)
     for biome_id in [0u16, 1u16, 3u16, 36u16, 131u16, 163u16] {
         for idx in 0..81u64 { sgrid.cells[idx] = biome_id }
-        d_got.chunk_signs(sgrid, -40, 25, mut got)
+        d_got.chunk_signs(sgrid, -40, 25, 0, mut got)
         d_want.chunk(sgrid, -40, 25, mut want)
         assert_chunk_signs_matches(got, want)
     }
     for b in 0..biomes.len() {
         for idx in 0..81u64 { sgrid.cells[idx] = biomes[(idx + b) % biomes.len()] }
         let (x, z) = (b.to_i64() * 17 - 40, b.to_i64() * -13 + 25)
-        d_got.chunk_signs(sgrid, x, z, mut got)
+        d_got.chunk_signs(sgrid, x, z, 0, mut got)
         d_want.chunk(sgrid, x, z, mut want)
         assert_chunk_signs_matches(got, want)
     }

@@ -50,12 +50,14 @@ pub struct Ground {
     /// Biomes of more chunks, for the next ones.
     priv biome_cache: bloodseed.gen.Grid
     priv band: Band
+    /// What structures want from the ground. Empty for the ground as it was.
+    pub footings: Vec<bloodseed.footing.Footing>
 }
 
 pub fn Ground.new(seed: u64) -> Ground fails { bloodseed.version.UnknownLayer } {
     Ground {
         noise: bloodseed.density.Density.new(seed), biomes: bloodseed.fine.Maker.new(.V1_16, "full:4")?, seed, grid: bloodseed.gen.Grid {}
-        density: Vec.filled(SIDE * SIDE * LEVELS, 0.0f64), col_pos: [0; 25], last: .None, biome_cache: bloodseed.gen.Grid {}, band: Band { data: [0; 128] }
+        density: Vec.filled(SIDE * SIDE * LEVELS, 0.0f64), col_pos: [0; 25], last: .None, biome_cache: bloodseed.gen.Grid {}, band: Band { data: [0; 128] }, footings: []
     }
 }
 
@@ -63,19 +65,22 @@ pub fn Ground.new(seed: u64) -> Ground fails { bloodseed.version.UnknownLayer } 
 pub fn Ground.fill(mut g: Ground, x: i64, z: i64, mut c: bloodseed.chunk.Chunk) {
     c.x = x
     c.z = z
-    g.prepare(x, z)
+    let (here, low, high) = bloodseed.footing.near(g.footings, x, z)
+    let exact = if low > high { 0u32 } else { bloodseed.footing.levels(low, high) }
+    g.prepare(x, z, exact)
     mix_blocks(g.density, g.col_pos, mut g.band, mut c.blocks)
+    if low <= high { here.level(g.density, low, high, mut c) }
 }
 
 /// The first layer above the stone for all 256 columns (`z * 16 + x`), `0` if a column has no stone.
 pub fn Ground.heights(mut g: Ground, x: i64, z: i64, mut out: [u16]) requires out.len() >= 256 {
-    g.prepare(x, z)
+    g.prepare(x, z, 0)
     mix_heights(g.density, g.col_pos, mut out)
 }
 
 /// The same for every fourth column (`j * 4 + i`, at blocks `i * 4`, `j * 4`).
 pub fn Ground.coarse_heights(mut g: Ground, x: i64, z: i64, mut out: [u16]) requires out.len() >= 16 {
-    g.prepare(x, z)
+    g.prepare(x, z, 0)
     for j in 0..4u64 { for i in 0..4u64 {
         let slot = i * SIDE + j
         out[j * 4 + i] = column_height(g.density[slot * LEVELS..(slot + 1) * LEVELS], g.col_pos[slot])
@@ -83,10 +88,10 @@ pub fn Ground.coarse_heights(mut g: Ground, x: i64, z: i64, mut out: [u16]) requ
 }
 
 /// Makes the biomes and densities of a chunk, unless they are there.
-priv fn Ground.prepare(mut g: Ground, x: i64, z: i64) {
-    if g.last == .Some((x, z)) { return }
+priv fn Ground.prepare(mut g: Ground, x: i64, z: i64, exact: u32) {
+    if g.last == .Some((x, z)) && exact == 0 { return }
     g.prepare_biomes(x, z)
-    g.noise.chunk_signs(g.grid, x * 4, z * 4, mut g.density)
+    g.noise.chunk_signs(g.grid, x * 4, z * 4, exact, mut g.density)
     for c in 0..SIDE * SIDE { g.col_pos[c] = col_mask(g.density[c * LEVELS..(c + 1) * LEVELS]) }
     g.last = .Some((x, z))
 }

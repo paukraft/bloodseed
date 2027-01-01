@@ -1,0 +1,1089 @@
+/// Ocean monuments: the outer building, room graph, core, every room type, wings and penthouse.
+namespace bloodseed.monuments
+
+const AIR: u16 = bloodseed.scene.AIR
+const WATER: u16 = bloodseed.states.of("water[level=0]")
+const WATER_LAST: u16 = bloodseed.states.of("water[level=15]")
+const ICE: u16 = bloodseed.states.of("ice")
+const PACKED_ICE: u16 = bloodseed.states.of("packed_ice")
+const BLUE_ICE: u16 = bloodseed.states.of("blue_ice")
+const PRISMARINE: u16 = bloodseed.states.of("prismarine")
+const BRICKS: u16 = bloodseed.states.of("prismarine_bricks")
+const DARK: u16 = bloodseed.states.of("dark_prismarine")
+const LAMP: u16 = bloodseed.states.of("sea_lantern")
+const GOLD: u16 = bloodseed.states.of("gold_block")
+const SPONGE: u16 = bloodseed.states.of("wet_sponge")
+
+const SEA: i64 = bloodseed.chunk.SEA.to_i64()
+
+// Direction indices matching Minecraft's 3D order: 0 Down, 1 Up, 2 North, 3 South, 4 West, 5 East.
+const DOWN: u64 = 0
+const UP: u64 = 1
+const NORTH: u64 = 2
+const SOUTH: u64 = 3
+const WEST: u64 = 4
+const EAST: u64 = 5
+
+const NONE: i8 = -1
+const PENTHOUSE_SLOT: u64 = 75
+const LEFT_WING_SLOT: u64 = 76
+const RIGHT_WING_SLOT: u64 = 77
+
+// Opening bitmask helper: bits 0..5 are openings, bit 6 marks whether an upper neighbour exists.
+const HAS_UP_CELL: u8 = 64
+
+@derive(Copy, Eq)
+enum RoomKind { Entry, Core, DoubleX, DoubleY, DoubleZ, DoubleXY, DoubleYZ, Simple, SimpleTop, Wing, Penthouse }
+
+@derive(Copy)
+struct Child {
+    kind: RoomKind
+    box: bloodseed.pieces.Box
+    design: u8
+    index: u8
+    open: [u8; 4]
+}
+
+/// A laid-out ocean monument with its bounding box, facing and all interior rooms, wings and penthouse.
+pub struct Monument {
+    pub box: bloodseed.pieces.Box
+    pub facing: bloodseed.pieces.Side
+    rooms: Vec<Child>
+}
+
+@inline
+fn room_index(x: i64, y: i64, z: i64) -> u64 { (y * 25 + z * 5 + x).to_u64() }
+
+@inline
+fn is_open(mask: u8, dir: u64) -> bool { (mask >> dir.to_u8()) & 1 != 0 }
+
+@inline
+fn has_up_cell(mask: u8) -> bool { mask & HAS_UP_CELL != 0 }
+
+@inline
+fn count_openings(mask: u8) -> u64 {
+    let (n, bits): (u64, u8) = (0, mask & 63)
+    while bits != 0 { n += (bits & 1).to_u64(); bits >>= 1 }
+    n
+}
+
+fn proper_box(a: (i64, i64, i64), b: (i64, i64, i64)) -> bloodseed.pieces.Box {
+    bloodseed.pieces.Box {
+        x0: std.num.min(a.0, b.0), y0: std.num.min(a.1, b.1), z0: std.num.min(a.2, b.2)
+        x1: std.num.max(a.0, b.0), y1: std.num.max(a.1, b.1), z1: std.num.max(a.2, b.2)
+    }
+}
+
+/// Bounding box for a room piece before the monument's (9, 0, 22) offset is added.
+fn room_box(facing: bloodseed.pieces.Side, index: u64, rx: i64, ry: i64, rz: i64) -> bloodseed.pieces.Box {
+    let (gx, gz, gy) = ((index % 5).to_i64(), (index / 5 % 5).to_i64(), (index / 25).to_i64())
+    let (sx, sz) = if facing == .North || facing == .South { (rx * 8, rz * 8) } else { (rz * 8, rx * 8) }
+    let base = bloodseed.pieces.Box { x0: 0, y0: 0, z0: 0, x1: sx - 1, y1: ry * 4 - 1, z1: sz - 1 }
+    match facing {
+        .North => base.moved(gx * 8, gy * 4, -(gz + rz) * 8 + 1)
+        .South => base.moved(gx * 8, gy * 4, gz * 8)
+        .West => base.moved(-(gz + rz) * 8 + 1, gy * 4, gx * 8)
+        _ => base.moved(gz * 8, gy * 4, gx * 8)
+    }
+}
+
+fn find_source(idx: u64, stamp: i32, source: u64, conn: [[i8; 6]; 78], open: [[bool; 6]; 78], mut scan: [i32; 78]) -> bool {
+    if idx == source { return true }
+    scan[idx] = stamp
+    for d in 0..6u64 {
+        let nb = conn[idx][d]
+        if nb >= 0 && open[idx][d] && scan[nb.to_u64()] != stamp {
+            if find_source(nb.to_u64(), stamp, source, conn, open, mut scan) { return true }
+        }
+    }
+    false
+}
+
+fn pack_cell(slot: u64, conn: [[i8; 6]; 78], open: [[bool; 6]; 78]) -> u8 {
+    let m: u8 = 0
+    for d in 0..6u64 { if open[slot][d] { m |= 1u8 << d.to_u8() } }
+    if conn[slot][UP] >= 0 { m |= HAS_UP_CELL }
+    m
+}
+
+/// Lays out an ocean monument starting in chunk (`x`, `z`).
+@overflow(wrap)
+pub fn make(b: bloodseed.structures.Builder, x: i64, z: i64) -> Monument {
+    let r = bloodseed.pieces.shape_random(b.seed(), x, z)
+    let facing = bloodseed.pieces.FLAT[r.below(4).to_u64()]
+    let (bx, bz) = (x * 16 - 29, z * 16 - 29)
+    let box = bloodseed.pieces.Box { x0: bx, y0: 39, z0: bz, x1: bx + 57, y1: 61, z1: bz + 57 }
+
+    // Build the 5 x 3 x 5 room grid (slots 0..74) plus 3 sentinel rooms for penthouse and wings (75..77).
+    let exists: [bool; 78] = [false; 78]
+    for gx in 0..5i64 { for gz in 0..4i64 { exists[room_index(gx, 0, gz)] = true } }
+    for gx in 0..5i64 { for gz in 0..4i64 { exists[room_index(gx, 1, gz)] = true } }
+    for gx in 1..4i64 { for gz in 0..2i64 { exists[room_index(gx, 2, gz)] = true } }
+    exists[PENTHOUSE_SLOT] = true
+    exists[LEFT_WING_SLOT] = true
+    exists[RIGHT_WING_SLOT] = true
+
+    let conn: [[i8; 6]; 78] = [[NONE; 6]; 78]
+    let open: [[bool; 6]; 78] = [[false; 6]; 78]
+    let claimed: [bool; 78] = [false; 78]
+    let sides = [bloodseed.pieces.Side.Down, .Up, .North, .South, .West, .East]
+
+    for gx in 0..5i64 { for gz in 0..5i64 { for gy in 0..3i64 {
+        let idx = room_index(gx, gy, gz)
+        if !exists[idx] { continue }
+        for d in 0..6u64 {
+            let (dx, dy, dz) = sides[d].step()
+            let (nx, ny, nz) = (gx + dx, gy + dy, gz + dz)
+            if nx < 0 || nx >= 5 || nz < 0 || nz >= 5 || ny < 0 || ny >= 3 { continue }
+            let nidx = room_index(nx, ny, nz)
+            if !exists[nidx] { continue }
+            let dir = if nz == gz { d } else { d ^ 1 }
+            conn[idx][dir] = nidx.to_i8()
+            conn[nidx][dir ^ 1] = idx.to_i8()
+        }
+    } } }
+
+    // Connect sentinel rooms for penthouse and wings; they stay claimed.
+    let top_conn = room_index(2, 2, 0)
+    let left_conn = room_index(0, 1, 0)
+    let right_conn = room_index(4, 1, 0)
+    conn[top_conn][UP] = PENTHOUSE_SLOT.to_i8(); conn[PENTHOUSE_SLOT][DOWN] = top_conn.to_i8()
+    conn[left_conn][SOUTH] = LEFT_WING_SLOT.to_i8(); conn[LEFT_WING_SLOT][NORTH] = left_conn.to_i8()
+    conn[right_conn][SOUTH] = RIGHT_WING_SLOT.to_i8(); conn[RIGHT_WING_SLOT][NORTH] = right_conn.to_i8()
+    claimed[PENTHOUSE_SLOT] = true
+    claimed[LEFT_WING_SLOT] = true
+    claimed[RIGHT_WING_SLOT] = true
+
+    // Reserve the 2 x 2 x 2 core room.
+    let source = room_index(2, 0, 0)
+    let core = room_index(r.below(4).to_i64(), 0, 2)
+    let ce = conn[core][EAST].to_u64()
+    let cn = conn[core][NORTH].to_u64()
+    let cen = conn[ce][NORTH].to_u64()
+    for cell in [core, ce, cn, cen, conn[core][UP].to_u64(), conn[ce][UP].to_u64(), conn[cn][UP].to_u64(), conn[cen][UP].to_u64()] {
+        claimed[cell] = true
+    }
+
+    // Open all connections and collect the 46 real rooms in ascending index order.
+    let order: [u8; 46] = [0; 46]
+    let len: u64 = 0
+    for i in 0..75u64 {
+        if !exists[i] { continue }
+        for d in 0..6u64 { open[i][d] = conn[i][d] >= 0 }
+        order[len] = i.to_u8()
+        len += 1
+    }
+    for d in 0..6u64 { open[PENTHOUSE_SLOT][d] = conn[PENTHOUSE_SLOT][d] >= 0 }
+
+    // Shuffle in Java Collections.shuffle order, then close up to 2 redundant openings per room.
+    let si = len
+    while si > 1 {
+        let j = r.below(si.to_i32()).to_u64()
+        let tmp = order[si - 1]
+        order[si - 1] = order[j]
+        order[j] = tmp
+        si -= 1
+    }
+
+    let scan: [i32; 78] = [0; 78]
+    let stamp: i32 = 1
+    for k in 0..len {
+        let idx = order[k].to_u64()
+        let (removed, tries): (i32, i32) = (0, 0)
+        while removed < 2 && tries < 5 {
+            tries += 1
+            let dir = r.below(6).to_u64()
+            if !open[idx][dir] { continue }
+            let opp = dir ^ 1
+            let other = conn[idx][dir].to_u64()
+            open[idx][dir] = false
+            open[other][opp] = false
+            let s1 = stamp; stamp += 1
+            let ok = find_source(idx, s1, source, conn, open, mut scan)
+            if ok {
+                let s2 = stamp; stamp += 1
+                ok = find_source(other, s2, source, conn, open, mut scan)
+            }
+            if ok { removed += 1 } else { open[idx][dir] = true; open[other][opp] = true }
+        }
+    }
+
+    // Fit rooms in the game's fixed priority order: entry, core, then double-XY, YZ, Z, X, Y, simple-top, simple.
+    let rooms = Vec.with_capacity<Child>(32)
+    claimed[source] = true
+    rooms.push(Child { kind: .Entry, box: room_box(facing, source, 1, 1, 1), design: 0, index: source.to_u8(), open: [pack_cell(source, conn, open), 0, 0, 0] })
+    rooms.push(Child { kind: .Core, box: room_box(facing, core, 2, 2, 2), design: 0, index: core.to_u8(), open: [0; 4] })
+
+    for k in 0..len {
+        let idx = order[k].to_u64()
+        if claimed[idx] { continue }
+        let e = conn[idx][EAST]
+        let n = conn[idx][NORTH]
+        let u = conn[idx][UP]
+        let c_e = open[idx][EAST] && e >= 0 && !claimed[e.to_u64()]
+        let c_n = open[idx][NORTH] && n >= 0 && !claimed[n.to_u64()]
+        let c_u = open[idx][UP] && u >= 0 && !claimed[u.to_u64()]
+
+        if c_e && c_u && open[e.to_u64()][UP] && conn[e.to_u64()][UP] >= 0 && !claimed[conn[e.to_u64()][UP].to_u64()] {
+            let eu = e.to_u64()
+            let uu = u.to_u64()
+            let euu = conn[eu][UP].to_u64()
+            claimed[idx] = true; claimed[eu] = true; claimed[uu] = true; claimed[euu] = true
+            rooms.push(Child { kind: .DoubleXY, box: room_box(facing, idx, 2, 2, 1), design: 0, index: idx.to_u8(), open: [pack_cell(idx, conn, open), pack_cell(eu, conn, open), pack_cell(uu, conn, open), pack_cell(euu, conn, open)] })
+        } else if c_n && c_u && open[n.to_u64()][UP] && conn[n.to_u64()][UP] >= 0 && !claimed[conn[n.to_u64()][UP].to_u64()] {
+            let nu = n.to_u64()
+            let uu = u.to_u64()
+            let nuu = conn[nu][UP].to_u64()
+            claimed[idx] = true; claimed[nu] = true; claimed[uu] = true; claimed[nuu] = true
+            rooms.push(Child { kind: .DoubleYZ, box: room_box(facing, idx, 1, 2, 2), design: 0, index: idx.to_u8(), open: [pack_cell(idx, conn, open), pack_cell(nu, conn, open), pack_cell(uu, conn, open), pack_cell(nuu, conn, open)] })
+        } else if c_n {
+            let nu = n.to_u64()
+            claimed[idx] = true; claimed[nu] = true
+            rooms.push(Child { kind: .DoubleZ, box: room_box(facing, idx, 1, 1, 2), design: 0, index: idx.to_u8(), open: [pack_cell(idx, conn, open), pack_cell(nu, conn, open), 0, 0] })
+        } else if c_e {
+            let eu = e.to_u64()
+            claimed[idx] = true; claimed[eu] = true
+            rooms.push(Child { kind: .DoubleX, box: room_box(facing, idx, 2, 1, 1), design: 0, index: idx.to_u8(), open: [pack_cell(idx, conn, open), pack_cell(eu, conn, open), 0, 0] })
+        } else if c_u {
+            let uu = u.to_u64()
+            claimed[idx] = true; claimed[uu] = true
+            rooms.push(Child { kind: .DoubleY, box: room_box(facing, idx, 1, 2, 1), design: 0, index: idx.to_u8(), open: [pack_cell(idx, conn, open), pack_cell(uu, conn, open), 0, 0] })
+        } else if !open[idx][WEST] && !open[idx][EAST] && !open[idx][NORTH] && !open[idx][SOUTH] && !open[idx][UP] {
+            claimed[idx] = true
+            rooms.push(Child { kind: .SimpleTop, box: room_box(facing, idx, 1, 1, 1), design: 0, index: idx.to_u8(), open: [pack_cell(idx, conn, open), 0, 0, 0] })
+        } else {
+            claimed[idx] = true
+            let design = r.below(3).to_u8()
+            rooms.push(Child { kind: .Simple, box: room_box(facing, idx, 1, 1, 1), design, index: idx.to_u8(), open: [pack_cell(idx, conn, open), 0, 0, 0] })
+        }
+    }
+
+    // Offset all grid rooms into the monument building, then add left wing, right wing and penthouse.
+    let f = bloodseed.pieces.Frame { box, facing: .Some(facing), clip: box }
+    let (ox, _, oz) = f.at(9, 0, 22)
+    for i in 0..rooms.len() { rooms[i].box = rooms[i].box.moved(ox, box.y0, oz) }
+    let wing_seed = r.int()
+    let left_box = proper_box(f.at(1, 1, 1), f.at(23, 8, 21))
+    let right_box = proper_box(f.at(34, 1, 1), f.at(56, 8, 21))
+    let pent_box = proper_box(f.at(22, 13, 22), f.at(35, 17, 35))
+    rooms.push(Child { kind: .Wing, box: left_box, design: (wing_seed & 1).to_u8(), index: 0, open: [0; 4] })
+    rooms.push(Child { kind: .Wing, box: right_box, design: ((wing_seed + 1) & 1).to_u8(), index: 0, open: [0; 4] })
+    rooms.push(Child { kind: .Penthouse, box: pent_box, design: 0, index: 0, open: [0; 4] })
+
+    Monument { box, facing, rooms }
+}
+
+/// The monument's single top-level piece.
+pub fn Monument.pieces(m: Monument) -> Vec<(str, bloodseed.pieces.Box)> { [("omb", m.box)] }
+
+// --- Fast clipped block helpers for monument frames (every monument block is rotation-invariant) ---
+
+/// Local (x, y, z) clip bounds for a monument piece frame inside a chunk.
+@derive(Copy)
+struct View {
+    box: bloodseed.pieces.Box
+    facing: bloodseed.pieces.Side
+    clip: bloodseed.pieces.Box
+    lx0: i64
+    lx1: i64
+    ly0: i64
+    ly1: i64
+    lz0: i64
+    lz1: i64
+}
+
+fn View.new(box: bloodseed.pieces.Box, facing: bloodseed.pieces.Side, clip: bloodseed.pieces.Box) -> View {
+    let (lx0, lx1, lz0, lz1) = match facing {
+        .North => (clip.x0 - box.x0, clip.x1 - box.x0, box.z1 - clip.z1, box.z1 - clip.z0)
+        .South => (clip.x0 - box.x0, clip.x1 - box.x0, clip.z0 - box.z0, clip.z1 - box.z0)
+        .West => (clip.z0 - box.z0, clip.z1 - box.z0, box.x1 - clip.x1, box.x1 - clip.x0)
+        _ => (clip.z0 - box.z0, clip.z1 - box.z0, clip.x0 - box.x0, clip.x1 - box.x0)
+    }
+    View { box, facing, clip, lx0, lx1, ly0: clip.y0 - box.y0, ly1: clip.y1 - box.y0, lz0, lz1 }
+}
+
+@inline(always)
+fn View.at(v: View, x: i64, y: i64, z: i64) -> (i64, i64, i64) {
+    match v.facing {
+        .North => (v.box.x0 + x, v.box.y0 + y, v.box.z1 - z)
+        .South => (v.box.x0 + x, v.box.y0 + y, v.box.z0 + z)
+        .West => (v.box.x1 - z, v.box.y0 + y, v.box.z0 + x)
+        _ => (v.box.x0 + z, v.box.y0 + y, v.box.z0 + x)
+    }
+}
+
+@inline(always)
+fn View.intersects(v: View, x0: i64, z0: i64, x1: i64, z1: i64) -> bool {
+    x1 >= v.lx0 && x0 <= v.lx1 && z1 >= v.lz0 && z0 <= v.lz1
+}
+
+@inline(always)
+fn View.put(v: View, mut s: bloodseed.scene.Scene, state: u16, x: i64, y: i64, z: i64) {
+    if x < v.lx0 || x > v.lx1 || z < v.lz0 || z > v.lz1 || y < v.ly0 || y > v.ly1 { return }
+    let (a, b, c) = v.at(x, y, z)
+    bloodseed.pieces.set_block(mut s, a, b, c, state)
+}
+
+@inline
+fn View.fill(v: View, mut s: bloodseed.scene.Scene, x0: i64, y0: i64, z0: i64, x1: i64, y1: i64, z1: i64, state: u16) {
+    let (ax0, ax1) = (std.num.max(x0, v.lx0), std.num.min(x1, v.lx1))
+    let (ay0, ay1) = (std.num.max(y0, v.ly0), std.num.min(y1, v.ly1))
+    let (az0, az1) = (std.num.max(z0, v.lz0), std.num.min(z1, v.lz1))
+    if ax0 > ax1 || ay0 > ay1 || az0 > az1 { return }
+    for y in ay0..=ay1 { for x in ax0..=ax1 { for z in az0..=az1 {
+        let (a, b, c) = v.at(x, y, z)
+        bloodseed.pieces.set_block(mut s, a, b, c, state)
+    } } }
+}
+
+@inline(always)
+fn is_fill_keep(state: u16) -> bool {
+    (state >= WATER && state <= WATER_LAST) || state == ICE || state == PACKED_ICE || state == BLUE_ICE
+}
+
+/// Replaces non-water, non-ice blocks with water below sea level and air at or above sea level.
+fn View.water_box(v: View, mut s: bloodseed.scene.Scene, x0: i64, y0: i64, z0: i64, x1: i64, y1: i64, z1: i64) {
+    let (ax0, ax1) = (std.num.max(x0, v.lx0), std.num.min(x1, v.lx1))
+    let (ay0, ay1) = (std.num.max(y0, v.ly0), std.num.min(y1, v.ly1))
+    let (az0, az1) = (std.num.max(z0, v.lz0), std.num.min(z1, v.lz1))
+    if ax0 > ax1 || ay0 > ay1 || az0 > az1 { return }
+    for y in ay0..=ay1 {
+        let place = if v.box.y0 + y >= SEA { AIR } else { WATER }
+        for x in ax0..=ax1 { for z in az0..=az1 {
+            let (a, b, c) = v.at(x, y, z)
+            if !is_fill_keep(bloodseed.pieces.block(s, a, b, c)) { bloodseed.pieces.set_block(mut s, a, b, c, place) }
+        } }
+    }
+}
+
+/// Places `state` only where water source currently stands.
+fn View.fill_on_water(v: View, mut s: bloodseed.scene.Scene, x0: i64, y0: i64, z0: i64, x1: i64, y1: i64, z1: i64, state: u16) {
+    let (ax0, ax1) = (std.num.max(x0, v.lx0), std.num.min(x1, v.lx1))
+    let (ay0, ay1) = (std.num.max(y0, v.ly0), std.num.min(y1, v.ly1))
+    let (az0, az1) = (std.num.max(z0, v.lz0), std.num.min(z1, v.lz1))
+    if ax0 > ax1 || ay0 > ay1 || az0 > az1 { return }
+    for y in ay0..=ay1 { for x in ax0..=ax1 { for z in az0..=az1 {
+        let (a, b, c) = v.at(x, y, z)
+        if bloodseed.pieces.block(s, a, b, c) == WATER { bloodseed.pieces.set_block(mut s, a, b, c, state) }
+    } } }
+}
+
+fn View.stand(v: View, mut s: bloodseed.scene.Scene, state: u16, x: i64, y: i64, z: i64) {
+    if x < v.lx0 || x > v.lx1 || z < v.lz0 || z > v.lz1 || y < v.ly0 || y > v.ly1 { return }
+    let (a, b, c) = v.at(x, y, z)
+    while b > 1 && bloodseed.states.is(bloodseed.pieces.block(s, a, b, c), bloodseed.states.AIR | bloodseed.states.LIQUID) {
+        bloodseed.pieces.set_block(mut s, a, b, c, state)
+        b -= 1
+    }
+}
+
+fn View.default_floor(v: View, mut s: bloodseed.scene.Scene, x: i64, z: i64, has_opening_down: bool) {
+    if has_opening_down {
+        v.fill(mut s, x, 0, z, x + 2, 0, z + 7, PRISMARINE)
+        v.fill(mut s, x + 5, 0, z, x + 7, 0, z + 7, PRISMARINE)
+        v.fill(mut s, x + 3, 0, z, x + 4, 0, z + 2, PRISMARINE)
+        v.fill(mut s, x + 3, 0, z + 5, x + 4, 0, z + 7, PRISMARINE)
+        v.fill(mut s, x + 3, 0, z + 2, x + 4, 0, z + 2, BRICKS)
+        v.fill(mut s, x + 3, 0, z + 5, x + 4, 0, z + 5, BRICKS)
+        v.fill(mut s, x + 2, 0, z + 3, x + 2, 0, z + 4, BRICKS)
+        v.fill(mut s, x + 5, 0, z + 3, x + 5, 0, z + 4, BRICKS)
+    } else {
+        v.fill(mut s, x, 0, z, x + 7, 0, z + 7, PRISMARINE)
+    }
+}
+
+/// Builds the part of the ocean monument that lies in the middle chunk of the scene.
+pub fn Monument.build(m: Monument, mut s: bloodseed.scene.Scene) {
+    let clip = bloodseed.pieces.chunk_box(s.cx, s.cz)
+    if !m.box.meets(clip) { return }
+    let r = bloodseed.pieces.block_random(s.seed, s.cx, s.cz, 8, 4)
+    let v = View.new(m.box, m.facing, clip)
+
+    let water_top = std.num.max(SEA, 64) - m.box.y0
+    v.water_box(mut s, 0, 0, 0, 58, water_top, 58)
+    build_wing_shell(v, mut s, false, 0)
+    build_wing_shell(v, mut s, true, 33)
+    build_entrance_archs(v, mut s)
+    build_entrance_wall(v, mut s)
+    build_roof_piece(v, mut s)
+    build_lower_wall(v, mut s)
+    build_middle_wall(v, mut s)
+    build_upper_wall(v, mut s)
+
+    // Perimeter support legs reaching the seabed.
+    for px in 0..7i64 {
+        let pz: i64 = 0
+        while pz < 7 {
+            if pz == 0 && px == 3 { pz = 6 }
+            let (bx, bz) = (px * 9, pz * 9)
+            if v.intersects(bx, bz, bx + 3, bz + 3) {
+                for dx in 0..4i64 { for dz in 0..4i64 {
+                    v.put(mut s, BRICKS, bx + dx, 0, bz + dz)
+                    v.stand(mut s, BRICKS, bx + dx, -1, bz + dz)
+                } }
+            }
+            pz += if px == 0 || px == 6 { 1 } else { 6 }
+        }
+    }
+
+    // Sloped water moat around the monument perimeter.
+    for i in 0..5i64 {
+        v.water_box(mut s, -1 - i, i * 2, -1 - i, -1 - i, 23, 58 + i)
+        v.water_box(mut s, 58 + i, i * 2, -1 - i, 58 + i, 23, 58 + i)
+        v.water_box(mut s, -i, i * 2, -1 - i, 57 + i, 23, -1 - i)
+        v.water_box(mut s, -i, i * 2, 58 + i, 57 + i, 23, 58 + i)
+    }
+
+    for i in 0..m.rooms.len() {
+        let c = m.rooms[i]
+        if !c.box.meets(clip) { continue }
+        let cv = View.new(c.box, m.facing, clip)
+        match c.kind {
+            .Entry => build_entry(cv, mut s, c)
+            .Core => build_core(cv, mut s)
+            .DoubleX => build_double_x(cv, mut s, c)
+            .DoubleY => build_double_y(cv, mut s, c)
+            .DoubleZ => build_double_z(cv, mut s, c)
+            .DoubleXY => build_double_xy(cv, mut s, c)
+            .DoubleYZ => build_double_yz(cv, mut s, c)
+            .Simple => build_simple(cv, mut s, mut r, c)
+            .SimpleTop => build_simple_top(cv, mut s, mut r, c)
+            .Wing => build_wing_room(cv, mut s, c.design)
+            .Penthouse => build_penthouse(cv, mut s)
+        }
+    }
+}
+
+fn build_wing_shell(v: View, mut s: bloodseed.scene.Scene, is_right: bool, ox: i64) {
+    if !v.intersects(ox, 0, ox + 23, 20) { return }
+    v.fill(mut s, ox, 0, 0, ox + 24, 0, 20, PRISMARINE)
+    v.water_box(mut s, ox, 1, 0, ox + 24, 10, 20)
+    for i in 0..4i64 {
+        v.fill(mut s, ox + i, i + 1, i, ox + i, i + 1, 20, BRICKS)
+        v.fill(mut s, ox + i + 7, i + 5, i + 7, ox + i + 7, i + 5, 20, BRICKS)
+        v.fill(mut s, ox + 17 - i, i + 5, i + 7, ox + 17 - i, i + 5, 20, BRICKS)
+        v.fill(mut s, ox + 24 - i, i + 1, i, ox + 24 - i, i + 1, 20, BRICKS)
+        v.fill(mut s, ox + i + 1, i + 1, i, ox + 23 - i, i + 1, i, BRICKS)
+        v.fill(mut s, ox + i + 8, i + 5, i + 7, ox + 16 - i, i + 5, i + 7, BRICKS)
+    }
+    v.fill(mut s, ox + 4, 4, 4, ox + 6, 4, 20, PRISMARINE)
+    v.fill(mut s, ox + 7, 4, 4, ox + 17, 4, 6, PRISMARINE)
+    v.fill(mut s, ox + 18, 4, 4, ox + 20, 4, 20, PRISMARINE)
+    v.fill(mut s, ox + 11, 8, 11, ox + 13, 8, 20, PRISMARINE)
+    v.put(mut s, BRICKS, ox + 12, 9, 12)
+    v.put(mut s, BRICKS, ox + 12, 9, 15)
+    v.put(mut s, BRICKS, ox + 12, 9, 18)
+    let lx = ox + (if is_right { 19 } else { 5 })
+    let rx = ox + (if is_right { 5 } else { 19 })
+    let z = 20i64
+    while z >= 5 { v.put(mut s, BRICKS, lx, 5, z); z -= 3 }
+    z = 19
+    while z >= 7 { v.put(mut s, BRICKS, rx, 5, z); z -= 3 }
+    for i in 0..4i64 {
+        let dx = if is_right { ox + 24 - (17 - i * 3) } else { ox + 17 - i * 3 }
+        v.put(mut s, BRICKS, dx, 5, 5)
+    }
+    v.put(mut s, BRICKS, rx, 5, 5)
+    v.fill(mut s, ox + 11, 1, 12, ox + 13, 7, 12, PRISMARINE)
+    v.fill(mut s, ox + 12, 1, 11, ox + 12, 7, 13, PRISMARINE)
+}
+
+fn build_entrance_archs(v: View, mut s: bloodseed.scene.Scene) {
+    if !v.intersects(22, 5, 35, 17) { return }
+    v.water_box(mut s, 25, 0, 0, 32, 8, 20)
+    for i in 0..4i64 {
+        let z = 5 + i * 4
+        v.fill(mut s, 24, 2, z, 24, 4, z, BRICKS)
+        v.fill(mut s, 22, 4, z, 23, 4, z, BRICKS)
+        v.put(mut s, BRICKS, 25, 5, z)
+        v.put(mut s, BRICKS, 26, 6, z)
+        v.put(mut s, LAMP, 26, 5, z)
+        v.fill(mut s, 33, 2, z, 33, 4, z, BRICKS)
+        v.fill(mut s, 34, 4, z, 35, 4, z, BRICKS)
+        v.put(mut s, BRICKS, 32, 5, z)
+        v.put(mut s, BRICKS, 31, 6, z)
+        v.put(mut s, LAMP, 31, 5, z)
+        v.fill(mut s, 27, 6, z, 30, 6, z, PRISMARINE)
+    }
+}
+
+fn build_entrance_wall(v: View, mut s: bloodseed.scene.Scene) {
+    if !v.intersects(15, 20, 42, 21) { return }
+    v.fill(mut s, 15, 0, 21, 42, 0, 21, PRISMARINE)
+    v.water_box(mut s, 26, 1, 21, 31, 3, 21)
+    v.fill(mut s, 21, 12, 21, 36, 12, 21, PRISMARINE)
+    v.fill(mut s, 17, 11, 21, 40, 11, 21, PRISMARINE)
+    v.fill(mut s, 16, 10, 21, 41, 10, 21, PRISMARINE)
+    v.fill(mut s, 15, 7, 21, 42, 9, 21, PRISMARINE)
+    v.fill(mut s, 16, 6, 21, 41, 6, 21, PRISMARINE)
+    v.fill(mut s, 17, 5, 21, 40, 5, 21, PRISMARINE)
+    v.fill(mut s, 21, 4, 21, 36, 4, 21, PRISMARINE)
+    v.fill(mut s, 22, 3, 21, 26, 3, 21, PRISMARINE)
+    v.fill(mut s, 31, 3, 21, 35, 3, 21, PRISMARINE)
+    v.fill(mut s, 23, 2, 21, 25, 2, 21, PRISMARINE)
+    v.fill(mut s, 32, 2, 21, 34, 2, 21, PRISMARINE)
+    v.fill(mut s, 28, 4, 20, 29, 4, 21, BRICKS)
+    v.put(mut s, BRICKS, 27, 3, 21); v.put(mut s, BRICKS, 30, 3, 21)
+    v.put(mut s, BRICKS, 26, 2, 21); v.put(mut s, BRICKS, 31, 2, 21)
+    v.put(mut s, BRICKS, 25, 1, 21); v.put(mut s, BRICKS, 32, 1, 21)
+    for i in 0..7i64 { v.put(mut s, DARK, 28 - i, 6 + i, 21); v.put(mut s, DARK, 29 + i, 6 + i, 21) }
+    for i in 0..4i64 { v.put(mut s, DARK, 28 - i, 9 + i, 21); v.put(mut s, DARK, 29 + i, 9 + i, 21) }
+    v.put(mut s, DARK, 28, 12, 21); v.put(mut s, DARK, 29, 12, 21)
+    for i in 0..3i64 {
+        v.put(mut s, DARK, 22 - i * 2, 8, 21); v.put(mut s, DARK, 22 - i * 2, 9, 21)
+        v.put(mut s, DARK, 35 + i * 2, 8, 21); v.put(mut s, DARK, 35 + i * 2, 9, 21)
+    }
+    v.water_box(mut s, 15, 13, 21, 42, 15, 21)
+    v.water_box(mut s, 15, 1, 21, 15, 6, 21)
+    v.water_box(mut s, 16, 1, 21, 16, 5, 21)
+    v.water_box(mut s, 17, 1, 21, 20, 4, 21)
+    v.water_box(mut s, 21, 1, 21, 21, 3, 21)
+    v.water_box(mut s, 22, 1, 21, 22, 2, 21)
+    v.water_box(mut s, 23, 1, 21, 24, 1, 21)
+    v.water_box(mut s, 42, 1, 21, 42, 6, 21)
+    v.water_box(mut s, 41, 1, 21, 41, 5, 21)
+    v.water_box(mut s, 37, 1, 21, 40, 4, 21)
+    v.water_box(mut s, 36, 1, 21, 36, 3, 21)
+    v.water_box(mut s, 33, 1, 21, 34, 1, 21)
+    v.water_box(mut s, 35, 1, 21, 35, 2, 21)
+}
+
+fn build_roof_piece(v: View, mut s: bloodseed.scene.Scene) {
+    if !v.intersects(21, 21, 36, 36) { return }
+    v.fill(mut s, 21, 0, 22, 36, 0, 36, PRISMARINE)
+    v.water_box(mut s, 21, 1, 22, 36, 23, 36)
+    for i in 0..4i64 {
+        v.fill(mut s, 21 + i, 13 + i, 21 + i, 36 - i, 13 + i, 21 + i, BRICKS)
+        v.fill(mut s, 21 + i, 13 + i, 36 - i, 36 - i, 13 + i, 36 - i, BRICKS)
+        v.fill(mut s, 21 + i, 13 + i, 22 + i, 21 + i, 13 + i, 35 - i, BRICKS)
+        v.fill(mut s, 36 - i, 13 + i, 22 + i, 36 - i, 13 + i, 35 - i, BRICKS)
+    }
+    v.fill(mut s, 25, 16, 25, 32, 16, 32, PRISMARINE)
+    for x in [25i64, 32] { for z in [25i64, 32] { v.fill(mut s, x, 17, z, x, 19, z, BRICKS) } }
+    for (x0, z0, x1, z1) in [(26i64, 26i64, 27i64, 27i64), (26, 31, 27, 30), (31, 31, 30, 30), (31, 26, 30, 27)] {
+        v.put(mut s, BRICKS, x0, 20, z0)
+        v.put(mut s, BRICKS, x1, 21, z1)
+        v.put(mut s, LAMP, x1, 20, z1)
+    }
+    v.fill(mut s, 28, 21, 27, 29, 21, 27, PRISMARINE)
+    v.fill(mut s, 27, 21, 28, 27, 21, 29, PRISMARINE)
+    v.fill(mut s, 28, 21, 30, 29, 21, 30, PRISMARINE)
+    v.fill(mut s, 30, 21, 28, 30, 21, 29, PRISMARINE)
+}
+
+fn build_lower_wall(v: View, mut s: bloodseed.scene.Scene) {
+    if v.intersects(0, 21, 6, 58) {
+        v.fill(mut s, 0, 0, 21, 6, 0, 57, PRISMARINE)
+        v.water_box(mut s, 0, 1, 21, 6, 7, 57)
+        v.fill(mut s, 4, 4, 21, 6, 4, 53, PRISMARINE)
+        for i in 0..4i64 { v.fill(mut s, i, i + 1, 21, i, i + 1, 57 - i, BRICKS) }
+        let z = 23i64
+        while z < 53 { v.put(mut s, BRICKS, 5, 5, z); z += 3 }
+        v.put(mut s, BRICKS, 5, 5, 52)
+        v.fill(mut s, 4, 1, 52, 6, 3, 52, PRISMARINE)
+        v.fill(mut s, 5, 1, 51, 5, 3, 53, PRISMARINE)
+    }
+    if v.intersects(51, 21, 58, 58) {
+        v.fill(mut s, 51, 0, 21, 57, 0, 57, PRISMARINE)
+        v.water_box(mut s, 51, 1, 21, 57, 7, 57)
+        v.fill(mut s, 51, 4, 21, 53, 4, 53, PRISMARINE)
+        for i in 0..4i64 { v.fill(mut s, 57 - i, i + 1, 21, 57 - i, i + 1, 57 - i, BRICKS) }
+        let z = 23i64
+        while z < 53 { v.put(mut s, BRICKS, 52, 5, z); z += 3 }
+        v.put(mut s, BRICKS, 52, 5, 52)
+        v.fill(mut s, 51, 1, 52, 53, 3, 52, PRISMARINE)
+        v.fill(mut s, 52, 1, 51, 52, 3, 53, PRISMARINE)
+    }
+    if v.intersects(0, 51, 57, 57) {
+        v.fill(mut s, 7, 0, 51, 50, 0, 57, PRISMARINE)
+        v.water_box(mut s, 7, 1, 51, 50, 10, 57)
+        for i in 0..4i64 { v.fill(mut s, i + 1, i + 1, 57 - i, 56 - i, i + 1, 57 - i, BRICKS) }
+    }
+}
+
+fn build_middle_wall(v: View, mut s: bloodseed.scene.Scene) {
+    if v.intersects(7, 21, 13, 50) {
+        v.fill(mut s, 7, 0, 21, 13, 0, 50, PRISMARINE)
+        v.water_box(mut s, 7, 1, 21, 13, 10, 50)
+        v.fill(mut s, 11, 8, 21, 13, 8, 53, PRISMARINE)
+        for i in 0..4i64 { v.fill(mut s, i + 7, i + 5, 21, i + 7, i + 5, 54, BRICKS) }
+        let z = 21i64
+        while z <= 45 { v.put(mut s, BRICKS, 12, 9, z); z += 3 }
+    }
+    if v.intersects(44, 21, 50, 54) {
+        v.fill(mut s, 44, 0, 21, 50, 0, 50, PRISMARINE)
+        v.water_box(mut s, 44, 1, 21, 50, 10, 50)
+        v.fill(mut s, 44, 8, 21, 46, 8, 53, PRISMARINE)
+        for i in 0..4i64 { v.fill(mut s, 50 - i, i + 5, 21, 50 - i, i + 5, 54, BRICKS) }
+        let z = 21i64
+        while z <= 45 { v.put(mut s, BRICKS, 45, 9, z); z += 3 }
+    }
+    if v.intersects(8, 44, 49, 54) {
+        v.fill(mut s, 14, 0, 44, 43, 0, 50, PRISMARINE)
+        v.water_box(mut s, 14, 1, 44, 43, 10, 50)
+        let x = 12i64
+        while x <= 45 {
+            v.put(mut s, BRICKS, x, 9, 45)
+            v.put(mut s, BRICKS, x, 9, 52)
+            if x == 12 || x == 18 || x == 24 || x == 33 || x == 39 || x == 45 {
+                v.put(mut s, BRICKS, x, 9, 47); v.put(mut s, BRICKS, x, 9, 50)
+                v.put(mut s, BRICKS, x, 10, 45); v.put(mut s, BRICKS, x, 10, 46)
+                v.put(mut s, BRICKS, x, 10, 51); v.put(mut s, BRICKS, x, 10, 52)
+                v.put(mut s, BRICKS, x, 11, 47); v.put(mut s, BRICKS, x, 11, 50)
+                v.put(mut s, BRICKS, x, 12, 48); v.put(mut s, BRICKS, x, 12, 49)
+            }
+            x += 3
+        }
+        for i in 0..3i64 { v.fill(mut s, 8 + i, 5 + i, 54, 49 - i, 5 + i, 54, PRISMARINE) }
+        v.fill(mut s, 11, 8, 54, 46, 8, 54, BRICKS)
+        v.fill(mut s, 14, 8, 44, 43, 8, 53, PRISMARINE)
+    }
+}
+
+fn build_upper_wall(v: View, mut s: bloodseed.scene.Scene) {
+    if v.intersects(14, 21, 20, 43) {
+        v.fill(mut s, 14, 0, 21, 20, 0, 43, PRISMARINE)
+        v.water_box(mut s, 14, 1, 22, 20, 14, 43)
+        v.fill(mut s, 18, 12, 22, 20, 12, 39, PRISMARINE)
+        v.fill(mut s, 18, 12, 21, 20, 12, 21, BRICKS)
+        for i in 0..4i64 { v.fill(mut s, i + 14, i + 9, 21, i + 14, i + 9, 43 - i, BRICKS) }
+        let z = 23i64
+        while z <= 39 { v.put(mut s, BRICKS, 19, 13, z); z += 3 }
+    }
+    if v.intersects(37, 21, 43, 43) {
+        v.fill(mut s, 37, 0, 21, 43, 0, 43, PRISMARINE)
+        v.water_box(mut s, 37, 1, 22, 43, 14, 43)
+        v.fill(mut s, 37, 12, 22, 39, 12, 39, PRISMARINE)
+        v.fill(mut s, 37, 12, 21, 39, 12, 21, BRICKS)
+        for i in 0..4i64 { v.fill(mut s, 43 - i, i + 9, 21, 43 - i, i + 9, 43 - i, BRICKS) }
+        let z = 23i64
+        while z <= 39 { v.put(mut s, BRICKS, 38, 13, z); z += 3 }
+    }
+    if v.intersects(15, 37, 42, 43) {
+        v.fill(mut s, 21, 0, 37, 36, 0, 43, PRISMARINE)
+        v.water_box(mut s, 21, 1, 37, 36, 14, 43)
+        v.fill(mut s, 21, 12, 37, 36, 12, 39, PRISMARINE)
+        for i in 0..4i64 { v.fill(mut s, 15 + i, i + 9, 43 - i, 42 - i, i + 9, 43 - i, BRICKS) }
+        let x = 21i64
+        while x <= 36 { v.put(mut s, BRICKS, x, 13, 38); x += 3 }
+    }
+}
+
+// --- Room builders ---
+
+fn build_entry(v: View, mut s: bloodseed.scene.Scene, c: Child) {
+    v.fill(mut s, 0, 3, 0, 2, 3, 7, BRICKS)
+    v.fill(mut s, 5, 3, 0, 7, 3, 7, BRICKS)
+    v.fill(mut s, 0, 2, 0, 1, 2, 7, BRICKS)
+    v.fill(mut s, 6, 2, 0, 7, 2, 7, BRICKS)
+    v.fill(mut s, 0, 1, 0, 0, 1, 7, BRICKS)
+    v.fill(mut s, 7, 1, 0, 7, 1, 7, BRICKS)
+    v.fill(mut s, 0, 1, 7, 7, 3, 7, BRICKS)
+    v.fill(mut s, 1, 1, 0, 2, 3, 0, BRICKS)
+    v.fill(mut s, 5, 1, 0, 6, 3, 0, BRICKS)
+    if is_open(c.open[0], NORTH) { v.water_box(mut s, 3, 1, 7, 4, 2, 7) }
+    if is_open(c.open[0], WEST) { v.water_box(mut s, 0, 1, 3, 1, 2, 4) }
+    if is_open(c.open[0], EAST) { v.water_box(mut s, 6, 1, 3, 7, 2, 4) }
+}
+
+fn build_core(v: View, mut s: bloodseed.scene.Scene) {
+    v.fill_on_water(mut s, 1, 8, 0, 14, 8, 14, PRISMARINE)
+    v.fill(mut s, 0, 7, 0, 0, 7, 15, BRICKS)
+    v.fill(mut s, 15, 7, 0, 15, 7, 15, BRICKS)
+    v.fill(mut s, 1, 7, 0, 15, 7, 0, BRICKS)
+    v.fill(mut s, 1, 7, 15, 14, 7, 15, BRICKS)
+    for y in 1..=6i64 {
+        let wall = if y == 2 || y == 6 { PRISMARINE } else { BRICKS }
+        for x in [0i64, 15] {
+            v.fill(mut s, x, y, 0, x, y, 1, wall)
+            v.fill(mut s, x, y, 6, x, y, 9, wall)
+            v.fill(mut s, x, y, 14, x, y, 15, wall)
+        }
+        v.fill(mut s, 1, y, 0, 1, y, 0, wall)
+        v.fill(mut s, 6, y, 0, 9, y, 0, wall)
+        v.fill(mut s, 14, y, 0, 14, y, 0, wall)
+        v.fill(mut s, 1, y, 15, 14, y, 15, wall)
+    }
+    v.fill(mut s, 6, 3, 6, 9, 6, 9, DARK)
+    v.fill(mut s, 7, 4, 7, 8, 5, 8, GOLD)
+    for y in [3i64, 6] { for x in [6i64, 9] {
+        v.put(mut s, LAMP, x, y, 6)
+        v.put(mut s, LAMP, x, y, 9)
+    } }
+    for (x, z) in [(5i64, 6i64), (5, 9), (10, 6), (10, 9), (6, 5), (9, 5), (6, 10), (9, 10)] {
+        v.fill(mut s, x, 1, z, x, 2, z, BRICKS)
+    }
+    for x in [5i64, 10] { for z in [5i64, 10] { v.fill(mut s, x, 2, z, x, 6, z, BRICKS) } }
+    v.fill(mut s, 5, 7, 1, 5, 7, 6, BRICKS); v.fill(mut s, 10, 7, 1, 10, 7, 6, BRICKS)
+    v.fill(mut s, 5, 7, 9, 5, 7, 14, BRICKS); v.fill(mut s, 10, 7, 9, 10, 7, 14, BRICKS)
+    v.fill(mut s, 1, 7, 5, 6, 7, 5, BRICKS); v.fill(mut s, 1, 7, 10, 6, 7, 10, BRICKS)
+    v.fill(mut s, 9, 7, 5, 14, 7, 5, BRICKS); v.fill(mut s, 9, 7, 10, 14, 7, 10, BRICKS)
+    v.fill(mut s, 2, 1, 2, 2, 1, 3, BRICKS); v.fill(mut s, 3, 1, 2, 3, 1, 2, BRICKS)
+    v.fill(mut s, 13, 1, 2, 13, 1, 3, BRICKS); v.fill(mut s, 12, 1, 2, 12, 1, 2, BRICKS)
+    v.fill(mut s, 2, 1, 12, 2, 1, 13, BRICKS); v.fill(mut s, 3, 1, 13, 3, 1, 13, BRICKS)
+    v.fill(mut s, 13, 1, 12, 13, 1, 13, BRICKS); v.fill(mut s, 12, 1, 13, 12, 1, 13, BRICKS)
+}
+
+fn ring(v: View, mut s: bloodseed.scene.Scene, y: i64, x1: i64, z1: i64, state: u16) {
+    v.fill(mut s, 0, y, 0, 0, y, z1, state)
+    v.fill(mut s, x1, y, 0, x1, y, z1, state)
+    v.fill(mut s, 1, y, 0, x1, y, 0, state)
+    v.fill(mut s, 1, y, z1, x1 - 1, y, z1, state)
+}
+
+fn build_double_x(v: View, mut s: bloodseed.scene.Scene, c: Child) {
+    let (west, east) = (c.open[0], c.open[1])
+    if c.index / 25 > 0 {
+        v.default_floor(mut s, 8, 0, is_open(east, DOWN))
+        v.default_floor(mut s, 0, 0, is_open(west, DOWN))
+    }
+    if !has_up_cell(west) { v.fill_on_water(mut s, 1, 4, 1, 7, 4, 6, PRISMARINE) }
+    if !has_up_cell(east) { v.fill_on_water(mut s, 8, 4, 1, 14, 4, 6, PRISMARINE) }
+    ring(v, mut s, 3, 15, 7, BRICKS)
+    ring(v, mut s, 2, 15, 7, PRISMARINE)
+    ring(v, mut s, 1, 15, 7, BRICKS)
+    v.fill(mut s, 5, 1, 0, 10, 1, 4, BRICKS)
+    v.fill(mut s, 6, 2, 0, 9, 2, 3, PRISMARINE)
+    v.fill(mut s, 5, 3, 0, 10, 3, 4, BRICKS)
+    v.put(mut s, LAMP, 6, 2, 3)
+    v.put(mut s, LAMP, 9, 2, 3)
+    if is_open(west, SOUTH) { v.water_box(mut s, 3, 1, 0, 4, 2, 0) }
+    if is_open(west, NORTH) { v.water_box(mut s, 3, 1, 7, 4, 2, 7) }
+    if is_open(west, WEST) { v.water_box(mut s, 0, 1, 3, 0, 2, 4) }
+    if is_open(east, SOUTH) { v.water_box(mut s, 11, 1, 0, 12, 2, 0) }
+    if is_open(east, NORTH) { v.water_box(mut s, 11, 1, 7, 12, 2, 7) }
+    if is_open(east, EAST) { v.water_box(mut s, 15, 1, 3, 15, 2, 4) }
+}
+
+fn build_double_y(v: View, mut s: bloodseed.scene.Scene, c: Child) {
+    let (low, high) = (c.open[0], c.open[1])
+    if c.index / 25 > 0 { v.default_floor(mut s, 0, 0, is_open(low, DOWN)) }
+    if !has_up_cell(high) { v.fill_on_water(mut s, 1, 8, 1, 6, 8, 6, PRISMARINE) }
+    v.fill(mut s, 0, 4, 0, 0, 4, 7, BRICKS)
+    v.fill(mut s, 7, 4, 0, 7, 4, 7, BRICKS)
+    v.fill(mut s, 1, 4, 0, 6, 4, 0, BRICKS)
+    v.fill(mut s, 1, 4, 7, 6, 4, 7, BRICKS)
+    v.fill(mut s, 2, 4, 1, 2, 4, 2, BRICKS); v.fill(mut s, 1, 4, 2, 1, 4, 2, BRICKS)
+    v.fill(mut s, 5, 4, 1, 5, 4, 2, BRICKS); v.fill(mut s, 6, 4, 2, 6, 4, 2, BRICKS)
+    v.fill(mut s, 2, 4, 5, 2, 4, 6, BRICKS); v.fill(mut s, 1, 4, 5, 1, 4, 5, BRICKS)
+    v.fill(mut s, 5, 4, 5, 5, 4, 6, BRICKS); v.fill(mut s, 6, 4, 5, 6, 4, 5, BRICKS)
+    for layer in 0..2i64 {
+        let y = 1 + layer * 4
+        let mask = if layer == 0 { low } else { high }
+        for (dir, z) in [(SOUTH, 0i64), (NORTH, 7i64)] {
+            if is_open(mask, dir) {
+                v.fill(mut s, 2, y, z, 2, y + 2, z, BRICKS)
+                v.fill(mut s, 5, y, z, 5, y + 2, z, BRICKS)
+                v.fill(mut s, 3, y + 2, z, 4, y + 2, z, BRICKS)
+            } else {
+                v.fill(mut s, 0, y, z, 7, y + 2, z, BRICKS)
+                v.fill(mut s, 0, y + 1, z, 7, y + 1, z, PRISMARINE)
+            }
+        }
+        for (dir, x) in [(WEST, 0i64), (EAST, 7i64)] {
+            if is_open(mask, dir) {
+                v.fill(mut s, x, y, 2, x, y + 2, 2, BRICKS)
+                v.fill(mut s, x, y, 5, x, y + 2, 5, BRICKS)
+                v.fill(mut s, x, y + 2, 3, x, y + 2, 4, BRICKS)
+            } else {
+                v.fill(mut s, x, y, 0, x, y + 2, 7, BRICKS)
+                v.fill(mut s, x, y + 1, 0, x, y + 1, 7, PRISMARINE)
+            }
+        }
+    }
+}
+
+fn build_double_z(v: View, mut s: bloodseed.scene.Scene, c: Child) {
+    let (south, north) = (c.open[0], c.open[1])
+    if c.index / 25 > 0 {
+        v.default_floor(mut s, 0, 8, is_open(north, DOWN))
+        v.default_floor(mut s, 0, 0, is_open(south, DOWN))
+    }
+    if !has_up_cell(south) { v.fill_on_water(mut s, 1, 4, 1, 6, 4, 7, PRISMARINE) }
+    if !has_up_cell(north) { v.fill_on_water(mut s, 1, 4, 8, 6, 4, 14, PRISMARINE) }
+    ring(v, mut s, 3, 7, 15, BRICKS)
+    ring(v, mut s, 2, 7, 15, PRISMARINE)
+    ring(v, mut s, 1, 7, 15, BRICKS)
+    for x in [1i64, 6] { for y in [1i64, 3] {
+        v.fill(mut s, x, y, 1, x, y, 2, BRICKS)
+        v.fill(mut s, x, y, 13, x, y, 14, BRICKS)
+    } }
+    for x in [2i64, 5] { for z in [6i64, 9] { v.fill(mut s, x, 1, z, x, 3, z, BRICKS) } }
+    v.fill(mut s, 3, 2, 6, 4, 2, 6, BRICKS); v.fill(mut s, 3, 2, 9, 4, 2, 9, BRICKS)
+    v.fill(mut s, 2, 2, 7, 2, 2, 8, BRICKS); v.fill(mut s, 5, 2, 7, 5, 2, 8, BRICKS)
+    for z in [5i64, 10] { for x in [2i64, 5] {
+        v.put(mut s, LAMP, x, 2, z)
+        v.put(mut s, BRICKS, x, 3, z)
+    } }
+    if is_open(south, SOUTH) { v.water_box(mut s, 3, 1, 0, 4, 2, 0) }
+    if is_open(south, EAST) { v.water_box(mut s, 7, 1, 3, 7, 2, 4) }
+    if is_open(south, WEST) { v.water_box(mut s, 0, 1, 3, 0, 2, 4) }
+    if is_open(north, NORTH) { v.water_box(mut s, 3, 1, 15, 4, 2, 15) }
+    if is_open(north, WEST) { v.water_box(mut s, 0, 1, 11, 0, 2, 12) }
+    if is_open(north, EAST) { v.water_box(mut s, 7, 1, 11, 7, 2, 12) }
+}
+
+fn build_double_xy(v: View, mut s: bloodseed.scene.Scene, c: Child) {
+    let (west, east, up_west, up_east) = (c.open[0], c.open[1], c.open[2], c.open[3])
+    if c.index / 25 > 0 {
+        v.default_floor(mut s, 8, 0, is_open(east, DOWN))
+        v.default_floor(mut s, 0, 0, is_open(west, DOWN))
+    }
+    if !has_up_cell(up_west) { v.fill_on_water(mut s, 1, 8, 1, 7, 8, 6, PRISMARINE) }
+    if !has_up_cell(up_east) { v.fill_on_water(mut s, 8, 8, 1, 14, 8, 6, PRISMARINE) }
+    for y in 1..=7i64 {
+        let wall = if y == 2 || y == 6 { PRISMARINE } else { BRICKS }
+        ring(v, mut s, y, 15, 7, wall)
+    }
+    v.fill(mut s, 2, 1, 3, 2, 7, 4, BRICKS)
+    v.fill(mut s, 3, 1, 2, 4, 7, 2, BRICKS)
+    v.fill(mut s, 3, 1, 5, 4, 7, 5, BRICKS)
+    v.fill(mut s, 13, 1, 3, 13, 7, 4, BRICKS)
+    v.fill(mut s, 11, 1, 2, 12, 7, 2, BRICKS)
+    v.fill(mut s, 11, 1, 5, 12, 7, 5, BRICKS)
+    v.fill(mut s, 5, 1, 3, 5, 3, 4, BRICKS)
+    v.fill(mut s, 10, 1, 3, 10, 3, 4, BRICKS)
+    v.fill(mut s, 5, 7, 2, 10, 7, 5, BRICKS)
+    for x in [5i64, 10] { for z in [2i64, 5] { v.fill(mut s, x, 5, z, x, 7, z, BRICKS) } }
+    for x in [6i64, 9] { for z in [2i64, 5] { v.put(mut s, BRICKS, x, 6, z) } }
+    v.fill(mut s, 5, 4, 3, 6, 4, 4, BRICKS)
+    v.fill(mut s, 9, 4, 3, 10, 4, 4, BRICKS)
+    for x in [5i64, 10] { for z in [2i64, 5] { v.put(mut s, LAMP, x, 4, z) } }
+    if is_open(west, SOUTH) { v.water_box(mut s, 3, 1, 0, 4, 2, 0) }
+    if is_open(west, NORTH) { v.water_box(mut s, 3, 1, 7, 4, 2, 7) }
+    if is_open(west, WEST) { v.water_box(mut s, 0, 1, 3, 0, 2, 4) }
+    if is_open(east, SOUTH) { v.water_box(mut s, 11, 1, 0, 12, 2, 0) }
+    if is_open(east, NORTH) { v.water_box(mut s, 11, 1, 7, 12, 2, 7) }
+    if is_open(east, EAST) { v.water_box(mut s, 15, 1, 3, 15, 2, 4) }
+    if is_open(up_west, SOUTH) { v.water_box(mut s, 3, 5, 0, 4, 6, 0) }
+    if is_open(up_west, NORTH) { v.water_box(mut s, 3, 5, 7, 4, 6, 7) }
+    if is_open(up_west, WEST) { v.water_box(mut s, 0, 5, 3, 0, 6, 4) }
+    if is_open(up_east, SOUTH) { v.water_box(mut s, 11, 5, 0, 12, 6, 0) }
+    if is_open(up_east, NORTH) { v.water_box(mut s, 11, 5, 7, 12, 6, 7) }
+    if is_open(up_east, EAST) { v.water_box(mut s, 15, 5, 3, 15, 6, 4) }
+}
+
+fn build_double_yz(v: View, mut s: bloodseed.scene.Scene, c: Child) {
+    let (south, north, up_south, up_north) = (c.open[0], c.open[1], c.open[2], c.open[3])
+    if c.index / 25 > 0 {
+        v.default_floor(mut s, 0, 8, is_open(north, DOWN))
+        v.default_floor(mut s, 0, 0, is_open(south, DOWN))
+    }
+    if !has_up_cell(up_south) { v.fill_on_water(mut s, 1, 8, 1, 6, 8, 7, PRISMARINE) }
+    if !has_up_cell(up_north) { v.fill_on_water(mut s, 1, 8, 8, 6, 8, 14, PRISMARINE) }
+    for y in 1..=7i64 {
+        let wall = if y == 2 || y == 6 { PRISMARINE } else { BRICKS }
+        v.fill(mut s, 0, y, 0, 0, y, 15, wall)
+        v.fill(mut s, 7, y, 0, 7, y, 15, wall)
+        v.fill(mut s, 1, y, 0, 6, y, 0, wall)
+        v.fill(mut s, 1, y, 15, 6, y, 15, wall)
+    }
+    for y in 1..=7i64 {
+        let col = if y == 2 || y == 6 { LAMP } else { DARK }
+        v.fill(mut s, 3, y, 7, 4, y, 8, col)
+    }
+    if is_open(south, SOUTH) { v.water_box(mut s, 3, 1, 0, 4, 2, 0) }
+    if is_open(south, EAST) { v.water_box(mut s, 7, 1, 3, 7, 2, 4) }
+    if is_open(south, WEST) { v.water_box(mut s, 0, 1, 3, 0, 2, 4) }
+    if is_open(north, NORTH) { v.water_box(mut s, 3, 1, 15, 4, 2, 15) }
+    if is_open(north, WEST) { v.water_box(mut s, 0, 1, 11, 0, 2, 12) }
+    if is_open(north, EAST) { v.water_box(mut s, 7, 1, 11, 7, 2, 12) }
+    if is_open(up_south, SOUTH) { v.water_box(mut s, 3, 5, 0, 4, 6, 0) }
+    if is_open(up_south, EAST) {
+        v.water_box(mut s, 7, 5, 3, 7, 6, 4)
+        v.fill(mut s, 5, 4, 2, 6, 4, 5, BRICKS)
+        v.fill(mut s, 6, 1, 2, 6, 3, 2, BRICKS)
+        v.fill(mut s, 6, 1, 5, 6, 3, 5, BRICKS)
+    }
+    if is_open(up_south, WEST) {
+        v.water_box(mut s, 0, 5, 3, 0, 6, 4)
+        v.fill(mut s, 1, 4, 2, 2, 4, 5, BRICKS)
+        v.fill(mut s, 1, 1, 2, 1, 3, 2, BRICKS)
+        v.fill(mut s, 1, 1, 5, 1, 3, 5, BRICKS)
+    }
+    if is_open(up_north, NORTH) { v.water_box(mut s, 3, 5, 15, 4, 6, 15) }
+    if is_open(up_north, WEST) {
+        v.water_box(mut s, 0, 5, 11, 0, 6, 12)
+        v.fill(mut s, 1, 4, 10, 2, 4, 13, BRICKS)
+        v.fill(mut s, 1, 1, 10, 1, 3, 10, BRICKS)
+        v.fill(mut s, 1, 1, 13, 1, 3, 13, BRICKS)
+    }
+    if is_open(up_north, EAST) {
+        v.water_box(mut s, 7, 5, 11, 7, 6, 12)
+        v.fill(mut s, 5, 4, 10, 6, 4, 13, BRICKS)
+        v.fill(mut s, 6, 1, 10, 6, 3, 10, BRICKS)
+        v.fill(mut s, 6, 1, 13, 6, 3, 13, BRICKS)
+    }
+}
+
+fn build_simple(v: View, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, c: Child) {
+    let mask = c.open[0]
+    if c.index / 25 > 0 { v.default_floor(mut s, 0, 0, is_open(mask, DOWN)) }
+    if !has_up_cell(mask) { v.fill_on_water(mut s, 1, 4, 1, 6, 4, 6, PRISMARINE) }
+    let has_pillar = c.design != 0 && r.next(1) != 0 && !is_open(mask, DOWN) && !is_open(mask, UP) && count_openings(mask) > 1
+    if c.design == 0 {
+        // Four corner lamp cubbies.
+        for (cx, cz, ex, ez, lx, lz) in [
+            (0i64, 0i64, 0i64, 0i64, 1i64, 1i64)
+            (5, 0, 7, 0, 6, 1)
+            (0, 5, 0, 7, 1, 6)
+            (5, 5, 7, 7, 6, 6)
+        ] {
+            v.fill(mut s, cx, 1, cz, cx + 2, 1, cz + 2, BRICKS)
+            v.fill(mut s, cx, 3, cz, cx + 2, 3, cz + 2, BRICKS)
+            v.fill(mut s, ex, 2, cz, ex, 2, cz + 2, PRISMARINE)
+            let (ix0, ix1) = if cx == 0 { (1i64, 2i64) } else { (5i64, 6i64) }
+            v.fill(mut s, ix0, 2, ez, ix1, 2, ez, PRISMARINE)
+            v.put(mut s, LAMP, lx, 2, lz)
+        }
+        if is_open(mask, SOUTH) { v.fill(mut s, 3, 3, 0, 4, 3, 0, BRICKS) } else {
+            v.fill(mut s, 3, 3, 0, 4, 3, 1, BRICKS); v.fill(mut s, 3, 2, 0, 4, 2, 0, PRISMARINE); v.fill(mut s, 3, 1, 0, 4, 1, 1, BRICKS)
+        }
+        if is_open(mask, NORTH) { v.fill(mut s, 3, 3, 7, 4, 3, 7, BRICKS) } else {
+            v.fill(mut s, 3, 3, 6, 4, 3, 7, BRICKS); v.fill(mut s, 3, 2, 7, 4, 2, 7, PRISMARINE); v.fill(mut s, 3, 1, 6, 4, 1, 7, BRICKS)
+        }
+        if is_open(mask, WEST) { v.fill(mut s, 0, 3, 3, 0, 3, 4, BRICKS) } else {
+            v.fill(mut s, 0, 3, 3, 1, 3, 4, BRICKS); v.fill(mut s, 0, 2, 3, 0, 2, 4, PRISMARINE); v.fill(mut s, 0, 1, 3, 1, 1, 4, BRICKS)
+        }
+        if is_open(mask, EAST) { v.fill(mut s, 7, 3, 3, 7, 3, 4, BRICKS) } else {
+            v.fill(mut s, 6, 3, 3, 7, 3, 4, BRICKS); v.fill(mut s, 7, 2, 3, 7, 2, 4, PRISMARINE); v.fill(mut s, 6, 1, 3, 7, 1, 4, BRICKS)
+        }
+    } else if c.design == 1 {
+        // Four inner pillars with lantern cores.
+        for x in [2i64, 5] { for z in [2i64, 5] {
+            v.fill(mut s, x, 1, z, x, 3, z, BRICKS)
+            v.put(mut s, LAMP, x, 2, z)
+        } }
+        v.fill(mut s, 0, 1, 0, 1, 3, 0, BRICKS); v.fill(mut s, 0, 1, 1, 0, 3, 1, BRICKS)
+        v.fill(mut s, 0, 1, 7, 1, 3, 7, BRICKS); v.fill(mut s, 0, 1, 6, 0, 3, 6, BRICKS)
+        v.fill(mut s, 6, 1, 7, 7, 3, 7, BRICKS); v.fill(mut s, 7, 1, 6, 7, 3, 6, BRICKS)
+        v.fill(mut s, 6, 1, 0, 7, 3, 0, BRICKS); v.fill(mut s, 7, 1, 1, 7, 3, 1, BRICKS)
+        for (px, pz) in [(1i64, 0i64), (0, 1), (1, 7), (0, 6), (6, 7), (7, 6), (6, 0), (7, 1)] { v.put(mut s, PRISMARINE, px, 2, pz) }
+        if !is_open(mask, SOUTH) { v.fill(mut s, 1, 3, 0, 6, 3, 0, BRICKS); v.fill(mut s, 1, 2, 0, 6, 2, 0, PRISMARINE); v.fill(mut s, 1, 1, 0, 6, 1, 0, BRICKS) }
+        if !is_open(mask, NORTH) { v.fill(mut s, 1, 3, 7, 6, 3, 7, BRICKS); v.fill(mut s, 1, 2, 7, 6, 2, 7, PRISMARINE); v.fill(mut s, 1, 1, 7, 6, 1, 7, BRICKS) }
+        if !is_open(mask, WEST) { v.fill(mut s, 0, 3, 1, 0, 3, 6, BRICKS); v.fill(mut s, 0, 2, 1, 0, 2, 6, PRISMARINE); v.fill(mut s, 0, 1, 1, 0, 1, 6, BRICKS) }
+        if !is_open(mask, EAST) { v.fill(mut s, 7, 3, 1, 7, 3, 6, BRICKS); v.fill(mut s, 7, 2, 1, 7, 2, 6, PRISMARINE); v.fill(mut s, 7, 1, 1, 7, 1, 6, BRICKS) }
+    } else if c.design == 2 {
+        // Dark prismarine banded room.
+        simple_dark_walls(v, mut s)
+        if is_open(mask, SOUTH) { v.water_box(mut s, 3, 1, 0, 4, 2, 0) }
+        if is_open(mask, NORTH) { v.water_box(mut s, 3, 1, 7, 4, 2, 7) }
+        if is_open(mask, WEST) { v.water_box(mut s, 0, 1, 3, 0, 2, 4) }
+        if is_open(mask, EAST) { v.water_box(mut s, 7, 1, 3, 7, 2, 4) }
+    }
+    if has_pillar {
+        v.fill(mut s, 3, 1, 3, 4, 1, 4, BRICKS)
+        v.fill(mut s, 3, 2, 3, 4, 2, 4, PRISMARINE)
+        v.fill(mut s, 3, 3, 3, 4, 3, 4, BRICKS)
+    }
+}
+
+fn simple_dark_walls(v: View, mut s: bloodseed.scene.Scene) {
+    for (y, block) in [(1i64, BRICKS), (2, DARK), (3, BRICKS)] {
+        v.fill(mut s, 0, y, 0, 0, y, 7, block)
+        v.fill(mut s, 7, y, 0, 7, y, 7, block)
+        v.fill(mut s, 1, y, 0, 6, y, 0, block)
+        v.fill(mut s, 1, y, 7, 6, y, 7, block)
+    }
+    v.fill(mut s, 0, 1, 3, 0, 2, 4, DARK)
+    v.fill(mut s, 7, 1, 3, 7, 2, 4, DARK)
+    v.fill(mut s, 3, 1, 0, 4, 2, 0, DARK)
+    v.fill(mut s, 3, 1, 7, 4, 2, 7, DARK)
+}
+
+fn build_simple_top(v: View, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, c: Child) {
+    let mask = c.open[0]
+    if c.index / 25 > 0 { v.default_floor(mut s, 0, 0, is_open(mask, DOWN)) }
+    if !has_up_cell(mask) { v.fill_on_water(mut s, 1, 4, 1, 6, 4, 6, PRISMARINE) }
+    for x in 1..=6i64 { for z in 1..=6i64 {
+        if r.below(3) != 0 {
+            let y0 = 2 + (if r.below(4) == 0 { 0i64 } else { 1i64 })
+            v.fill(mut s, x, y0, z, x, 3, z, SPONGE)
+        }
+    } }
+    simple_dark_walls(v, mut s)
+    if is_open(mask, SOUTH) { v.water_box(mut s, 3, 1, 0, 4, 2, 0) }
+}
+
+fn build_wing_room(v: View, mut s: bloodseed.scene.Scene, design: u8) {
+    if design == 0 {
+        for i in 0..4i64 { v.fill(mut s, 10 - i, 3 - i, 20 - i, 12 + i, 3 - i, 20, BRICKS) }
+        v.fill(mut s, 7, 0, 6, 15, 0, 16, BRICKS)
+        v.fill(mut s, 6, 0, 6, 6, 3, 20, BRICKS)
+        v.fill(mut s, 16, 0, 6, 16, 3, 20, BRICKS)
+        v.fill(mut s, 7, 1, 7, 7, 1, 20, BRICKS)
+        v.fill(mut s, 15, 1, 7, 15, 1, 20, BRICKS)
+        v.fill(mut s, 7, 1, 6, 9, 3, 6, BRICKS)
+        v.fill(mut s, 13, 1, 6, 15, 3, 6, BRICKS)
+        v.fill(mut s, 8, 1, 7, 9, 1, 7, BRICKS)
+        v.fill(mut s, 13, 1, 7, 14, 1, 7, BRICKS)
+        v.fill(mut s, 9, 0, 5, 13, 0, 5, BRICKS)
+        v.fill(mut s, 10, 0, 7, 12, 0, 7, DARK)
+        v.fill(mut s, 8, 0, 10, 8, 0, 12, DARK)
+        v.fill(mut s, 14, 0, 10, 14, 0, 12, DARK)
+        let z = 18i64
+        while z >= 7 { v.put(mut s, LAMP, 6, 3, z); v.put(mut s, LAMP, 16, 3, z); z -= 3 }
+        for (lx, ly, lz) in [(10i64, 0i64, 10i64), (12, 0, 10), (10, 0, 12), (12, 0, 12), (8, 3, 6), (14, 3, 6)] {
+            v.put(mut s, LAMP, lx, ly, lz)
+        }
+        for x in [4i64, 18] { for pz in [4i64, 18] {
+            v.put(mut s, BRICKS, x, 2, pz); v.put(mut s, LAMP, x, 1, pz); v.put(mut s, BRICKS, x, 0, pz)
+        } }
+        v.put(mut s, BRICKS, 9, 7, 20); v.put(mut s, BRICKS, 13, 7, 20)
+        v.fill(mut s, 6, 0, 21, 7, 4, 21, BRICKS)
+        v.fill(mut s, 15, 0, 21, 16, 4, 21, BRICKS)
+    } else if design == 1 {
+        v.fill(mut s, 9, 3, 18, 13, 3, 20, BRICKS)
+        v.fill(mut s, 9, 0, 18, 9, 2, 18, BRICKS)
+        v.fill(mut s, 13, 0, 18, 13, 2, 18, BRICKS)
+        for x in [9i64, 13] { v.put(mut s, BRICKS, x, 6, 20); v.put(mut s, LAMP, x, 5, 20); v.put(mut s, BRICKS, x, 4, 20) }
+        v.fill(mut s, 7, 3, 7, 15, 3, 14, BRICKS)
+        for x in [10i64, 12] {
+            v.fill(mut s, x, 0, 10, x, 6, 10, BRICKS)
+            v.fill(mut s, x, 0, 12, x, 6, 12, BRICKS)
+            v.put(mut s, LAMP, x, 0, 10); v.put(mut s, LAMP, x, 0, 12)
+            v.put(mut s, LAMP, x, 4, 10); v.put(mut s, LAMP, x, 4, 12)
+        }
+        for x in [8i64, 14] {
+            v.fill(mut s, x, 0, 7, x, 2, 7, BRICKS)
+            v.fill(mut s, x, 0, 14, x, 2, 14, BRICKS)
+        }
+        v.fill(mut s, 8, 3, 8, 8, 3, 13, DARK)
+        v.fill(mut s, 14, 3, 8, 14, 3, 13, DARK)
+    }
+}
+
+fn build_penthouse(v: View, mut s: bloodseed.scene.Scene) {
+    v.fill(mut s, 2, -1, 2, 11, -1, 11, BRICKS)
+    v.fill(mut s, 0, -1, 0, 1, -1, 11, PRISMARINE)
+    v.fill(mut s, 12, -1, 0, 13, -1, 11, PRISMARINE)
+    v.fill(mut s, 2, -1, 0, 11, -1, 1, PRISMARINE)
+    v.fill(mut s, 2, -1, 12, 11, -1, 13, PRISMARINE)
+    v.fill(mut s, 0, 0, 0, 0, 0, 13, BRICKS)
+    v.fill(mut s, 13, 0, 0, 13, 0, 13, BRICKS)
+    v.fill(mut s, 1, 0, 0, 12, 0, 0, BRICKS)
+    v.fill(mut s, 1, 0, 13, 12, 0, 13, BRICKS)
+    let i = 2i64
+    while i <= 11 {
+        v.put(mut s, LAMP, 0, 0, i)
+        v.put(mut s, LAMP, 13, 0, i)
+        v.put(mut s, LAMP, i, 0, 0)
+        i += 3
+    }
+    v.fill(mut s, 2, 0, 3, 4, 0, 9, BRICKS)
+    v.fill(mut s, 9, 0, 3, 11, 0, 9, BRICKS)
+    v.fill(mut s, 4, 0, 9, 9, 0, 11, BRICKS)
+    v.put(mut s, BRICKS, 5, 0, 8); v.put(mut s, BRICKS, 8, 0, 8)
+    v.put(mut s, BRICKS, 10, 0, 10); v.put(mut s, BRICKS, 3, 0, 10)
+    v.fill(mut s, 3, 0, 3, 3, 0, 7, DARK)
+    v.fill(mut s, 10, 0, 3, 10, 0, 7, DARK)
+    v.fill(mut s, 6, 0, 10, 7, 0, 10, DARK)
+    for x in [3i64, 10] {
+        let z = 2i64
+        while z <= 8 { v.fill(mut s, x, 0, z, x, 2, z, BRICKS); z += 3 }
+    }
+    v.fill(mut s, 5, 0, 10, 5, 2, 10, BRICKS)
+    v.fill(mut s, 8, 0, 10, 8, 2, 10, BRICKS)
+    v.fill(mut s, 6, -1, 7, 7, -1, 8, DARK)
+    v.water_box(mut s, 6, -1, 3, 7, -1, 4)
+}
