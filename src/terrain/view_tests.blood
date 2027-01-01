@@ -1,0 +1,106 @@
+namespace bloodseed.view
+
+fn set_block(mut b: Box, x: i64, y: i64, z: i64, state: u16) {
+    b.blocks[((y * b.d + z) * b.w + x).to_u64()] = state
+}
+
+fn is_png(bytes: Vec<u8>) -> bool {
+    bytes.len() > 32 && bytes[0] == 137 && bytes[1] == 80 && bytes[2] == 78 && bytes[3] == 71
+}
+
+test "every state in looks has a valid block and shape" {
+    for s in 0..bloodseed.states.COUNT {
+        let info = bloodseed.looks.STATES[s]
+        let bid = (info & 1023).to_u64()
+        assert bid < bloodseed.looks.BLOCKS.len()
+        let shape = bloodseed.looks.shape_of(info)
+        if shape >= 16 {
+            let sp = bloodseed.looks.SHAPES[(shape - 16).to_u64()]
+            let start = (sp >> 8).to_u64()
+            let count = (sp & 255).to_u64()
+            assert count > 0 && start + count <= bloodseed.looks.BOXES.len()
+        }
+    }
+    let air = bloodseed.looks.STATES[bloodseed.states.of("air").to_u64()]
+    assert (air & bloodseed.looks.FAST_EMPTY) != 0
+    let stone = bloodseed.looks.STATES[bloodseed.states.of("stone").to_u64()]
+    assert (stone & bloodseed.looks.FAST_OPAQUE_FULL) != 0
+    let grass = bloodseed.looks.block_of(bloodseed.looks.STATES[bloodseed.states.of("grass_block[snowy=false]").to_u64()])
+    assert grass.top != grass.side && grass.side == grass.bottom
+    let log_x = bloodseed.looks.STATES[bloodseed.states.of("oak_log[axis=x]").to_u64()]
+    let log_y = bloodseed.looks.STATES[bloodseed.states.of("oak_log[axis=y]").to_u64()]
+    let log_z = bloodseed.looks.STATES[bloodseed.states.of("oak_log[axis=z]").to_u64()]
+    assert bloodseed.looks.axis_of(log_x) == 1 && bloodseed.looks.axis_of(log_y) == 0 && bloodseed.looks.axis_of(log_z) == 2
+    assert bloodseed.looks.block_of(log_y).top != bloodseed.looks.block_of(log_y).side
+    let stairs = bloodseed.looks.STATES[bloodseed.states.of("oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]").to_u64()]
+    assert bloodseed.looks.shape_of(stairs) >= 16
+    let poppy = bloodseed.looks.STATES[bloodseed.states.of("poppy").to_u64()]
+    assert bloodseed.looks.shape_of(poppy) == bloodseed.looks.SH_CROSS_FLOWER
+    let lantern = bloodseed.looks.STATES[bloodseed.states.of("lantern[hanging=false,waterlogged=false]").to_u64()]
+    assert (lantern & bloodseed.looks.FAST_LIT) != 0 && bloodseed.looks.shape_of(lantern) >= 16
+    let water = bloodseed.looks.STATES[bloodseed.states.of("water[level=0]").to_u64()]
+    assert (water & bloodseed.looks.FAST_WATER) != 0 && (water & bloodseed.looks.FAST_TRANSLUCENT) != 0
+}
+
+test "draws real shapes, plants, translucent blocks, glow and cave mode" {
+    provide { std.tasks.PoolTasks } {
+        let b = Box { w: 12, d: 12, blocks: Vec.filled(12 * 12 * 256, 0u16) }
+        let stone = bloodseed.states.of("stone")
+        let grass = bloodseed.states.of("grass_block[snowy=false]")
+        let water = bloodseed.states.of("water[level=0]")
+        let lava = bloodseed.states.of("lava[level=0]")
+        let diamond = bloodseed.states.of("diamond_ore")
+        let oak_log = bloodseed.states.of("oak_log[axis=y]")
+        let oak_leaves = bloodseed.states.of("oak_leaves[distance=1,persistent=true]")
+        let oak_stairs = bloodseed.states.of("oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]")
+        let oak_fence = bloodseed.states.of("oak_fence[east=true,north=false,south=false,waterlogged=false,west=true]")
+        let glass = bloodseed.states.of("glass")
+        let ice = bloodseed.states.of("ice")
+        let lantern = bloodseed.states.of("lantern[hanging=false,waterlogged=false]")
+        let poppy = bloodseed.states.of("poppy")
+        let tall_grass = bloodseed.states.of("grass")
+        let snow = bloodseed.states.of("snow[layers=2]")
+        let cave_air = bloodseed.states.of("cave_air")
+        let planks = bloodseed.states.of("oak_planks")
+        for z in 0..12i64 {
+            for x in 0..12i64 {
+                set_block(mut b, x, 0, z, stone)
+                set_block(mut b, x, 1, z, stone)
+                set_block(mut b, x, 2, z, if x < 4 { water } else { grass })
+            }
+        }
+        set_block(mut b, 5, 1, 5, diamond)
+        set_block(mut b, 6, 1, 5, cave_air)
+        set_block(mut b, 7, 1, 5, planks)
+        set_block(mut b, 2, 1, 2, lava)
+        set_block(mut b, 5, 3, 5, oak_log)
+        set_block(mut b, 5, 4, 5, oak_leaves)
+        set_block(mut b, 6, 3, 5, oak_stairs)
+        set_block(mut b, 7, 3, 5, oak_fence)
+        set_block(mut b, 8, 3, 5, glass)
+        set_block(mut b, 9, 3, 5, ice)
+        set_block(mut b, 6, 3, 6, lantern)
+        set_block(mut b, 7, 3, 6, poppy)
+        set_block(mut b, 8, 3, 6, tall_grass)
+        set_block(mut b, 9, 3, 6, snow)
+
+        let normal = b.draw(Style { caves: false, turn: 30.0, tilt: 38.0, size: 6.0 }, 2) catch { _ => [] }
+        assert is_png(normal)
+        let rotated = b.draw(Style { caves: false, turn: 215.0, tilt: 60.0, size: 4.0 }, 2) catch { _ => [] }
+        assert is_png(rotated) && rotated != normal
+        let caves = b.draw(Style { caves: true, turn: 30.0, tilt: 38.0, size: 6.0 }, 2) catch { _ => [] }
+        assert is_png(caves) && caves != normal
+        // Empty box still produces a clean backdrop PNG.
+        let empty = Box { w: 4, d: 4, blocks: Vec.filled(4 * 4 * 256, 0u16) }
+        let blank = empty.draw(Style { size: 4.0 }, 1) catch { _ => [] }
+        assert is_png(blank)
+    }
+}
+
+test "parallel area blocks are identical regardless of thread count" {
+    provide { std.tasks.PoolTasks } {
+        let a = blocks(12345u64, 0, 0, 8, 8, bloodseed.area.EVERYTHING, .None, 1) catch { _ => { assert false; return } }
+        let b = blocks(12345u64, 0, 0, 8, 8, bloodseed.area.EVERYTHING, .None, 4) catch { _ => { assert false; return } }
+        assert a.w == 128 && a.d == 128 && a.blocks == b.blocks && a.biomes == b.biomes
+    }
+}

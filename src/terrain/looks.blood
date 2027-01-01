@@ -1,0 +1,1226 @@
+/// Colours, procedural patterns, flags and voxel shapes for every Minecraft 1.16.5 block state.
+namespace bloodseed.looks
+
+/// How a block face is patterned inside a voxel.
+pub const PAT_PLAIN: u8 = 0
+pub const PAT_SPECKLE: u8 = 1
+pub const PAT_ORE: u8 = 2
+pub const PAT_GRASS_SIDE: u8 = 3
+pub const PAT_PLANKS: u8 = 4
+pub const PAT_LOG: u8 = 5
+pub const PAT_BRICKS: u8 = 6
+pub const PAT_COBBLE: u8 = 7
+pub const PAT_LEAVES: u8 = 8
+pub const PAT_GLASS: u8 = 9
+pub const PAT_BOOKSHELF: u8 = 10
+pub const PAT_SANDSTONE: u8 = 11
+pub const PAT_CHISELED: u8 = 12
+pub const PAT_RIBBED: u8 = 13
+pub const PAT_LAVA: u8 = 14
+pub const PAT_MAGMA: u8 = 15
+pub const PAT_MUSHROOM_CAP: u8 = 16
+pub const PAT_WOOL: u8 = 17
+pub const PAT_METAL: u8 = 18
+pub const PAT_LADDER: u8 = 19
+pub const PAT_RAIL: u8 = 20
+pub const PAT_BARS: u8 = 21
+pub const PAT_VINE: u8 = 22
+pub const PAT_TORCH: u8 = 23
+pub const PAT_FURNACE: u8 = 24
+pub const PAT_ICE: u8 = 25
+pub const PAT_DOOR: u8 = 26
+pub const PAT_PILLAR: u8 = 27
+pub const PAT_BIRCH_LOG: u8 = 28
+
+/// Per-block material flags.
+pub const F_AIR: u16 = 1
+pub const F_WATER: u16 = 2
+pub const F_LAVA: u16 = 4
+pub const F_TRANSLUCENT: u16 = 8
+pub const F_EMISSIVE: u16 = 16
+pub const F_TINT_GRASS: u16 = 32
+pub const F_TINT_FOLIAGE: u16 = 64
+pub const F_LEAVES: u16 = 128
+pub const F_CAVE_SOLID: u16 = 256
+pub const F_CAVE_AIR: u16 = 512
+pub const F_NO_SHADOW: u16 = 1024
+pub const F_NO_AO: u16 = 2048
+pub const F_SOUL_GLOW: u16 = 4096
+pub const F_CUTOUT: u16 = 8192
+pub const F_COMMON_ORE: u16 = 16384
+
+/// Special geometry codes (0..15). Codes >= 16 index `SHAPES[code - 16]`.
+pub const SH_EMPTY: u32 = 0
+pub const SH_FULL: u32 = 1
+pub const SH_CROSS_GRASS: u32 = 2
+pub const SH_CROSS_TALL_LO: u32 = 3
+pub const SH_CROSS_TALL_HI: u32 = 4
+pub const SH_CROSS_FLOWER: u32 = 5
+pub const SH_CROSS_DBL_LO: u32 = 6
+pub const SH_CROSS_DBL_HI: u32 = 7
+pub const SH_CROSS_SAPLING: u32 = 8
+pub const SH_CROSS_MUSHROOM: u32 = 9
+pub const SH_CROSS_CANE: u32 = 10
+pub const SH_CROSS_BUSH: u32 = 11
+pub const SH_CROSS_WEB: u32 = 12
+pub const SH_CROSS_FIRE: u32 = 13
+pub const SH_CROP_HASH: u32 = 14
+pub const SH_BAMBOO: u32 = 15
+
+/// Fast-path bits stored in the top 7 bits of `STATES[state]`.
+pub const FAST_EMPTY: u32 = 1 << 25
+pub const FAST_OPAQUE_FULL: u32 = 1 << 26
+pub const FAST_WATER: u32 = 1 << 27
+pub const FAST_LIT: u32 = 1 << 28
+pub const FAST_CAVE_SKIP: u32 = 1 << 29
+pub const FAST_SHADOW_SKIP: u32 = 1 << 30
+pub const FAST_TRANSLUCENT: u32 = 1 << 31
+
+/// Visual look of one block type (colours as 0xRRGGBB).
+@derive(Copy)
+pub struct Block {
+    pub top: u32
+    pub side: u32
+    pub bottom: u32
+    pub accent: u32
+    pub pattern: u8
+    pub flags: u16
+}
+
+/// Visual look for every block type.
+pub const BLOCKS: [Block; 763] = [
+    Block { top: 0x000000, side: 0x000000, bottom: 0x000000, accent: 0x000000, pattern: 0, flags: 3073 }
+    Block { top: 0x7e7e7e, side: 0x7e7e7e, bottom: 0x7e7e7e, accent: 0x6a6a6a, pattern: 1, flags: 0 }
+    Block { top: 0x986a58, side: 0x986a58, bottom: 0x986a58, accent: 0x72493b, pattern: 1, flags: 0 }
+    Block { top: 0x9d6f5c, side: 0x9d6f5c, bottom: 0x9d6f5c, accent: 0xb58572, pattern: 12, flags: 0 }
+    Block { top: 0xc5c5c7, side: 0xc5c5c7, bottom: 0xc5c5c7, accent: 0x8d8d94, pattern: 1, flags: 0 }
+    Block { top: 0xcfd0d2, side: 0xcfd0d2, bottom: 0xcfd0d2, accent: 0xa2a3a8, pattern: 12, flags: 0 }
+    Block { top: 0x888889, side: 0x888889, bottom: 0x888889, accent: 0x6c6c70, pattern: 1, flags: 0 }
+    Block { top: 0x8a8b8c, side: 0x8a8b8c, bottom: 0x8a8b8c, accent: 0x6c6e70, pattern: 12, flags: 0 }
+    Block { top: 0x79c05a, side: 0x866043, bottom: 0x866043, accent: 0x79c05a, pattern: 3, flags: 32 }
+    Block { top: 0x866043, side: 0x866043, bottom: 0x866043, accent: 0x6b4a31, pattern: 1, flags: 0 }
+    Block { top: 0x77553b, side: 0x77553b, bottom: 0x77553b, accent: 0x573e2a, pattern: 1, flags: 0 }
+    Block { top: 0x7c5628, side: 0x866043, bottom: 0x866043, accent: 0x6e4820, pattern: 3, flags: 0 }
+    Block { top: 0x7b7b7b, side: 0x7b7b7b, bottom: 0x7b7b7b, accent: 0x555555, pattern: 7, flags: 256 }
+    Block { top: 0xb08f59, side: 0xb08f59, bottom: 0xb08f59, accent: 0x8c6d3e, pattern: 4, flags: 256 }
+    Block { top: 0x745431, side: 0x745431, bottom: 0x745431, accent: 0x563c20, pattern: 4, flags: 0 }
+    Block { top: 0xc8b77a, side: 0xc8b77a, bottom: 0xc8b77a, accent: 0xa8975d, pattern: 4, flags: 0 }
+    Block { top: 0xa87855, side: 0xa87855, bottom: 0xa87855, accent: 0x855a3c, pattern: 4, flags: 0 }
+    Block { top: 0xad5d32, side: 0xad5d32, bottom: 0xad5d32, accent: 0x874522, pattern: 4, flags: 0 }
+    Block { top: 0x52361c, side: 0x52361c, bottom: 0x52361c, accent: 0x2d1c0c, pattern: 4, flags: 256 }
+    Block { top: 0x5ca332, side: 0x6d5533, bottom: 0x6d5533, accent: 0x5ca332, pattern: 0, flags: 11264 }
+    Block { top: 0x466e46, side: 0x3d2817, bottom: 0x3d2817, accent: 0x466e46, pattern: 0, flags: 11264 }
+    Block { top: 0x6d9444, side: 0xdcdcd6, bottom: 0xdcdcd6, accent: 0x6d9444, pattern: 0, flags: 11264 }
+    Block { top: 0x4db324, side: 0x594624, bottom: 0x594624, accent: 0x4db324, pattern: 0, flags: 11264 }
+    Block { top: 0x6b9e30, side: 0x696259, bottom: 0x696259, accent: 0x6b9e30, pattern: 0, flags: 11264 }
+    Block { top: 0x427522, side: 0x3f2e1c, bottom: 0x3f2e1c, accent: 0x427522, pattern: 0, flags: 11264 }
+    Block { top: 0x525252, side: 0x525252, bottom: 0x525252, accent: 0x202020, pattern: 7, flags: 0 }
+    Block { top: 0x2e6bd9, side: 0x2a61c7, bottom: 0x2453ab, accent: 0x62a4f5, pattern: 0, flags: 3082 }
+    Block { top: 0xf7630c, side: 0xf25808, bottom: 0xe04a06, accent: 0xffd230, pattern: 14, flags: 2324 }
+    Block { top: 0xe0d39c, side: 0xe0d39c, bottom: 0xe0d39c, accent: 0xcab97d, pattern: 1, flags: 0 }
+    Block { top: 0xc66929, side: 0xc66929, bottom: 0xc66929, accent: 0xa8501a, pattern: 1, flags: 0 }
+    Block { top: 0x85807f, side: 0x85807f, bottom: 0x85807f, accent: 0x605b5a, pattern: 1, flags: 0 }
+    Block { top: 0x7e7e7e, side: 0x7e7e7e, bottom: 0x7e7e7e, accent: 0xffe030, pattern: 2, flags: 256 }
+    Block { top: 0x7e7e7e, side: 0x7e7e7e, bottom: 0x7e7e7e, accent: 0xe6b995, pattern: 2, flags: 16640 }
+    Block { top: 0x7e7e7e, side: 0x7e7e7e, bottom: 0x7e7e7e, accent: 0x1b1b1e, pattern: 2, flags: 16640 }
+    Block { top: 0x662929, side: 0x662929, bottom: 0x662929, accent: 0xf7cf28, pattern: 2, flags: 0 }
+    Block { top: 0xb8965d, side: 0x6d5533, bottom: 0xb8965d, accent: 0x4d3b21, pattern: 5, flags: 0 }
+    Block { top: 0x7c5c39, side: 0x3d2817, bottom: 0x7c5c39, accent: 0x27180c, pattern: 5, flags: 0 }
+    Block { top: 0xc6b376, side: 0xdcdcd6, bottom: 0xc6b376, accent: 0x2f2f2d, pattern: 28, flags: 0 }
+    Block { top: 0xa67a56, side: 0x594624, bottom: 0xa67a56, accent: 0x3d3017, pattern: 5, flags: 0 }
+    Block { top: 0xa85c34, side: 0x696259, bottom: 0xa85c34, accent: 0x4a443d, pattern: 5, flags: 0 }
+    Block { top: 0x583c20, side: 0x3f2e1c, bottom: 0x583c20, accent: 0x261a0e, pattern: 5, flags: 0 }
+    Block { top: 0x7c5c39, side: 0x745431, bottom: 0x7c5c39, accent: 0x563c20, pattern: 5, flags: 0 }
+    Block { top: 0xc6b376, side: 0xc8b77a, bottom: 0xc6b376, accent: 0xa8975d, pattern: 5, flags: 0 }
+    Block { top: 0xa67a56, side: 0xa87855, bottom: 0xa67a56, accent: 0x855a3c, pattern: 5, flags: 0 }
+    Block { top: 0xa85c34, side: 0xad5d32, bottom: 0xa85c34, accent: 0x874522, pattern: 5, flags: 0 }
+    Block { top: 0x583c20, side: 0x52361c, bottom: 0x583c20, accent: 0x2d1c0c, pattern: 5, flags: 0 }
+    Block { top: 0xb8965d, side: 0xb08f59, bottom: 0xb8965d, accent: 0x8c6d3e, pattern: 5, flags: 0 }
+    Block { top: 0x6d5533, side: 0x6d5533, bottom: 0x6d5533, accent: 0x4d3b21, pattern: 5, flags: 0 }
+    Block { top: 0x3d2817, side: 0x3d2817, bottom: 0x3d2817, accent: 0x27180c, pattern: 5, flags: 0 }
+    Block { top: 0xdcdcd6, side: 0xdcdcd6, bottom: 0xdcdcd6, accent: 0x2f2f2d, pattern: 28, flags: 0 }
+    Block { top: 0x594624, side: 0x594624, bottom: 0x594624, accent: 0x3d3017, pattern: 5, flags: 0 }
+    Block { top: 0x696259, side: 0x696259, bottom: 0x696259, accent: 0x4a443d, pattern: 5, flags: 0 }
+    Block { top: 0x3f2e1c, side: 0x3f2e1c, bottom: 0x3f2e1c, accent: 0x261a0e, pattern: 5, flags: 0 }
+    Block { top: 0xb8965d, side: 0xb08f59, bottom: 0xb8965d, accent: 0x8c6d3e, pattern: 5, flags: 0 }
+    Block { top: 0x7c5c39, side: 0x745431, bottom: 0x7c5c39, accent: 0x563c20, pattern: 5, flags: 0 }
+    Block { top: 0xc6b376, side: 0xc8b77a, bottom: 0xc6b376, accent: 0xa8975d, pattern: 5, flags: 0 }
+    Block { top: 0xa67a56, side: 0xa87855, bottom: 0xa67a56, accent: 0x855a3c, pattern: 5, flags: 0 }
+    Block { top: 0xa85c34, side: 0xad5d32, bottom: 0xa85c34, accent: 0x874522, pattern: 5, flags: 0 }
+    Block { top: 0x583c20, side: 0x52361c, bottom: 0x583c20, accent: 0x2d1c0c, pattern: 5, flags: 0 }
+    Block { top: 0x5ca332, side: 0x5ca332, bottom: 0x5ca332, accent: 0x356918, pattern: 8, flags: 192 }
+    Block { top: 0x466e46, side: 0x466e46, bottom: 0x466e46, accent: 0x274527, pattern: 8, flags: 128 }
+    Block { top: 0x6d9444, side: 0x6d9444, bottom: 0x6d9444, accent: 0x486b28, pattern: 8, flags: 128 }
+    Block { top: 0x4db324, side: 0x4db324, bottom: 0x4db324, accent: 0x2a7012, pattern: 8, flags: 192 }
+    Block { top: 0x6b9e30, side: 0x6b9e30, bottom: 0x6b9e30, accent: 0x456b1a, pattern: 8, flags: 192 }
+    Block { top: 0x427522, side: 0x427522, bottom: 0x427522, accent: 0x224510, pattern: 8, flags: 192 }
+    Block { top: 0xc9bf44, side: 0xc9bf44, bottom: 0xc9bf44, accent: 0x8f8522, pattern: 7, flags: 0 }
+    Block { top: 0xa6a134, side: 0xa6a134, bottom: 0xa6a134, accent: 0x6e6a1d, pattern: 7, flags: 0 }
+    Block { top: 0xdbe8f0, side: 0xdbe8f0, bottom: 0xdbe8f0, accent: 0xf7fbff, pattern: 9, flags: 3080 }
+    Block { top: 0x7e7e7e, side: 0x7e7e7e, bottom: 0x7e7e7e, accent: 0x265ce0, pattern: 2, flags: 256 }
+    Block { top: 0x2250b8, side: 0x2250b8, bottom: 0x2250b8, accent: 0x163682, pattern: 18, flags: 0 }
+    Block { top: 0x828282, side: 0x787878, bottom: 0x828282, accent: 0x292929, pattern: 24, flags: 0 }
+    Block { top: 0xdcd098, side: 0xd4c588, bottom: 0xc9b879, accent: 0xb9a86b, pattern: 11, flags: 0 }
+    Block { top: 0xdcd098, side: 0xd4c588, bottom: 0xc9b879, accent: 0xb09f62, pattern: 12, flags: 0 }
+    Block { top: 0xdcd098, side: 0xd8ca8f, bottom: 0xd4c588, accent: 0xbeae72, pattern: 11, flags: 0 }
+    Block { top: 0x6b432c, side: 0x6b432c, bottom: 0x6b432c, accent: 0x472a1a, pattern: 12, flags: 0 }
+    Block { top: 0xe9ecec, side: 0xb08f59, bottom: 0xb08f59, accent: 0xedeff2, pattern: 17, flags: 2048 }
+    Block { top: 0xf17613, side: 0xb08f59, bottom: 0xb08f59, accent: 0xedeff2, pattern: 17, flags: 2048 }
+    Block { top: 0xbe44b5, side: 0xb08f59, bottom: 0xb08f59, accent: 0xedeff2, pattern: 17, flags: 2048 }
+    Block { top: 0x3ab3da, side: 0xb08f59, bottom: 0xb08f59, accent: 0xedeff2, pattern: 17, flags: 2048 }
+    Block { top: 0xf9c628, side: 0xb08f59, bottom: 0xb08f59, accent: 0xedeff2, pattern: 17, flags: 2048 }
+    Block { top: 0x70b919, side: 0xb08f59, bottom: 0xb08f59, accent: 0xedeff2, pattern: 17, flags: 2048 }
+    Block { top: 0xed8dac, side: 0xb08f59, bottom: 0xb08f59, accent: 0xedeff2, pattern: 17, flags: 2048 }
+    Block { top: 0x3f4448, side: 0xb08f59, bottom: 0xb08f59, accent: 0xedeff2, pattern: 17, flags: 2048 }
+    Block { top: 0x8e8e87, side: 0xb08f59, bottom: 0xb08f59, accent: 0xedeff2, pattern: 17, flags: 2048 }
+    Block { top: 0x158a91, side: 0xb08f59, bottom: 0xb08f59, accent: 0xedeff2, pattern: 17, flags: 2048 }
+    Block { top: 0x7a2aac, side: 0xb08f59, bottom: 0xb08f59, accent: 0xedeff2, pattern: 17, flags: 2048 }
+    Block { top: 0x35399d, side: 0xb08f59, bottom: 0xb08f59, accent: 0xedeff2, pattern: 17, flags: 2048 }
+    Block { top: 0x724829, side: 0xb08f59, bottom: 0xb08f59, accent: 0xedeff2, pattern: 17, flags: 2048 }
+    Block { top: 0x556e1b, side: 0xb08f59, bottom: 0xb08f59, accent: 0xedeff2, pattern: 17, flags: 2048 }
+    Block { top: 0xa12723, side: 0xb08f59, bottom: 0xb08f59, accent: 0xedeff2, pattern: 17, flags: 2048 }
+    Block { top: 0x18181e, side: 0xb08f59, bottom: 0xb08f59, accent: 0xedeff2, pattern: 17, flags: 2048 }
+    Block { top: 0xd6a82e, side: 0xd6a82e, bottom: 0xd6a82e, accent: 0x9e2420, pattern: 20, flags: 11520 }
+    Block { top: 0x9a9c9e, side: 0x9a9c9e, bottom: 0x9a9c9e, accent: 0x9e2420, pattern: 20, flags: 11520 }
+    Block { top: 0x7ca658, side: 0x7c7c7c, bottom: 0x707070, accent: 0x575757, pattern: 12, flags: 0 }
+    Block { top: 0xe2e6eb, side: 0xe2e6eb, bottom: 0xe2e6eb, accent: 0xffffff, pattern: 0, flags: 11528 }
+    Block { top: 0x79c05a, side: 0x79c05a, bottom: 0x79c05a, accent: 0x599c3e, pattern: 0, flags: 11296 }
+    Block { top: 0x6cb84e, side: 0x6cb84e, bottom: 0x6cb84e, accent: 0x4a8f32, pattern: 0, flags: 11296 }
+    Block { top: 0x7e5e34, side: 0x7e5e34, bottom: 0x7e5e34, accent: 0x594020, pattern: 0, flags: 11264 }
+    Block { top: 0x3a8c32, side: 0x3a8c32, bottom: 0x3a8c32, accent: 0x256320, pattern: 0, flags: 11264 }
+    Block { top: 0x3a8c32, side: 0x3a8c32, bottom: 0x3a8c32, accent: 0x256320, pattern: 0, flags: 11264 }
+    Block { top: 0x9e8254, side: 0x7c7c7c, bottom: 0x707070, accent: 0x575757, pattern: 12, flags: 0 }
+    Block { top: 0xa68958, side: 0xa68958, bottom: 0xa68958, accent: 0x7a623c, pattern: 4, flags: 2048 }
+    Block { top: 0xe9ecec, side: 0xe9ecec, bottom: 0xe9ecec, accent: 0xc8caca, pattern: 17, flags: 0 }
+    Block { top: 0xf17613, side: 0xf17613, bottom: 0xf17613, accent: 0xcf6510, pattern: 17, flags: 0 }
+    Block { top: 0xbe44b5, side: 0xbe44b5, bottom: 0xbe44b5, accent: 0xa33a9b, pattern: 17, flags: 0 }
+    Block { top: 0x3ab3da, side: 0x3ab3da, bottom: 0x3ab3da, accent: 0x3199bb, pattern: 17, flags: 0 }
+    Block { top: 0xf9c628, side: 0xf9c628, bottom: 0xf9c628, accent: 0xd6aa22, pattern: 17, flags: 0 }
+    Block { top: 0x70b919, side: 0x70b919, bottom: 0x70b919, accent: 0x609f15, pattern: 17, flags: 0 }
+    Block { top: 0xed8dac, side: 0xed8dac, bottom: 0xed8dac, accent: 0xcb7993, pattern: 17, flags: 0 }
+    Block { top: 0x3f4448, side: 0x3f4448, bottom: 0x3f4448, accent: 0x363a3d, pattern: 17, flags: 0 }
+    Block { top: 0x8e8e87, side: 0x8e8e87, bottom: 0x8e8e87, accent: 0x7a7a74, pattern: 17, flags: 0 }
+    Block { top: 0x158a91, side: 0x158a91, bottom: 0x158a91, accent: 0x12767c, pattern: 17, flags: 0 }
+    Block { top: 0x7a2aac, side: 0x7a2aac, bottom: 0x7a2aac, accent: 0x682493, pattern: 17, flags: 0 }
+    Block { top: 0x35399d, side: 0x35399d, bottom: 0x35399d, accent: 0x2d3187, pattern: 17, flags: 0 }
+    Block { top: 0x724829, side: 0x724829, bottom: 0x724829, accent: 0x623d23, pattern: 17, flags: 0 }
+    Block { top: 0x556e1b, side: 0x556e1b, bottom: 0x556e1b, accent: 0x495e17, pattern: 17, flags: 0 }
+    Block { top: 0xa12723, side: 0xa12723, bottom: 0xa12723, accent: 0x8a211e, pattern: 17, flags: 0 }
+    Block { top: 0x18181e, side: 0x18181e, bottom: 0x18181e, accent: 0x141419, pattern: 17, flags: 0 }
+    Block { top: 0x000000, side: 0x000000, bottom: 0x000000, accent: 0x000000, pattern: 0, flags: 3073 }
+    Block { top: 0xf8de2a, side: 0x3d8229, bottom: 0x3d8229, accent: 0xf8de2a, pattern: 0, flags: 11264 }
+    Block { top: 0xe52521, side: 0x3d8229, bottom: 0x3d8229, accent: 0xe52521, pattern: 0, flags: 11264 }
+    Block { top: 0x36b8e8, side: 0x3d8229, bottom: 0x3d8229, accent: 0x36b8e8, pattern: 0, flags: 11264 }
+    Block { top: 0xc170e8, side: 0x3d8229, bottom: 0x3d8229, accent: 0xc170e8, pattern: 0, flags: 11264 }
+    Block { top: 0xedf0f5, side: 0x3d8229, bottom: 0x3d8229, accent: 0xedf0f5, pattern: 0, flags: 11264 }
+    Block { top: 0xd92b27, side: 0x3d8229, bottom: 0x3d8229, accent: 0xd92b27, pattern: 0, flags: 11264 }
+    Block { top: 0xf07c22, side: 0x3d8229, bottom: 0x3d8229, accent: 0xf07c22, pattern: 0, flags: 11264 }
+    Block { top: 0xf0f2f5, side: 0x3d8229, bottom: 0x3d8229, accent: 0xf0f2f5, pattern: 0, flags: 11264 }
+    Block { top: 0xf29ec0, side: 0x3d8229, bottom: 0x3d8229, accent: 0xf29ec0, pattern: 0, flags: 11264 }
+    Block { top: 0xf2f2ec, side: 0x3d8229, bottom: 0x3d8229, accent: 0xf2f2ec, pattern: 0, flags: 11264 }
+    Block { top: 0x426ae8, side: 0x3d8229, bottom: 0x3d8229, accent: 0x426ae8, pattern: 0, flags: 11264 }
+    Block { top: 0x261f1e, side: 0x2c332b, bottom: 0x2c332b, accent: 0x261f1e, pattern: 0, flags: 11264 }
+    Block { top: 0xf4f7f5, side: 0x3d8229, bottom: 0x3d8229, accent: 0xf4f7f5, pattern: 0, flags: 11264 }
+    Block { top: 0x8e694b, side: 0xcbb89e, bottom: 0xcbb89e, accent: 0x8e694b, pattern: 0, flags: 11264 }
+    Block { top: 0xd42b26, side: 0xd4c9bc, bottom: 0xd4c9bc, accent: 0xd42b26, pattern: 0, flags: 11264 }
+    Block { top: 0xf9d334, side: 0xf9d334, bottom: 0xf9d334, accent: 0xd49b1a, pattern: 18, flags: 0 }
+    Block { top: 0xd9dbdb, side: 0xd9dbdb, bottom: 0xd9dbdb, accent: 0xb0b5b8, pattern: 18, flags: 0 }
+    Block { top: 0x9a5440, side: 0x9a5440, bottom: 0x9a5440, accent: 0xc8c0b4, pattern: 6, flags: 0 }
+    Block { top: 0xc8b496, side: 0xdc3626, bottom: 0xc8b496, accent: 0xf2eee8, pattern: 13, flags: 0 }
+    Block { top: 0xb08f59, side: 0xb08f59, bottom: 0xb08f59, accent: 0x993028, pattern: 10, flags: 256 }
+    Block { top: 0x6e7b62, side: 0x6e7b62, bottom: 0x6e7b62, accent: 0x497532, pattern: 7, flags: 256 }
+    Block { top: 0x1b132a, side: 0x1b132a, bottom: 0x1b132a, accent: 0x392359, pattern: 1, flags: 256 }
+    Block { top: 0xffc947, side: 0x7d5d34, bottom: 0x7d5d34, accent: 0xffbd38, pattern: 23, flags: 3344 }
+    Block { top: 0xffc947, side: 0x7d5d34, bottom: 0x7d5d34, accent: 0xffbd38, pattern: 23, flags: 3344 }
+    Block { top: 0xff991f, side: 0xff991f, bottom: 0xff991f, accent: 0xfff066, pattern: 14, flags: 11280 }
+    Block { top: 0x2ee0f0, side: 0x2ee0f0, bottom: 0x2ee0f0, accent: 0xb8ffff, pattern: 14, flags: 15376 }
+    Block { top: 0x1f2b38, side: 0x1f2b38, bottom: 0x1f2b38, accent: 0xeb7e24, pattern: 15, flags: 2320 }
+    Block { top: 0xb08f59, side: 0xb08f59, bottom: 0xb08f59, accent: 0x8c6d3e, pattern: 4, flags: 2304 }
+    Block { top: 0xa67428, side: 0xa67428, bottom: 0xa67428, accent: 0x473114, pattern: 12, flags: 2304 }
+    Block { top: 0xb81814, side: 0xb81814, bottom: 0xb81814, accent: 0xff2820, pattern: 0, flags: 3072 }
+    Block { top: 0x7e7e7e, side: 0x7e7e7e, bottom: 0x7e7e7e, accent: 0x36f5e6, pattern: 2, flags: 256 }
+    Block { top: 0x5ce3db, side: 0x5ce3db, bottom: 0x5ce3db, accent: 0x2bb3ae, pattern: 18, flags: 0 }
+    Block { top: 0xa67a47, side: 0x9c7240, bottom: 0xb08f59, accent: 0x5c3c1e, pattern: 12, flags: 0 }
+    Block { top: 0x4e942c, side: 0x4e942c, bottom: 0x4e942c, accent: 0xdfb842, pattern: 0, flags: 11264 }
+    Block { top: 0x633e22, side: 0x866043, bottom: 0x866043, accent: 0x4a2c15, pattern: 13, flags: 0 }
+    Block { top: 0x8a8a8a, side: 0x7a7a7a, bottom: 0x8a8a8a, accent: 0x2b2b2b, pattern: 24, flags: 0 }
+    Block { top: 0xb08f59, side: 0xb08f59, bottom: 0xb08f59, accent: 0x8c6d3e, pattern: 4, flags: 2048 }
+    Block { top: 0x745431, side: 0x745431, bottom: 0x745431, accent: 0x563c20, pattern: 4, flags: 2048 }
+    Block { top: 0xc8b77a, side: 0xc8b77a, bottom: 0xc8b77a, accent: 0xa8975d, pattern: 4, flags: 2048 }
+    Block { top: 0xad5d32, side: 0xad5d32, bottom: 0xad5d32, accent: 0x874522, pattern: 4, flags: 2048 }
+    Block { top: 0xa87855, side: 0xa87855, bottom: 0xa87855, accent: 0x855a3c, pattern: 4, flags: 2048 }
+    Block { top: 0x52361c, side: 0x52361c, bottom: 0x52361c, accent: 0x2d1c0c, pattern: 4, flags: 2048 }
+    Block { top: 0xb08f59, side: 0xb08f59, bottom: 0xb08f59, accent: 0x8c6d3e, pattern: 26, flags: 2304 }
+    Block { top: 0x9e7a48, side: 0x9e7a48, bottom: 0x9e7a48, accent: 0x6e5128, pattern: 19, flags: 11520 }
+    Block { top: 0x9a9c9e, side: 0x9a9c9e, bottom: 0x9a9c9e, accent: 0x7a5832, pattern: 20, flags: 11520 }
+    Block { top: 0x7b7b7b, side: 0x7b7b7b, bottom: 0x7b7b7b, accent: 0x555555, pattern: 7, flags: 2304 }
+    Block { top: 0xb08f59, side: 0xb08f59, bottom: 0xb08f59, accent: 0x8c6d3e, pattern: 4, flags: 2048 }
+    Block { top: 0x745431, side: 0x745431, bottom: 0x745431, accent: 0x563c20, pattern: 4, flags: 2048 }
+    Block { top: 0xc8b77a, side: 0xc8b77a, bottom: 0xc8b77a, accent: 0xa8975d, pattern: 4, flags: 2048 }
+    Block { top: 0xad5d32, side: 0xad5d32, bottom: 0xad5d32, accent: 0x874522, pattern: 4, flags: 2048 }
+    Block { top: 0xa87855, side: 0xa87855, bottom: 0xa87855, accent: 0x855a3c, pattern: 4, flags: 2048 }
+    Block { top: 0x52361c, side: 0x52361c, bottom: 0x52361c, accent: 0x2d1c0c, pattern: 4, flags: 2048 }
+    Block { top: 0x7c7c7c, side: 0x7d5d34, bottom: 0x7c7c7c, accent: 0x523c20, pattern: 0, flags: 3072 }
+    Block { top: 0x7e7e7e, side: 0x7e7e7e, bottom: 0x7e7e7e, accent: 0x666666, pattern: 0, flags: 3072 }
+    Block { top: 0xd0d4d8, side: 0xd0d4d8, bottom: 0xd0d4d8, accent: 0x9aa0a6, pattern: 26, flags: 2304 }
+    Block { top: 0xb08f59, side: 0xb08f59, bottom: 0xb08f59, accent: 0x8c6d3e, pattern: 4, flags: 3072 }
+    Block { top: 0x745431, side: 0x745431, bottom: 0x745431, accent: 0x563c20, pattern: 4, flags: 3072 }
+    Block { top: 0xc8b77a, side: 0xc8b77a, bottom: 0xc8b77a, accent: 0xa8975d, pattern: 4, flags: 3072 }
+    Block { top: 0xa87855, side: 0xa87855, bottom: 0xa87855, accent: 0x855a3c, pattern: 4, flags: 3072 }
+    Block { top: 0xad5d32, side: 0xad5d32, bottom: 0xad5d32, accent: 0x874522, pattern: 4, flags: 3072 }
+    Block { top: 0x52361c, side: 0x52361c, bottom: 0x52361c, accent: 0x2d1c0c, pattern: 4, flags: 3072 }
+    Block { top: 0x7e7e7e, side: 0x7e7e7e, bottom: 0x7e7e7e, accent: 0xf02222, pattern: 2, flags: 256 }
+    Block { top: 0xff3030, side: 0x7d5d34, bottom: 0x7d5d34, accent: 0xff3030, pattern: 23, flags: 3088 }
+    Block { top: 0xff3030, side: 0x7d5d34, bottom: 0x7d5d34, accent: 0xff3030, pattern: 23, flags: 3088 }
+    Block { top: 0x7e7e7e, side: 0x7e7e7e, bottom: 0x7e7e7e, accent: 0x666666, pattern: 0, flags: 3328 }
+    Block { top: 0xf2f7fa, side: 0xf2f7fa, bottom: 0xf2f7fa, accent: 0xdce7f0, pattern: 0, flags: 2048 }
+    Block { top: 0x8cb8f5, side: 0x8cb8f5, bottom: 0x8cb8f5, accent: 0xcbe4ff, pattern: 25, flags: 3080 }
+    Block { top: 0xf2f7fa, side: 0xf2f7fa, bottom: 0xf2f7fa, accent: 0xdce7f0, pattern: 0, flags: 0 }
+    Block { top: 0x558734, side: 0x4b7a2c, bottom: 0x4b7a2c, accent: 0x2a4f17, pattern: 13, flags: 0 }
+    Block { top: 0x9fa5b1, side: 0x9fa5b1, bottom: 0x9fa5b1, accent: 0x878d99, pattern: 1, flags: 0 }
+    Block { top: 0x88cc5a, side: 0x88cc5a, bottom: 0x88cc5a, accent: 0x5da138, pattern: 0, flags: 11264 }
+    Block { top: 0x724930, side: 0x6b432c, bottom: 0x6b432c, accent: 0x472a1a, pattern: 12, flags: 0 }
+    Block { top: 0xb08f59, side: 0xb08f59, bottom: 0xb08f59, accent: 0x8c6d3e, pattern: 4, flags: 2304 }
+    Block { top: 0xd4781c, side: 0xd4781c, bottom: 0xd4781c, accent: 0x9e5110, pattern: 13, flags: 0 }
+    Block { top: 0x6b2b2b, side: 0x6b2b2b, bottom: 0x6b2b2b, accent: 0x4a1b1b, pattern: 1, flags: 0 }
+    Block { top: 0x523e32, side: 0x523e32, bottom: 0x523e32, accent: 0x38281f, pattern: 1, flags: 0 }
+    Block { top: 0x4b392e, side: 0x4b392e, bottom: 0x4b392e, accent: 0x34261e, pattern: 1, flags: 0 }
+    Block { top: 0x595960, side: 0x4f4f55, bottom: 0x595960, accent: 0x36363b, pattern: 27, flags: 0 }
+    Block { top: 0x63636a, side: 0x58585f, bottom: 0x63636a, accent: 0x3e3e44, pattern: 27, flags: 0 }
+    Block { top: 0x42f5f5, side: 0x7d5d34, bottom: 0x7d5d34, accent: 0x42f5f5, pattern: 23, flags: 7184 }
+    Block { top: 0x42f5f5, side: 0x7d5d34, bottom: 0x7d5d34, accent: 0x42f5f5, pattern: 23, flags: 7184 }
+    Block { top: 0xe8be5e, side: 0xe8be5e, bottom: 0xe8be5e, accent: 0x9e6e2c, pattern: 7, flags: 16 }
+    Block { top: 0x7c24d6, side: 0x7c24d6, bottom: 0x7c24d6, accent: 0xb86eff, pattern: 0, flags: 3096 }
+    Block { top: 0xd4781c, side: 0xd4781c, bottom: 0xd4781c, accent: 0x422108, pattern: 24, flags: 0 }
+    Block { top: 0xd4781c, side: 0xd4781c, bottom: 0xd4781c, accent: 0xffe066, pattern: 24, flags: 16 }
+    Block { top: 0xf5f2eb, side: 0xb87644, bottom: 0xb87644, accent: 0xd42c2c, pattern: 0, flags: 2048 }
+    Block { top: 0x9a9a9a, side: 0x9a9a9a, bottom: 0x9a9a9a, accent: 0xc82420, pattern: 0, flags: 3072 }
+    Block { top: 0xeef2f5, side: 0xeef2f5, bottom: 0xeef2f5, accent: 0xffffff, pattern: 9, flags: 3080 }
+    Block { top: 0xd87f33, side: 0xd87f33, bottom: 0xd87f33, accent: 0xff9e3f, pattern: 9, flags: 3080 }
+    Block { top: 0xb24cd8, side: 0xb24cd8, bottom: 0xb24cd8, accent: 0xde5fff, pattern: 9, flags: 3080 }
+    Block { top: 0x6699d8, side: 0x6699d8, bottom: 0x6699d8, accent: 0x7fbfff, pattern: 9, flags: 3080 }
+    Block { top: 0xe5e533, side: 0xe5e533, bottom: 0xe5e533, accent: 0xffff3f, pattern: 9, flags: 3080 }
+    Block { top: 0x7fcc19, side: 0x7fcc19, bottom: 0x7fcc19, accent: 0x9eff1f, pattern: 9, flags: 3080 }
+    Block { top: 0xf27fa5, side: 0xf27fa5, bottom: 0xf27fa5, accent: 0xff9ece, pattern: 9, flags: 3080 }
+    Block { top: 0x4c4c4c, side: 0x4c4c4c, bottom: 0x4c4c4c, accent: 0x5f5f5f, pattern: 9, flags: 3080 }
+    Block { top: 0x999999, side: 0x999999, bottom: 0x999999, accent: 0xbfbfbf, pattern: 9, flags: 3080 }
+    Block { top: 0x4c7f99, side: 0x4c7f99, bottom: 0x4c7f99, accent: 0x5f9ebf, pattern: 9, flags: 3080 }
+    Block { top: 0x7f3fb2, side: 0x7f3fb2, bottom: 0x7f3fb2, accent: 0x9e4ede, pattern: 9, flags: 3080 }
+    Block { top: 0x334cb2, side: 0x334cb2, bottom: 0x334cb2, accent: 0x3f5fde, pattern: 9, flags: 3080 }
+    Block { top: 0x664c33, side: 0x664c33, bottom: 0x664c33, accent: 0x7f5f3f, pattern: 9, flags: 3080 }
+    Block { top: 0x667f33, side: 0x667f33, bottom: 0x667f33, accent: 0x7f9e3f, pattern: 9, flags: 3080 }
+    Block { top: 0x993333, side: 0x993333, bottom: 0x993333, accent: 0xbf3f3f, pattern: 9, flags: 3080 }
+    Block { top: 0x191919, side: 0x191919, bottom: 0x191919, accent: 0x1f1f1f, pattern: 9, flags: 3080 }
+    Block { top: 0xb08f59, side: 0xb08f59, bottom: 0xb08f59, accent: 0x8c6d3e, pattern: 26, flags: 2048 }
+    Block { top: 0x745431, side: 0x745431, bottom: 0x745431, accent: 0x563c20, pattern: 26, flags: 2048 }
+    Block { top: 0xc8b77a, side: 0xc8b77a, bottom: 0xc8b77a, accent: 0xa8975d, pattern: 26, flags: 2048 }
+    Block { top: 0xa87855, side: 0xa87855, bottom: 0xa87855, accent: 0x855a3c, pattern: 26, flags: 2048 }
+    Block { top: 0xad5d32, side: 0xad5d32, bottom: 0xad5d32, accent: 0x874522, pattern: 26, flags: 2048 }
+    Block { top: 0x52361c, side: 0x52361c, bottom: 0x52361c, accent: 0x2d1c0c, pattern: 26, flags: 2048 }
+    Block { top: 0x7c7c7c, side: 0x7c7c7c, bottom: 0x7c7c7c, accent: 0x575757, pattern: 6, flags: 256 }
+    Block { top: 0x717d64, side: 0x717d64, bottom: 0x717d64, accent: 0x4b7534, pattern: 6, flags: 256 }
+    Block { top: 0x757575, side: 0x757575, bottom: 0x757575, accent: 0x444444, pattern: 6, flags: 256 }
+    Block { top: 0x797979, side: 0x797979, bottom: 0x797979, accent: 0x4f4f4f, pattern: 12, flags: 256 }
+    Block { top: 0x7e7e7e, side: 0x7e7e7e, bottom: 0x7e7e7e, accent: 0x6a6a6a, pattern: 1, flags: 0 }
+    Block { top: 0x7b7b7b, side: 0x7b7b7b, bottom: 0x7b7b7b, accent: 0x555555, pattern: 7, flags: 0 }
+    Block { top: 0x7c7c7c, side: 0x7c7c7c, bottom: 0x7c7c7c, accent: 0x575757, pattern: 6, flags: 256 }
+    Block { top: 0x717d64, side: 0x717d64, bottom: 0x717d64, accent: 0x4b7534, pattern: 6, flags: 256 }
+    Block { top: 0x757575, side: 0x757575, bottom: 0x757575, accent: 0x444444, pattern: 6, flags: 256 }
+    Block { top: 0x797979, side: 0x797979, bottom: 0x797979, accent: 0x4f4f4f, pattern: 12, flags: 256 }
+    Block { top: 0x8f6a4d, side: 0x8f6a4d, bottom: 0xcbb89e, accent: 0x73523a, pattern: 16, flags: 0 }
+    Block { top: 0xc92c28, side: 0xc92c28, bottom: 0xcbb89e, accent: 0xeae2d0, pattern: 16, flags: 0 }
+    Block { top: 0xcfc8be, side: 0xcfc8be, bottom: 0xcfc8be, accent: 0xb3aca0, pattern: 1, flags: 0 }
+    Block { top: 0x686e75, side: 0x686e75, bottom: 0x686e75, accent: 0x3b4047, pattern: 21, flags: 10496 }
+    Block { top: 0x3e454f, side: 0x3e454f, bottom: 0x3e454f, accent: 0x242930, pattern: 18, flags: 3072 }
+    Block { top: 0xdbe8f0, side: 0xdbe8f0, bottom: 0xdbe8f0, accent: 0xf7fbff, pattern: 9, flags: 3080 }
+    Block { top: 0x73a626, side: 0x73a626, bottom: 0x73a626, accent: 0x456b14, pattern: 13, flags: 0 }
+    Block { top: 0x7cb038, side: 0x7cb038, bottom: 0x7cb038, accent: 0x527a20, pattern: 0, flags: 11264 }
+    Block { top: 0x7cb038, side: 0x7cb038, bottom: 0x7cb038, accent: 0x527a20, pattern: 0, flags: 11264 }
+    Block { top: 0x7cb038, side: 0x7cb038, bottom: 0x7cb038, accent: 0x527a20, pattern: 0, flags: 11264 }
+    Block { top: 0x7cb038, side: 0x7cb038, bottom: 0x7cb038, accent: 0x527a20, pattern: 0, flags: 11264 }
+    Block { top: 0x4a8227, side: 0x4a8227, bottom: 0x4a8227, accent: 0x2c5714, pattern: 22, flags: 11328 }
+    Block { top: 0xb08f59, side: 0xb08f59, bottom: 0xb08f59, accent: 0x8c6d3e, pattern: 4, flags: 2048 }
+    Block { top: 0x9a5440, side: 0x9a5440, bottom: 0x9a5440, accent: 0xc8c0b4, pattern: 6, flags: 2048 }
+    Block { top: 0x7c7c7c, side: 0x7c7c7c, bottom: 0x7c7c7c, accent: 0x575757, pattern: 6, flags: 2304 }
+    Block { top: 0x70636a, side: 0x866043, bottom: 0x866043, accent: 0x786970, pattern: 3, flags: 0 }
+    Block { top: 0x38802e, side: 0x38802e, bottom: 0x38802e, accent: 0x235c1c, pattern: 0, flags: 3072 }
+    Block { top: 0x331a1f, side: 0x331a1f, bottom: 0x331a1f, accent: 0x1e0d11, pattern: 6, flags: 0 }
+    Block { top: 0x331a1f, side: 0x331a1f, bottom: 0x331a1f, accent: 0x1e0d11, pattern: 6, flags: 2048 }
+    Block { top: 0x331a1f, side: 0x331a1f, bottom: 0x331a1f, accent: 0x1e0d11, pattern: 6, flags: 2048 }
+    Block { top: 0x8c1922, side: 0x8c1922, bottom: 0x8c1922, accent: 0xb82430, pattern: 0, flags: 11264 }
+    Block { top: 0x9e242a, side: 0x221733, bottom: 0x1b132a, accent: 0x40c8c0, pattern: 12, flags: 2048 }
+    Block { top: 0x706e6a, side: 0xb89638, bottom: 0x63615d, accent: 0x484642, pattern: 18, flags: 3072 }
+    Block { top: 0x4a4c50, side: 0x4a4c50, bottom: 0x4a4c50, accent: 0x323438, pattern: 18, flags: 2048 }
+    Block { top: 0x0a101f, side: 0x0a101f, bottom: 0x0a101f, accent: 0x3b858c, pattern: 0, flags: 6416 }
+    Block { top: 0x528c76, side: 0xdcd99c, bottom: 0xdcd99c, accent: 0x2a5244, pattern: 12, flags: 256 }
+    Block { top: 0xe0dd9d, side: 0xe0dd9d, bottom: 0xe0dd9d, accent: 0xc4be7a, pattern: 1, flags: 0 }
+    Block { top: 0x160e1c, side: 0x160e1c, bottom: 0x160e1c, accent: 0x521d6b, pattern: 1, flags: 2048 }
+    Block { top: 0x6b462a, side: 0x6b462a, bottom: 0x6b462a, accent: 0x4a2f1c, pattern: 12, flags: 0 }
+    Block { top: 0xa65c28, side: 0xa65c28, bottom: 0xa65c28, accent: 0x783d18, pattern: 0, flags: 2048 }
+    Block { top: 0xd8cc94, side: 0xd8cc94, bottom: 0xd8cc94, accent: 0xc2b276, pattern: 11, flags: 2048 }
+    Block { top: 0x7e7e7e, side: 0x7e7e7e, bottom: 0x7e7e7e, accent: 0x1ae868, pattern: 2, flags: 256 }
+    Block { top: 0x233333, side: 0x233333, bottom: 0x233333, accent: 0x3aa390, pattern: 12, flags: 2048 }
+    Block { top: 0x8a8a8a, side: 0x8a7048, bottom: 0x8a7048, accent: 0x5c482c, pattern: 0, flags: 3072 }
+    Block { top: 0xc8c8c8, side: 0xc8c8c8, bottom: 0xc8c8c8, accent: 0xffffff, pattern: 0, flags: 3072 }
+    Block { top: 0x2cd464, side: 0x2cd464, bottom: 0x2cd464, accent: 0x179c43, pattern: 18, flags: 0 }
+    Block { top: 0x745431, side: 0x745431, bottom: 0x745431, accent: 0x563c20, pattern: 4, flags: 2048 }
+    Block { top: 0xc8b77a, side: 0xc8b77a, bottom: 0xc8b77a, accent: 0xa8975d, pattern: 4, flags: 2048 }
+    Block { top: 0xa87855, side: 0xa87855, bottom: 0xa87855, accent: 0x855a3c, pattern: 4, flags: 2048 }
+    Block { top: 0xc48a68, side: 0xc48a68, bottom: 0xc48a68, accent: 0x7a5c4a, pattern: 12, flags: 0 }
+    Block { top: 0x88f2ea, side: 0x88f2ea, bottom: 0x222030, accent: 0xd8ffff, pattern: 12, flags: 4112 }
+    Block { top: 0x7b7b7b, side: 0x7b7b7b, bottom: 0x7b7b7b, accent: 0x555555, pattern: 7, flags: 2048 }
+    Block { top: 0x6e7b62, side: 0x6e7b62, bottom: 0x6e7b62, accent: 0x497532, pattern: 7, flags: 2048 }
+    Block { top: 0x8a4e3c, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x4a942c, side: 0x4a942c, bottom: 0x4a942c, accent: 0xe87c1e, pattern: 0, flags: 11264 }
+    Block { top: 0x4a942c, side: 0x4a942c, bottom: 0x4a942c, accent: 0xd4b668, pattern: 0, flags: 11264 }
+    Block { top: 0xb08f59, side: 0xb08f59, bottom: 0xb08f59, accent: 0x8c6d3e, pattern: 4, flags: 3072 }
+    Block { top: 0x745431, side: 0x745431, bottom: 0x745431, accent: 0x563c20, pattern: 4, flags: 3072 }
+    Block { top: 0xc8b77a, side: 0xc8b77a, bottom: 0xc8b77a, accent: 0xa8975d, pattern: 4, flags: 3072 }
+    Block { top: 0xa87855, side: 0xa87855, bottom: 0xa87855, accent: 0x855a3c, pattern: 4, flags: 3072 }
+    Block { top: 0xad5d32, side: 0xad5d32, bottom: 0xad5d32, accent: 0x874522, pattern: 4, flags: 3072 }
+    Block { top: 0x52361c, side: 0x52361c, bottom: 0x52361c, accent: 0x2d1c0c, pattern: 4, flags: 3072 }
+    Block { top: 0xd2d2c8, side: 0xd2d2c8, bottom: 0xd2d2c8, accent: 0x93938c, pattern: 0, flags: 3072 }
+    Block { top: 0xd2d2c8, side: 0xd2d2c8, bottom: 0xd2d2c8, accent: 0x93938c, pattern: 0, flags: 3072 }
+    Block { top: 0x28282b, side: 0x28282b, bottom: 0x28282b, accent: 0x1c1c1e, pattern: 0, flags: 3072 }
+    Block { top: 0x28282b, side: 0x28282b, bottom: 0x28282b, accent: 0x1c1c1e, pattern: 0, flags: 3072 }
+    Block { top: 0x4c7838, side: 0x4c7838, bottom: 0x4c7838, accent: 0x355427, pattern: 0, flags: 3072 }
+    Block { top: 0x4c7838, side: 0x4c7838, bottom: 0x4c7838, accent: 0x355427, pattern: 0, flags: 3072 }
+    Block { top: 0x302438, side: 0x302438, bottom: 0x302438, accent: 0x211927, pattern: 0, flags: 3072 }
+    Block { top: 0x302438, side: 0x302438, bottom: 0x302438, accent: 0x211927, pattern: 0, flags: 3072 }
+    Block { top: 0x4c7838, side: 0x4c7838, bottom: 0x4c7838, accent: 0x355427, pattern: 0, flags: 3072 }
+    Block { top: 0x4c7838, side: 0x4c7838, bottom: 0x4c7838, accent: 0x355427, pattern: 0, flags: 3072 }
+    Block { top: 0x302438, side: 0x302438, bottom: 0x302438, accent: 0x211927, pattern: 0, flags: 3072 }
+    Block { top: 0x302438, side: 0x302438, bottom: 0x302438, accent: 0x211927, pattern: 0, flags: 3072 }
+    Block { top: 0x484a4e, side: 0x484a4e, bottom: 0x484a4e, accent: 0x2e3034, pattern: 18, flags: 2048 }
+    Block { top: 0x484a4e, side: 0x484a4e, bottom: 0x484a4e, accent: 0x2e3034, pattern: 18, flags: 2048 }
+    Block { top: 0x484a4e, side: 0x484a4e, bottom: 0x484a4e, accent: 0x2e3034, pattern: 18, flags: 2048 }
+    Block { top: 0xa67428, side: 0xa67428, bottom: 0xa67428, accent: 0x542c14, pattern: 12, flags: 2304 }
+    Block { top: 0xf9d334, side: 0xf9d334, bottom: 0xf9d334, accent: 0xd49b1a, pattern: 18, flags: 3072 }
+    Block { top: 0xd8dada, side: 0xd8dada, bottom: 0xd8dada, accent: 0xb0b5b8, pattern: 18, flags: 3072 }
+    Block { top: 0x9a9a9a, side: 0x9a9a9a, bottom: 0x9a9a9a, accent: 0xc82420, pattern: 0, flags: 3072 }
+    Block { top: 0xb5a892, side: 0x6e5438, bottom: 0x6e5438, accent: 0x827462, pattern: 12, flags: 2048 }
+    Block { top: 0xd6241c, side: 0xd6241c, bottom: 0xd6241c, accent: 0x9e140f, pattern: 18, flags: 0 }
+    Block { top: 0x662929, side: 0x662929, bottom: 0x662929, accent: 0xeee6d8, pattern: 2, flags: 0 }
+    Block { top: 0x4e5054, side: 0x4e5054, bottom: 0x4e5054, accent: 0x35373b, pattern: 18, flags: 2048 }
+    Block { top: 0xece7de, side: 0xece7de, bottom: 0xece7de, accent: 0xd4cdc0, pattern: 0, flags: 0 }
+    Block { top: 0xece7de, side: 0xece7de, bottom: 0xece7de, accent: 0xcac2b4, pattern: 12, flags: 0 }
+    Block { top: 0xece7de, side: 0xece7de, bottom: 0xece7de, accent: 0xcac2b4, pattern: 27, flags: 0 }
+    Block { top: 0xece7de, side: 0xece7de, bottom: 0xece7de, accent: 0xd4cdc0, pattern: 0, flags: 2048 }
+    Block { top: 0x9a9c9e, side: 0x9a9c9e, bottom: 0x9a9c9e, accent: 0x8c3a28, pattern: 20, flags: 11520 }
+    Block { top: 0x828282, side: 0x787878, bottom: 0x828282, accent: 0x292929, pattern: 24, flags: 0 }
+    Block { top: 0xd2b2a1, side: 0xd2b2a1, bottom: 0xd2b2a1, accent: 0xb89c8d, pattern: 1, flags: 0 }
+    Block { top: 0xa15326, side: 0xa15326, bottom: 0xa15326, accent: 0x8d4921, pattern: 1, flags: 0 }
+    Block { top: 0x95586d, side: 0x95586d, bottom: 0x95586d, accent: 0x834d5f, pattern: 1, flags: 0 }
+    Block { top: 0x716d8a, side: 0x716d8a, bottom: 0x716d8a, accent: 0x635f79, pattern: 1, flags: 0 }
+    Block { top: 0xba8524, side: 0xba8524, bottom: 0xba8524, accent: 0xa3751f, pattern: 1, flags: 0 }
+    Block { top: 0x687635, side: 0x687635, bottom: 0x687635, accent: 0x5b672e, pattern: 1, flags: 0 }
+    Block { top: 0xa24e4f, side: 0xa24e4f, bottom: 0xa24e4f, accent: 0x8e4445, pattern: 1, flags: 0 }
+    Block { top: 0x3a2a24, side: 0x3a2a24, bottom: 0x3a2a24, accent: 0x33241f, pattern: 1, flags: 0 }
+    Block { top: 0x876b62, side: 0x876b62, bottom: 0x876b62, accent: 0x765e56, pattern: 1, flags: 0 }
+    Block { top: 0x575b5b, side: 0x575b5b, bottom: 0x575b5b, accent: 0x4c5050, pattern: 1, flags: 0 }
+    Block { top: 0x764656, side: 0x764656, bottom: 0x764656, accent: 0x673d4b, pattern: 1, flags: 0 }
+    Block { top: 0x4a3c5b, side: 0x4a3c5b, bottom: 0x4a3c5b, accent: 0x413450, pattern: 1, flags: 0 }
+    Block { top: 0x4d3324, side: 0x4d3324, bottom: 0x4d3324, accent: 0x432c1f, pattern: 1, flags: 0 }
+    Block { top: 0x4c532a, side: 0x4c532a, bottom: 0x4c532a, accent: 0x424924, pattern: 1, flags: 0 }
+    Block { top: 0x8f3d2f, side: 0x8f3d2f, bottom: 0x8f3d2f, accent: 0x7d3529, pattern: 1, flags: 0 }
+    Block { top: 0x251710, side: 0x251710, bottom: 0x251710, accent: 0x20140e, pattern: 1, flags: 0 }
+    Block { top: 0xeef2f5, side: 0xeef2f5, bottom: 0xeef2f5, accent: 0xffffff, pattern: 9, flags: 3080 }
+    Block { top: 0xd87f33, side: 0xd87f33, bottom: 0xd87f33, accent: 0xff9e3f, pattern: 9, flags: 3080 }
+    Block { top: 0xb24cd8, side: 0xb24cd8, bottom: 0xb24cd8, accent: 0xde5fff, pattern: 9, flags: 3080 }
+    Block { top: 0x6699d8, side: 0x6699d8, bottom: 0x6699d8, accent: 0x7fbfff, pattern: 9, flags: 3080 }
+    Block { top: 0xe5e533, side: 0xe5e533, bottom: 0xe5e533, accent: 0xffff3f, pattern: 9, flags: 3080 }
+    Block { top: 0x7fcc19, side: 0x7fcc19, bottom: 0x7fcc19, accent: 0x9eff1f, pattern: 9, flags: 3080 }
+    Block { top: 0xf27fa5, side: 0xf27fa5, bottom: 0xf27fa5, accent: 0xff9ece, pattern: 9, flags: 3080 }
+    Block { top: 0x4c4c4c, side: 0x4c4c4c, bottom: 0x4c4c4c, accent: 0x5f5f5f, pattern: 9, flags: 3080 }
+    Block { top: 0x999999, side: 0x999999, bottom: 0x999999, accent: 0xbfbfbf, pattern: 9, flags: 3080 }
+    Block { top: 0x4c7f99, side: 0x4c7f99, bottom: 0x4c7f99, accent: 0x5f9ebf, pattern: 9, flags: 3080 }
+    Block { top: 0x7f3fb2, side: 0x7f3fb2, bottom: 0x7f3fb2, accent: 0x9e4ede, pattern: 9, flags: 3080 }
+    Block { top: 0x334cb2, side: 0x334cb2, bottom: 0x334cb2, accent: 0x3f5fde, pattern: 9, flags: 3080 }
+    Block { top: 0x664c33, side: 0x664c33, bottom: 0x664c33, accent: 0x7f5f3f, pattern: 9, flags: 3080 }
+    Block { top: 0x667f33, side: 0x667f33, bottom: 0x667f33, accent: 0x7f9e3f, pattern: 9, flags: 3080 }
+    Block { top: 0x993333, side: 0x993333, bottom: 0x993333, accent: 0xbf3f3f, pattern: 9, flags: 3080 }
+    Block { top: 0x191919, side: 0x191919, bottom: 0x191919, accent: 0x1f1f1f, pattern: 9, flags: 3080 }
+    Block { top: 0xad5d32, side: 0xad5d32, bottom: 0xad5d32, accent: 0x874522, pattern: 4, flags: 2048 }
+    Block { top: 0x52361c, side: 0x52361c, bottom: 0x52361c, accent: 0x2d1c0c, pattern: 4, flags: 2048 }
+    Block { top: 0x74c25d, side: 0x74c25d, bottom: 0x74c25d, accent: 0x54a040, pattern: 0, flags: 2056 }
+    Block { top: 0x000000, side: 0x000000, bottom: 0x000000, accent: 0x000000, pattern: 0, flags: 3073 }
+    Block { top: 0xd0d4d8, side: 0xd0d4d8, bottom: 0xd0d4d8, accent: 0x9aa0a6, pattern: 12, flags: 2048 }
+    Block { top: 0x5c9c8c, side: 0x5c9c8c, bottom: 0x5c9c8c, accent: 0x3b6e66, pattern: 7, flags: 0 }
+    Block { top: 0x62a896, side: 0x62a896, bottom: 0x62a896, accent: 0x3e7568, pattern: 6, flags: 0 }
+    Block { top: 0x345b50, side: 0x345b50, bottom: 0x345b50, accent: 0x203c35, pattern: 6, flags: 0 }
+    Block { top: 0x5c9c8c, side: 0x5c9c8c, bottom: 0x5c9c8c, accent: 0x3b6e66, pattern: 7, flags: 2048 }
+    Block { top: 0x62a896, side: 0x62a896, bottom: 0x62a896, accent: 0x3e7568, pattern: 6, flags: 2048 }
+    Block { top: 0x345b50, side: 0x345b50, bottom: 0x345b50, accent: 0x203c35, pattern: 6, flags: 2048 }
+    Block { top: 0x5c9c8c, side: 0x5c9c8c, bottom: 0x5c9c8c, accent: 0x3b6e66, pattern: 7, flags: 2048 }
+    Block { top: 0x62a896, side: 0x62a896, bottom: 0x62a896, accent: 0x3e7568, pattern: 6, flags: 2048 }
+    Block { top: 0x345b50, side: 0x345b50, bottom: 0x345b50, accent: 0x203c35, pattern: 6, flags: 2048 }
+    Block { top: 0xbcece6, side: 0xbcece6, bottom: 0xbcece6, accent: 0x7cc0ba, pattern: 12, flags: 4112 }
+    Block { top: 0xc9a22e, side: 0xd1b138, bottom: 0xc9a22e, accent: 0xb53224, pattern: 13, flags: 0 }
+    Block { top: 0xe9ecec, side: 0xe9ecec, bottom: 0xe9ecec, accent: 0xc8caca, pattern: 17, flags: 3072 }
+    Block { top: 0xf17613, side: 0xf17613, bottom: 0xf17613, accent: 0xcf6510, pattern: 17, flags: 3072 }
+    Block { top: 0xbe44b5, side: 0xbe44b5, bottom: 0xbe44b5, accent: 0xa33a9b, pattern: 17, flags: 3072 }
+    Block { top: 0x3ab3da, side: 0x3ab3da, bottom: 0x3ab3da, accent: 0x3199bb, pattern: 17, flags: 3072 }
+    Block { top: 0xf9c628, side: 0xf9c628, bottom: 0xf9c628, accent: 0xd6aa22, pattern: 17, flags: 3072 }
+    Block { top: 0x70b919, side: 0x70b919, bottom: 0x70b919, accent: 0x609f15, pattern: 17, flags: 3072 }
+    Block { top: 0xed8dac, side: 0xed8dac, bottom: 0xed8dac, accent: 0xcb7993, pattern: 17, flags: 3072 }
+    Block { top: 0x3f4448, side: 0x3f4448, bottom: 0x3f4448, accent: 0x363a3d, pattern: 17, flags: 3072 }
+    Block { top: 0x8e8e87, side: 0x8e8e87, bottom: 0x8e8e87, accent: 0x7a7a74, pattern: 17, flags: 3072 }
+    Block { top: 0x158a91, side: 0x158a91, bottom: 0x158a91, accent: 0x12767c, pattern: 17, flags: 3072 }
+    Block { top: 0x7a2aac, side: 0x7a2aac, bottom: 0x7a2aac, accent: 0x682493, pattern: 17, flags: 3072 }
+    Block { top: 0x35399d, side: 0x35399d, bottom: 0x35399d, accent: 0x2d3187, pattern: 17, flags: 3072 }
+    Block { top: 0x724829, side: 0x724829, bottom: 0x724829, accent: 0x623d23, pattern: 17, flags: 3072 }
+    Block { top: 0x556e1b, side: 0x556e1b, bottom: 0x556e1b, accent: 0x495e17, pattern: 17, flags: 3072 }
+    Block { top: 0xa12723, side: 0xa12723, bottom: 0xa12723, accent: 0x8a211e, pattern: 17, flags: 3072 }
+    Block { top: 0x18181e, side: 0x18181e, bottom: 0x18181e, accent: 0x141419, pattern: 17, flags: 3072 }
+    Block { top: 0x985d44, side: 0x985d44, bottom: 0x985d44, accent: 0x804b34, pattern: 1, flags: 0 }
+    Block { top: 0x1c1c20, side: 0x1c1c20, bottom: 0x1c1c20, accent: 0x0e0e10, pattern: 1, flags: 0 }
+    Block { top: 0x8fb8f7, side: 0x8fb8f7, bottom: 0x8fb8f7, accent: 0xb5d6ff, pattern: 25, flags: 0 }
+    Block { top: 0xf7cc1c, side: 0x3e8528, bottom: 0x3e8528, accent: 0xf7cc1c, pattern: 0, flags: 11264 }
+    Block { top: 0xd395d9, side: 0x3e8528, bottom: 0x3e8528, accent: 0xd395d9, pattern: 0, flags: 11264 }
+    Block { top: 0xd42424, side: 0x367822, bottom: 0x367822, accent: 0xd42424, pattern: 0, flags: 11264 }
+    Block { top: 0xf2a2cc, side: 0x3e8528, bottom: 0x3e8528, accent: 0xf2a2cc, pattern: 0, flags: 11264 }
+    Block { top: 0x79c05a, side: 0x79c05a, bottom: 0x79c05a, accent: 0x599c3e, pattern: 0, flags: 11296 }
+    Block { top: 0x6cb84e, side: 0x6cb84e, bottom: 0x6cb84e, accent: 0x4a8f32, pattern: 0, flags: 11296 }
+    Block { top: 0xe9ecec, side: 0xe9ecec, bottom: 0xe9ecec, accent: 0xbfc1c1, pattern: 17, flags: 3072 }
+    Block { top: 0xf17613, side: 0xf17613, bottom: 0xf17613, accent: 0xc5600f, pattern: 17, flags: 3072 }
+    Block { top: 0xbe44b5, side: 0xbe44b5, bottom: 0xbe44b5, accent: 0x9b3794, pattern: 17, flags: 3072 }
+    Block { top: 0x3ab3da, side: 0x3ab3da, bottom: 0x3ab3da, accent: 0x2f92b2, pattern: 17, flags: 3072 }
+    Block { top: 0xf9c628, side: 0xf9c628, bottom: 0xf9c628, accent: 0xcca220, pattern: 17, flags: 3072 }
+    Block { top: 0x70b919, side: 0x70b919, bottom: 0x70b919, accent: 0x5b9714, pattern: 17, flags: 3072 }
+    Block { top: 0xed8dac, side: 0xed8dac, bottom: 0xed8dac, accent: 0xc2738d, pattern: 17, flags: 3072 }
+    Block { top: 0x3f4448, side: 0x3f4448, bottom: 0x3f4448, accent: 0x33373b, pattern: 17, flags: 3072 }
+    Block { top: 0x8e8e87, side: 0x8e8e87, bottom: 0x8e8e87, accent: 0x74746e, pattern: 17, flags: 3072 }
+    Block { top: 0x158a91, side: 0x158a91, bottom: 0x158a91, accent: 0x117176, pattern: 17, flags: 3072 }
+    Block { top: 0x7a2aac, side: 0x7a2aac, bottom: 0x7a2aac, accent: 0x64228d, pattern: 17, flags: 3072 }
+    Block { top: 0x35399d, side: 0x35399d, bottom: 0x35399d, accent: 0x2b2e80, pattern: 17, flags: 3072 }
+    Block { top: 0x724829, side: 0x724829, bottom: 0x724829, accent: 0x5d3b21, pattern: 17, flags: 3072 }
+    Block { top: 0x556e1b, side: 0x556e1b, bottom: 0x556e1b, accent: 0x455a16, pattern: 17, flags: 3072 }
+    Block { top: 0xa12723, side: 0xa12723, bottom: 0xa12723, accent: 0x841f1c, pattern: 17, flags: 3072 }
+    Block { top: 0x18181e, side: 0x18181e, bottom: 0x18181e, accent: 0x131318, pattern: 17, flags: 3072 }
+    Block { top: 0xe9ecec, side: 0xe9ecec, bottom: 0xe9ecec, accent: 0xbfc1c1, pattern: 17, flags: 3072 }
+    Block { top: 0xf17613, side: 0xf17613, bottom: 0xf17613, accent: 0xc5600f, pattern: 17, flags: 3072 }
+    Block { top: 0xbe44b5, side: 0xbe44b5, bottom: 0xbe44b5, accent: 0x9b3794, pattern: 17, flags: 3072 }
+    Block { top: 0x3ab3da, side: 0x3ab3da, bottom: 0x3ab3da, accent: 0x2f92b2, pattern: 17, flags: 3072 }
+    Block { top: 0xf9c628, side: 0xf9c628, bottom: 0xf9c628, accent: 0xcca220, pattern: 17, flags: 3072 }
+    Block { top: 0x70b919, side: 0x70b919, bottom: 0x70b919, accent: 0x5b9714, pattern: 17, flags: 3072 }
+    Block { top: 0xed8dac, side: 0xed8dac, bottom: 0xed8dac, accent: 0xc2738d, pattern: 17, flags: 3072 }
+    Block { top: 0x3f4448, side: 0x3f4448, bottom: 0x3f4448, accent: 0x33373b, pattern: 17, flags: 3072 }
+    Block { top: 0x8e8e87, side: 0x8e8e87, bottom: 0x8e8e87, accent: 0x74746e, pattern: 17, flags: 3072 }
+    Block { top: 0x158a91, side: 0x158a91, bottom: 0x158a91, accent: 0x117176, pattern: 17, flags: 3072 }
+    Block { top: 0x7a2aac, side: 0x7a2aac, bottom: 0x7a2aac, accent: 0x64228d, pattern: 17, flags: 3072 }
+    Block { top: 0x35399d, side: 0x35399d, bottom: 0x35399d, accent: 0x2b2e80, pattern: 17, flags: 3072 }
+    Block { top: 0x724829, side: 0x724829, bottom: 0x724829, accent: 0x5d3b21, pattern: 17, flags: 3072 }
+    Block { top: 0x556e1b, side: 0x556e1b, bottom: 0x556e1b, accent: 0x455a16, pattern: 17, flags: 3072 }
+    Block { top: 0xa12723, side: 0xa12723, bottom: 0xa12723, accent: 0x841f1c, pattern: 17, flags: 3072 }
+    Block { top: 0x18181e, side: 0x18181e, bottom: 0x18181e, accent: 0x131318, pattern: 17, flags: 3072 }
+    Block { top: 0xbc641e, side: 0xb55e1c, bottom: 0xa65116, accent: 0x944310, pattern: 11, flags: 0 }
+    Block { top: 0xbc641e, side: 0xb55e1c, bottom: 0xa65116, accent: 0x8a3d0d, pattern: 12, flags: 0 }
+    Block { top: 0xbc641e, side: 0xb8601d, bottom: 0xb05819, accent: 0x994812, pattern: 11, flags: 0 }
+    Block { top: 0xb55e1c, side: 0xb55e1c, bottom: 0xb55e1c, accent: 0x944310, pattern: 11, flags: 2048 }
+    Block { top: 0xb08f59, side: 0xb08f59, bottom: 0xb08f59, accent: 0x8c6d3e, pattern: 4, flags: 2304 }
+    Block { top: 0x745431, side: 0x745431, bottom: 0x745431, accent: 0x563c20, pattern: 4, flags: 2048 }
+    Block { top: 0xc8b77a, side: 0xc8b77a, bottom: 0xc8b77a, accent: 0xa8975d, pattern: 4, flags: 2048 }
+    Block { top: 0xa87855, side: 0xa87855, bottom: 0xa87855, accent: 0x855a3c, pattern: 4, flags: 2048 }
+    Block { top: 0xad5d32, side: 0xad5d32, bottom: 0xad5d32, accent: 0x874522, pattern: 4, flags: 2048 }
+    Block { top: 0x52361c, side: 0x52361c, bottom: 0x52361c, accent: 0x2d1c0c, pattern: 4, flags: 2048 }
+    Block { top: 0x7e7e7e, side: 0x7e7e7e, bottom: 0x7e7e7e, accent: 0x6a6a6a, pattern: 1, flags: 2304 }
+    Block { top: 0x9e9e9e, side: 0x9e9e9e, bottom: 0x9e9e9e, accent: 0x868686, pattern: 12, flags: 2304 }
+    Block { top: 0xd8cc94, side: 0xd8cc94, bottom: 0xd8cc94, accent: 0xc2b276, pattern: 11, flags: 2048 }
+    Block { top: 0xdcd09a, side: 0xdcd09a, bottom: 0xdcd09a, accent: 0xc4b57c, pattern: 11, flags: 2048 }
+    Block { top: 0xb08f59, side: 0xb08f59, bottom: 0xb08f59, accent: 0x8c6d3e, pattern: 4, flags: 2048 }
+    Block { top: 0x7b7b7b, side: 0x7b7b7b, bottom: 0x7b7b7b, accent: 0x555555, pattern: 7, flags: 2304 }
+    Block { top: 0x9a5440, side: 0x9a5440, bottom: 0x9a5440, accent: 0xc8c0b4, pattern: 6, flags: 2048 }
+    Block { top: 0x7c7c7c, side: 0x7c7c7c, bottom: 0x7c7c7c, accent: 0x575757, pattern: 6, flags: 2304 }
+    Block { top: 0x331a1f, side: 0x331a1f, bottom: 0x331a1f, accent: 0x1e0d11, pattern: 6, flags: 2048 }
+    Block { top: 0xece7de, side: 0xece7de, bottom: 0xece7de, accent: 0xd4cdc0, pattern: 0, flags: 2048 }
+    Block { top: 0xb55e1c, side: 0xb55e1c, bottom: 0xb55e1c, accent: 0x944310, pattern: 11, flags: 2048 }
+    Block { top: 0xb8601d, side: 0xb8601d, bottom: 0xb8601d, accent: 0x994812, pattern: 11, flags: 2048 }
+    Block { top: 0xaa7baa, side: 0xaa7baa, bottom: 0xaa7baa, accent: 0x875c89, pattern: 6, flags: 2048 }
+    Block { top: 0x9e9e9e, side: 0x9e9e9e, bottom: 0x9e9e9e, accent: 0x868686, pattern: 12, flags: 0 }
+    Block { top: 0xdcd098, side: 0xdcd098, bottom: 0xdcd098, accent: 0xc9ba80, pattern: 0, flags: 0 }
+    Block { top: 0xeee9e0, side: 0xeee9e0, bottom: 0xeee9e0, accent: 0xd8d1c5, pattern: 0, flags: 0 }
+    Block { top: 0xbc641e, side: 0xbc641e, bottom: 0xbc641e, accent: 0xa65217, pattern: 0, flags: 0 }
+    Block { top: 0x745431, side: 0x745431, bottom: 0x745431, accent: 0x563c20, pattern: 4, flags: 2048 }
+    Block { top: 0xc8b77a, side: 0xc8b77a, bottom: 0xc8b77a, accent: 0xa8975d, pattern: 4, flags: 2048 }
+    Block { top: 0xa87855, side: 0xa87855, bottom: 0xa87855, accent: 0x855a3c, pattern: 4, flags: 2048 }
+    Block { top: 0xad5d32, side: 0xad5d32, bottom: 0xad5d32, accent: 0x874522, pattern: 4, flags: 2048 }
+    Block { top: 0x52361c, side: 0x52361c, bottom: 0x52361c, accent: 0x2d1c0c, pattern: 4, flags: 2048 }
+    Block { top: 0x745431, side: 0x745431, bottom: 0x745431, accent: 0x563c20, pattern: 4, flags: 2048 }
+    Block { top: 0xc8b77a, side: 0xc8b77a, bottom: 0xc8b77a, accent: 0xa8975d, pattern: 4, flags: 2048 }
+    Block { top: 0xa87855, side: 0xa87855, bottom: 0xa87855, accent: 0x855a3c, pattern: 4, flags: 2048 }
+    Block { top: 0xad5d32, side: 0xad5d32, bottom: 0xad5d32, accent: 0x874522, pattern: 4, flags: 2048 }
+    Block { top: 0x52361c, side: 0x52361c, bottom: 0x52361c, accent: 0x2d1c0c, pattern: 4, flags: 2304 }
+    Block { top: 0x745431, side: 0x745431, bottom: 0x745431, accent: 0x563c20, pattern: 26, flags: 2048 }
+    Block { top: 0xc8b77a, side: 0xc8b77a, bottom: 0xc8b77a, accent: 0xa8975d, pattern: 26, flags: 2048 }
+    Block { top: 0xa87855, side: 0xa87855, bottom: 0xa87855, accent: 0x855a3c, pattern: 26, flags: 2048 }
+    Block { top: 0xad5d32, side: 0xad5d32, bottom: 0xad5d32, accent: 0x874522, pattern: 26, flags: 2048 }
+    Block { top: 0x52361c, side: 0x52361c, bottom: 0x52361c, accent: 0x2d1c0c, pattern: 26, flags: 2048 }
+    Block { top: 0xf2ebe0, side: 0xf2ebe0, bottom: 0x705878, accent: 0xffffff, pattern: 0, flags: 3088 }
+    Block { top: 0x5c3a5e, side: 0x5c3a5e, bottom: 0x5c3a5e, accent: 0x3e2540, pattern: 1, flags: 2048 }
+    Block { top: 0x8e6b91, side: 0x8e6b91, bottom: 0x8e6b91, accent: 0xe8d8e8, pattern: 12, flags: 2048 }
+    Block { top: 0xaa7baa, side: 0xaa7baa, bottom: 0xaa7baa, accent: 0x875c89, pattern: 6, flags: 0 }
+    Block { top: 0xaa7baa, side: 0xaa7baa, bottom: 0xaa7baa, accent: 0x875c89, pattern: 27, flags: 0 }
+    Block { top: 0xaa7baa, side: 0xaa7baa, bottom: 0xaa7baa, accent: 0x875c89, pattern: 6, flags: 2048 }
+    Block { top: 0xe0e0a4, side: 0xe0e0a4, bottom: 0xe0e0a4, accent: 0xb7b478, pattern: 6, flags: 0 }
+    Block { top: 0x458c28, side: 0x458c28, bottom: 0x458c28, accent: 0xa82438, pattern: 0, flags: 11264 }
+    Block { top: 0x9d864e, side: 0x866043, bottom: 0x866043, accent: 0x9d864e, pattern: 3, flags: 0 }
+    Block { top: 0x0a101f, side: 0x0a101f, bottom: 0x0a101f, accent: 0x52a8ad, pattern: 0, flags: 4112 }
+    Block { top: 0x7a60a8, side: 0x7a60a8, bottom: 0x7a60a8, accent: 0x523e75, pattern: 12, flags: 0 }
+    Block { top: 0x7ca692, side: 0x7ca692, bottom: 0x7ca692, accent: 0x527564, pattern: 12, flags: 0 }
+    Block { top: 0x96c0f7, side: 0x96c0f7, bottom: 0x96c0f7, accent: 0xd6ecff, pattern: 25, flags: 3080 }
+    Block { top: 0x421c1a, side: 0x421c1a, bottom: 0x421c1a, accent: 0xff6e0a, pattern: 15, flags: 272 }
+    Block { top: 0x750808, side: 0x750808, bottom: 0x750808, accent: 0x520404, pattern: 1, flags: 0 }
+    Block { top: 0x4b0b0e, side: 0x4b0b0e, bottom: 0x4b0b0e, accent: 0x2a0507, pattern: 6, flags: 0 }
+    Block { top: 0xdcd9c4, side: 0xe5e2d0, bottom: 0xdcd9c4, accent: 0xc2bea6, pattern: 27, flags: 0 }
+    Block { top: 0x000000, side: 0x000000, bottom: 0x000000, accent: 0x000000, pattern: 0, flags: 3073 }
+    Block { top: 0x6e6e70, side: 0x636366, bottom: 0x6e6e70, accent: 0x29292c, pattern: 24, flags: 0 }
+    Block { top: 0x976898, side: 0x976898, bottom: 0x976898, accent: 0x734b74, pattern: 12, flags: 0 }
+    Block { top: 0xcfd5d6, side: 0xcfd5d6, bottom: 0xcfd5d6, accent: 0xa5aaab, pattern: 12, flags: 0 }
+    Block { top: 0xe06101, side: 0xe06101, bottom: 0xe06101, accent: 0xb34d00, pattern: 12, flags: 0 }
+    Block { top: 0xa9309f, side: 0xa9309f, bottom: 0xa9309f, accent: 0x87267f, pattern: 12, flags: 0 }
+    Block { top: 0x2489c7, side: 0x2489c7, bottom: 0x2489c7, accent: 0x1c6d9f, pattern: 12, flags: 0 }
+    Block { top: 0xf1af15, side: 0xf1af15, bottom: 0xf1af15, accent: 0xc08c10, pattern: 12, flags: 0 }
+    Block { top: 0x5ea918, side: 0x5ea918, bottom: 0x5ea918, accent: 0x4b8713, pattern: 12, flags: 0 }
+    Block { top: 0xd6658f, side: 0xd6658f, bottom: 0xd6658f, accent: 0xab5072, pattern: 12, flags: 0 }
+    Block { top: 0x373a3e, side: 0x373a3e, bottom: 0x373a3e, accent: 0x2c2e31, pattern: 12, flags: 0 }
+    Block { top: 0x7d7d73, side: 0x7d7d73, bottom: 0x7d7d73, accent: 0x64645c, pattern: 12, flags: 0 }
+    Block { top: 0x157788, side: 0x157788, bottom: 0x157788, accent: 0x105f6c, pattern: 12, flags: 0 }
+    Block { top: 0x64209c, side: 0x64209c, bottom: 0x64209c, accent: 0x50197c, pattern: 12, flags: 0 }
+    Block { top: 0x2d2f8f, side: 0x2d2f8f, bottom: 0x2d2f8f, accent: 0x242572, pattern: 12, flags: 0 }
+    Block { top: 0x603c20, side: 0x603c20, bottom: 0x603c20, accent: 0x4c3019, pattern: 12, flags: 0 }
+    Block { top: 0x495b24, side: 0x495b24, bottom: 0x495b24, accent: 0x3a481c, pattern: 12, flags: 0 }
+    Block { top: 0x8e2121, side: 0x8e2121, bottom: 0x8e2121, accent: 0x711a1a, pattern: 12, flags: 0 }
+    Block { top: 0x12141a, side: 0x12141a, bottom: 0x12141a, accent: 0x0e1014, pattern: 12, flags: 0 }
+    Block { top: 0xe9ecec, side: 0xe9ecec, bottom: 0xe9ecec, accent: 0xffffff, pattern: 12, flags: 0 }
+    Block { top: 0xf17613, side: 0xf17613, bottom: 0xf17613, accent: 0xff8b16, pattern: 12, flags: 0 }
+    Block { top: 0xbe44b5, side: 0xbe44b5, bottom: 0xbe44b5, accent: 0xe050d5, pattern: 12, flags: 0 }
+    Block { top: 0x3ab3da, side: 0x3ab3da, bottom: 0x3ab3da, accent: 0x44d3ff, pattern: 12, flags: 0 }
+    Block { top: 0xf9c628, side: 0xf9c628, bottom: 0xf9c628, accent: 0xffe92f, pattern: 12, flags: 0 }
+    Block { top: 0x70b919, side: 0x70b919, bottom: 0x70b919, accent: 0x84da1d, pattern: 12, flags: 0 }
+    Block { top: 0xed8dac, side: 0xed8dac, bottom: 0xed8dac, accent: 0xffa6ca, pattern: 12, flags: 0 }
+    Block { top: 0x3f4448, side: 0x3f4448, bottom: 0x3f4448, accent: 0x4a5054, pattern: 12, flags: 0 }
+    Block { top: 0x8e8e87, side: 0x8e8e87, bottom: 0x8e8e87, accent: 0xa7a79f, pattern: 12, flags: 0 }
+    Block { top: 0x158a91, side: 0x158a91, bottom: 0x158a91, accent: 0x18a2ab, pattern: 12, flags: 0 }
+    Block { top: 0x7a2aac, side: 0x7a2aac, bottom: 0x7a2aac, accent: 0x8f31ca, pattern: 12, flags: 0 }
+    Block { top: 0x35399d, side: 0x35399d, bottom: 0x35399d, accent: 0x3e43b9, pattern: 12, flags: 0 }
+    Block { top: 0x724829, side: 0x724829, bottom: 0x724829, accent: 0x865430, pattern: 12, flags: 0 }
+    Block { top: 0x556e1b, side: 0x556e1b, bottom: 0x556e1b, accent: 0x64811f, pattern: 12, flags: 0 }
+    Block { top: 0xa12723, side: 0xa12723, bottom: 0xa12723, accent: 0xbd2e29, pattern: 12, flags: 0 }
+    Block { top: 0x18181e, side: 0x18181e, bottom: 0x18181e, accent: 0x1c1c23, pattern: 12, flags: 0 }
+    Block { top: 0xcfd5d6, side: 0xcfd5d6, bottom: 0xcfd5d6, accent: 0xbec3c4, pattern: 0, flags: 0 }
+    Block { top: 0xe06101, side: 0xe06101, bottom: 0xe06101, accent: 0xce5900, pattern: 0, flags: 0 }
+    Block { top: 0xa9309f, side: 0xa9309f, bottom: 0xa9309f, accent: 0x9b2c92, pattern: 0, flags: 0 }
+    Block { top: 0x2489c7, side: 0x2489c7, bottom: 0x2489c7, accent: 0x217eb7, pattern: 0, flags: 0 }
+    Block { top: 0xf1af15, side: 0xf1af15, bottom: 0xf1af15, accent: 0xdda113, pattern: 0, flags: 0 }
+    Block { top: 0x5ea918, side: 0x5ea918, bottom: 0x5ea918, accent: 0x569b16, pattern: 0, flags: 0 }
+    Block { top: 0xd6658f, side: 0xd6658f, bottom: 0xd6658f, accent: 0xc45c83, pattern: 0, flags: 0 }
+    Block { top: 0x373a3e, side: 0x373a3e, bottom: 0x373a3e, accent: 0x323539, pattern: 0, flags: 0 }
+    Block { top: 0x7d7d73, side: 0x7d7d73, bottom: 0x7d7d73, accent: 0x737369, pattern: 0, flags: 0 }
+    Block { top: 0x157788, side: 0x157788, bottom: 0x157788, accent: 0x136d7d, pattern: 0, flags: 0 }
+    Block { top: 0x64209c, side: 0x64209c, bottom: 0x64209c, accent: 0x5c1d8f, pattern: 0, flags: 0 }
+    Block { top: 0x2d2f8f, side: 0x2d2f8f, bottom: 0x2d2f8f, accent: 0x292b83, pattern: 0, flags: 0 }
+    Block { top: 0x603c20, side: 0x603c20, bottom: 0x603c20, accent: 0x58371d, pattern: 0, flags: 0 }
+    Block { top: 0x495b24, side: 0x495b24, bottom: 0x495b24, accent: 0x435321, pattern: 0, flags: 0 }
+    Block { top: 0x8e2121, side: 0x8e2121, bottom: 0x8e2121, accent: 0x821e1e, pattern: 0, flags: 0 }
+    Block { top: 0x12141a, side: 0x12141a, bottom: 0x12141a, accent: 0x101217, pattern: 0, flags: 0 }
+    Block { top: 0xe9ecec, side: 0xe9ecec, bottom: 0xe9ecec, accent: 0xc8caca, pattern: 1, flags: 0 }
+    Block { top: 0xf17613, side: 0xf17613, bottom: 0xf17613, accent: 0xcf6510, pattern: 1, flags: 0 }
+    Block { top: 0xbe44b5, side: 0xbe44b5, bottom: 0xbe44b5, accent: 0xa33a9b, pattern: 1, flags: 0 }
+    Block { top: 0x3ab3da, side: 0x3ab3da, bottom: 0x3ab3da, accent: 0x3199bb, pattern: 1, flags: 0 }
+    Block { top: 0xf9c628, side: 0xf9c628, bottom: 0xf9c628, accent: 0xd6aa22, pattern: 1, flags: 0 }
+    Block { top: 0x70b919, side: 0x70b919, bottom: 0x70b919, accent: 0x609f15, pattern: 1, flags: 0 }
+    Block { top: 0xed8dac, side: 0xed8dac, bottom: 0xed8dac, accent: 0xcb7993, pattern: 1, flags: 0 }
+    Block { top: 0x3f4448, side: 0x3f4448, bottom: 0x3f4448, accent: 0x363a3d, pattern: 1, flags: 0 }
+    Block { top: 0x8e8e87, side: 0x8e8e87, bottom: 0x8e8e87, accent: 0x7a7a74, pattern: 1, flags: 0 }
+    Block { top: 0x158a91, side: 0x158a91, bottom: 0x158a91, accent: 0x12767c, pattern: 1, flags: 0 }
+    Block { top: 0x7a2aac, side: 0x7a2aac, bottom: 0x7a2aac, accent: 0x682493, pattern: 1, flags: 0 }
+    Block { top: 0x35399d, side: 0x35399d, bottom: 0x35399d, accent: 0x2d3187, pattern: 1, flags: 0 }
+    Block { top: 0x724829, side: 0x724829, bottom: 0x724829, accent: 0x623d23, pattern: 1, flags: 0 }
+    Block { top: 0x556e1b, side: 0x556e1b, bottom: 0x556e1b, accent: 0x495e17, pattern: 1, flags: 0 }
+    Block { top: 0xa12723, side: 0xa12723, bottom: 0xa12723, accent: 0x8a211e, pattern: 1, flags: 0 }
+    Block { top: 0x18181e, side: 0x18181e, bottom: 0x18181e, accent: 0x141419, pattern: 1, flags: 0 }
+    Block { top: 0x467f2c, side: 0x467f2c, bottom: 0x467f2c, accent: 0x2d5c1c, pattern: 0, flags: 11264 }
+    Block { top: 0x427a29, side: 0x427a29, bottom: 0x427a29, accent: 0x2a5719, pattern: 0, flags: 11264 }
+    Block { top: 0x364227, side: 0x364227, bottom: 0x364227, accent: 0x222b18, pattern: 13, flags: 0 }
+    Block { top: 0xdcd9c4, side: 0xdcd9c4, bottom: 0xdcd9c4, accent: 0x63a678, pattern: 0, flags: 3072 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 7, flags: 0 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 7, flags: 0 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 7, flags: 0 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 7, flags: 0 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 7, flags: 0 }
+    Block { top: 0x345bd6, side: 0x345bd6, bottom: 0x345bd6, accent: 0x2744a0, pattern: 7, flags: 0 }
+    Block { top: 0xdb69a8, side: 0xdb69a8, bottom: 0xdb69a8, accent: 0xa44e7e, pattern: 7, flags: 0 }
+    Block { top: 0xa624a3, side: 0xa624a3, bottom: 0xa624a3, accent: 0x7c1b7a, pattern: 7, flags: 0 }
+    Block { top: 0xd42c3c, side: 0xd42c3c, bottom: 0xd42c3c, accent: 0x9f212d, pattern: 7, flags: 0 }
+    Block { top: 0xe3c42b, side: 0xe3c42b, bottom: 0xe3c42b, accent: 0xaa9320, pattern: 7, flags: 0 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 0, flags: 11264 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 0, flags: 11264 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 0, flags: 11264 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 0, flags: 11264 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 0, flags: 11264 }
+    Block { top: 0x345bd6, side: 0x345bd6, bottom: 0x345bd6, accent: 0x2744a0, pattern: 0, flags: 11264 }
+    Block { top: 0xdb69a8, side: 0xdb69a8, bottom: 0xdb69a8, accent: 0xa44e7e, pattern: 0, flags: 11264 }
+    Block { top: 0xa624a3, side: 0xa624a3, bottom: 0xa624a3, accent: 0x7c1b7a, pattern: 0, flags: 11264 }
+    Block { top: 0xd42c3c, side: 0xd42c3c, bottom: 0xd42c3c, accent: 0x9f212d, pattern: 0, flags: 11264 }
+    Block { top: 0xe3c42b, side: 0xe3c42b, bottom: 0xe3c42b, accent: 0xaa9320, pattern: 0, flags: 11264 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 0, flags: 11264 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 0, flags: 11264 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 0, flags: 11264 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 0, flags: 11264 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 0, flags: 11264 }
+    Block { top: 0x345bd6, side: 0x345bd6, bottom: 0x345bd6, accent: 0x2744a0, pattern: 0, flags: 11264 }
+    Block { top: 0xdb69a8, side: 0xdb69a8, bottom: 0xdb69a8, accent: 0xa44e7e, pattern: 0, flags: 11264 }
+    Block { top: 0xa624a3, side: 0xa624a3, bottom: 0xa624a3, accent: 0x7c1b7a, pattern: 0, flags: 11264 }
+    Block { top: 0xd42c3c, side: 0xd42c3c, bottom: 0xd42c3c, accent: 0x9f212d, pattern: 0, flags: 11264 }
+    Block { top: 0xe3c42b, side: 0xe3c42b, bottom: 0xe3c42b, accent: 0xaa9320, pattern: 0, flags: 11264 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 0, flags: 11264 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 0, flags: 11264 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 0, flags: 11264 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 0, flags: 11264 }
+    Block { top: 0x827c78, side: 0x827c78, bottom: 0x827c78, accent: 0x625d5a, pattern: 0, flags: 11264 }
+    Block { top: 0x345bd6, side: 0x345bd6, bottom: 0x345bd6, accent: 0x2744a0, pattern: 0, flags: 11264 }
+    Block { top: 0xdb69a8, side: 0xdb69a8, bottom: 0xdb69a8, accent: 0xa44e7e, pattern: 0, flags: 11264 }
+    Block { top: 0xa624a3, side: 0xa624a3, bottom: 0xa624a3, accent: 0x7c1b7a, pattern: 0, flags: 11264 }
+    Block { top: 0xd42c3c, side: 0xd42c3c, bottom: 0xd42c3c, accent: 0x9f212d, pattern: 0, flags: 11264 }
+    Block { top: 0xe3c42b, side: 0xe3c42b, bottom: 0xe3c42b, accent: 0xaa9320, pattern: 0, flags: 11264 }
+    Block { top: 0x5b7034, side: 0x5b7034, bottom: 0x5b7034, accent: 0xa2f0ad, pattern: 0, flags: 3072 }
+    Block { top: 0x6c9ff5, side: 0x6c9ff5, bottom: 0x6c9ff5, accent: 0x94bfff, pattern: 25, flags: 0 }
+    Block { top: 0x9c8b78, side: 0x9c8b78, bottom: 0x9c8b78, accent: 0x45e8e0, pattern: 12, flags: 6160 }
+    Block { top: 0x5e9c2a, side: 0x5e9c2a, bottom: 0x5e9c2a, accent: 0x86c73c, pattern: 0, flags: 11264 }
+    Block { top: 0x5e9c2a, side: 0x5e9c2a, bottom: 0x5e9c2a, accent: 0x86c73c, pattern: 0, flags: 2048 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x000000, side: 0x000000, bottom: 0x000000, accent: 0x000000, pattern: 0, flags: 3073 }
+    Block { top: 0xd8a862, side: 0xc2924e, bottom: 0xa87c3e, accent: 0x997036, pattern: 0, flags: 3585 }
+    Block { top: 0x2e6bd9, side: 0x2a61c7, bottom: 0x2453ab, accent: 0x62a4f5, pattern: 0, flags: 3082 }
+    Block { top: 0x9d6f5c, side: 0x9d6f5c, bottom: 0x9d6f5c, accent: 0xb58572, pattern: 12, flags: 2048 }
+    Block { top: 0xbc641e, side: 0xbc641e, bottom: 0xbc641e, accent: 0xa65217, pattern: 0, flags: 2048 }
+    Block { top: 0x717d64, side: 0x717d64, bottom: 0x717d64, accent: 0x4b7534, pattern: 6, flags: 2048 }
+    Block { top: 0xcfd0d2, side: 0xcfd0d2, bottom: 0xcfd0d2, accent: 0xa2a3a8, pattern: 12, flags: 2048 }
+    Block { top: 0x6e7b62, side: 0x6e7b62, bottom: 0x6e7b62, accent: 0x497532, pattern: 7, flags: 2048 }
+    Block { top: 0xe0e0a4, side: 0xe0e0a4, bottom: 0xe0e0a4, accent: 0xb7b478, pattern: 6, flags: 2048 }
+    Block { top: 0x7e7e7e, side: 0x7e7e7e, bottom: 0x7e7e7e, accent: 0x6a6a6a, pattern: 1, flags: 2048 }
+    Block { top: 0xe0d6a4, side: 0xe0d6a4, bottom: 0xe0d6a4, accent: 0xcec18b, pattern: 0, flags: 2048 }
+    Block { top: 0xeee9e0, side: 0xeee9e0, bottom: 0xeee9e0, accent: 0xd8d1c5, pattern: 0, flags: 2048 }
+    Block { top: 0x986a58, side: 0x986a58, bottom: 0x986a58, accent: 0x72493b, pattern: 1, flags: 2048 }
+    Block { top: 0x888889, side: 0x888889, bottom: 0x888889, accent: 0x6c6c70, pattern: 1, flags: 2048 }
+    Block { top: 0x4b0b0e, side: 0x4b0b0e, bottom: 0x4b0b0e, accent: 0x2a0507, pattern: 6, flags: 2048 }
+    Block { top: 0x8a8b8c, side: 0x8a8b8c, bottom: 0x8a8b8c, accent: 0x6c6e70, pattern: 12, flags: 2048 }
+    Block { top: 0xc5c5c7, side: 0xc5c5c7, bottom: 0xc5c5c7, accent: 0x8d8d94, pattern: 1, flags: 2048 }
+    Block { top: 0x9d6f5c, side: 0x9d6f5c, bottom: 0x9d6f5c, accent: 0xb58572, pattern: 12, flags: 2048 }
+    Block { top: 0xbc641e, side: 0xbc641e, bottom: 0xbc641e, accent: 0xa65217, pattern: 0, flags: 2048 }
+    Block { top: 0x717d64, side: 0x717d64, bottom: 0x717d64, accent: 0x4b7534, pattern: 6, flags: 2048 }
+    Block { top: 0xcfd0d2, side: 0xcfd0d2, bottom: 0xcfd0d2, accent: 0xa2a3a8, pattern: 12, flags: 2048 }
+    Block { top: 0x6e7b62, side: 0x6e7b62, bottom: 0x6e7b62, accent: 0x497532, pattern: 7, flags: 2048 }
+    Block { top: 0xe0e0a4, side: 0xe0e0a4, bottom: 0xe0e0a4, accent: 0xb7b478, pattern: 6, flags: 2048 }
+    Block { top: 0xe0d6a4, side: 0xe0d6a4, bottom: 0xe0d6a4, accent: 0xcec18b, pattern: 0, flags: 2048 }
+    Block { top: 0xeee9e0, side: 0xeee9e0, bottom: 0xeee9e0, accent: 0xd8d1c5, pattern: 0, flags: 2048 }
+    Block { top: 0x986a58, side: 0x986a58, bottom: 0x986a58, accent: 0x72493b, pattern: 1, flags: 2048 }
+    Block { top: 0x888889, side: 0x888889, bottom: 0x888889, accent: 0x6c6c70, pattern: 1, flags: 2048 }
+    Block { top: 0x4b0b0e, side: 0x4b0b0e, bottom: 0x4b0b0e, accent: 0x2a0507, pattern: 6, flags: 2048 }
+    Block { top: 0x8a8b8c, side: 0x8a8b8c, bottom: 0x8a8b8c, accent: 0x6c6e70, pattern: 12, flags: 2048 }
+    Block { top: 0xc5c5c7, side: 0xc5c5c7, bottom: 0xc5c5c7, accent: 0x8d8d94, pattern: 1, flags: 2048 }
+    Block { top: 0x9a5440, side: 0x9a5440, bottom: 0x9a5440, accent: 0xc8c0b4, pattern: 6, flags: 2048 }
+    Block { top: 0x5c9c8c, side: 0x5c9c8c, bottom: 0x5c9c8c, accent: 0x3b6e66, pattern: 7, flags: 2048 }
+    Block { top: 0xb55e1c, side: 0xb55e1c, bottom: 0xb55e1c, accent: 0x944310, pattern: 11, flags: 2048 }
+    Block { top: 0x717d64, side: 0x717d64, bottom: 0x717d64, accent: 0x4b7534, pattern: 6, flags: 2048 }
+    Block { top: 0x986a58, side: 0x986a58, bottom: 0x986a58, accent: 0x72493b, pattern: 1, flags: 2048 }
+    Block { top: 0x7c7c7c, side: 0x7c7c7c, bottom: 0x7c7c7c, accent: 0x575757, pattern: 6, flags: 2048 }
+    Block { top: 0x331a1f, side: 0x331a1f, bottom: 0x331a1f, accent: 0x1e0d11, pattern: 6, flags: 2048 }
+    Block { top: 0x888889, side: 0x888889, bottom: 0x888889, accent: 0x6c6c70, pattern: 1, flags: 2048 }
+    Block { top: 0x4b0b0e, side: 0x4b0b0e, bottom: 0x4b0b0e, accent: 0x2a0507, pattern: 6, flags: 2048 }
+    Block { top: 0xd8cc94, side: 0xd8cc94, bottom: 0xd8cc94, accent: 0xc2b276, pattern: 11, flags: 2048 }
+    Block { top: 0xe0e0a4, side: 0xe0e0a4, bottom: 0xe0e0a4, accent: 0xb7b478, pattern: 6, flags: 2048 }
+    Block { top: 0xc5c5c7, side: 0xc5c5c7, bottom: 0xc5c5c7, accent: 0x8d8d94, pattern: 1, flags: 2048 }
+    Block { top: 0xb59c5e, side: 0xb59c5e, bottom: 0xb59c5e, accent: 0x7a6638, pattern: 19, flags: 2048 }
+    Block { top: 0x9c7b54, side: 0xa68358, bottom: 0xb08f59, accent: 0x6e5332, pattern: 4, flags: 0 }
+    Block { top: 0x8a693e, side: 0x806038, bottom: 0x8a693e, accent: 0x543e22, pattern: 4, flags: 0 }
+    Block { top: 0x7c7872, side: 0x6e6456, bottom: 0x7c7872, accent: 0x2b2824, pattern: 24, flags: 0 }
+    Block { top: 0x6b6b6e, side: 0x5f5f63, bottom: 0x6b6b6e, accent: 0x262629, pattern: 24, flags: 0 }
+    Block { top: 0x9e8860, side: 0x593d24, bottom: 0x442c15, accent: 0x4f351e, pattern: 12, flags: 0 }
+    Block { top: 0xc9b884, side: 0xb8a26c, bottom: 0xc8b77a, accent: 0x7d6b44, pattern: 12, flags: 0 }
+    Block { top: 0x858585, side: 0x7a6042, bottom: 0x7a6042, accent: 0x544028, pattern: 0, flags: 2048 }
+    Block { top: 0xb08a52, side: 0xa37c46, bottom: 0xb08a52, accent: 0x75562e, pattern: 4, flags: 2048 }
+    Block { top: 0x3a3c44, side: 0x402a2e, bottom: 0x301d21, accent: 0x24262b, pattern: 18, flags: 0 }
+    Block { top: 0x858585, side: 0x7a7a7a, bottom: 0x7a7a7a, accent: 0xb8bcc0, pattern: 12, flags: 2048 }
+    Block { top: 0xf2c82e, side: 0xf2c82e, bottom: 0xf2c82e, accent: 0x8f6218, pattern: 18, flags: 2048 }
+    Block { top: 0x3f4550, side: 0x3f4550, bottom: 0x3f4550, accent: 0xffbd3d, pattern: 23, flags: 3088 }
+    Block { top: 0x3f4550, side: 0x3f4550, bottom: 0x3f4550, accent: 0x42f0f0, pattern: 23, flags: 7184 }
+    Block { top: 0x6b4a2b, side: 0x6b4a2b, bottom: 0x6b4a2b, accent: 0xff9424, pattern: 23, flags: 2048 }
+    Block { top: 0x6b4a2b, side: 0x6b4a2b, bottom: 0x6b4a2b, accent: 0x3ae8f0, pattern: 23, flags: 6144 }
+    Block { top: 0x2f6327, side: 0x2f6327, bottom: 0x2f6327, accent: 0xd4222c, pattern: 0, flags: 11264 }
+    Block { top: 0x347c77, side: 0x2c6a66, bottom: 0x347c77, accent: 0x3ea098, pattern: 5, flags: 0 }
+    Block { top: 0x347c77, side: 0x2c706b, bottom: 0x347c77, accent: 0x1d504c, pattern: 5, flags: 0 }
+    Block { top: 0x2c6a66, side: 0x2c6a66, bottom: 0x2c6a66, accent: 0x3ea098, pattern: 5, flags: 0 }
+    Block { top: 0x347c77, side: 0x2c706b, bottom: 0x347c77, accent: 0x1d504c, pattern: 5, flags: 0 }
+    Block { top: 0x267d75, side: 0x6b2b2b, bottom: 0x6b2b2b, accent: 0x267d75, pattern: 3, flags: 0 }
+    Block { top: 0x1ea398, side: 0x387872, bottom: 0x387872, accent: 0x1ea398, pattern: 0, flags: 11264 }
+    Block { top: 0x167d7b, side: 0x167d7b, bottom: 0x167d7b, accent: 0x0f5c5a, pattern: 1, flags: 0 }
+    Block { top: 0x1b8c84, side: 0x1b8c84, bottom: 0x1b8c84, accent: 0x126660, pattern: 0, flags: 11264 }
+    Block { top: 0x1b8c84, side: 0x1b8c84, bottom: 0x1b8c84, accent: 0x126660, pattern: 0, flags: 11264 }
+    Block { top: 0x7a344f, side: 0x6e2c44, bottom: 0x7a344f, accent: 0x942d52, pattern: 5, flags: 0 }
+    Block { top: 0x7a344f, side: 0x6a3048, bottom: 0x7a344f, accent: 0x4d2033, pattern: 5, flags: 0 }
+    Block { top: 0x6e2c44, side: 0x6e2c44, bottom: 0x6e2c44, accent: 0x942d52, pattern: 5, flags: 0 }
+    Block { top: 0x7a344f, side: 0x6a3048, bottom: 0x7a344f, accent: 0x4d2033, pattern: 5, flags: 0 }
+    Block { top: 0x8a242c, side: 0x6b2b2b, bottom: 0x6b2b2b, accent: 0x8a242c, pattern: 3, flags: 0 }
+    Block { top: 0xa6262e, side: 0x8a3846, bottom: 0x8a3846, accent: 0xa6262e, pattern: 0, flags: 11264 }
+    Block { top: 0xf09246, side: 0xf09246, bottom: 0xf09246, accent: 0xffd275, pattern: 7, flags: 16 }
+    Block { top: 0x8f1c24, side: 0x8f1c24, bottom: 0x8f1c24, accent: 0x5e1016, pattern: 0, flags: 11264 }
+    Block { top: 0x8f1c24, side: 0x8f1c24, bottom: 0x8f1c24, accent: 0x5e1016, pattern: 0, flags: 11264 }
+    Block { top: 0x1c9488, side: 0x1c9488, bottom: 0x1c9488, accent: 0x10665e, pattern: 0, flags: 11264 }
+    Block { top: 0x1c9488, side: 0x1c9488, bottom: 0x1c9488, accent: 0x10665e, pattern: 0, flags: 11264 }
+    Block { top: 0x8c1e2e, side: 0x8c1e2e, bottom: 0x8c1e2e, accent: 0x661420, pattern: 0, flags: 11264 }
+    Block { top: 0x6a3048, side: 0x6a3048, bottom: 0x6a3048, accent: 0x4d2033, pattern: 4, flags: 0 }
+    Block { top: 0x2c706b, side: 0x2c706b, bottom: 0x2c706b, accent: 0x1d504c, pattern: 4, flags: 0 }
+    Block { top: 0x6a3048, side: 0x6a3048, bottom: 0x6a3048, accent: 0x4d2033, pattern: 4, flags: 2048 }
+    Block { top: 0x2c706b, side: 0x2c706b, bottom: 0x2c706b, accent: 0x1d504c, pattern: 4, flags: 2048 }
+    Block { top: 0x6a3048, side: 0x6a3048, bottom: 0x6a3048, accent: 0x4d2033, pattern: 4, flags: 3072 }
+    Block { top: 0x2c706b, side: 0x2c706b, bottom: 0x2c706b, accent: 0x1d504c, pattern: 4, flags: 3072 }
+    Block { top: 0x6a3048, side: 0x6a3048, bottom: 0x6a3048, accent: 0x4d2033, pattern: 4, flags: 2048 }
+    Block { top: 0x2c706b, side: 0x2c706b, bottom: 0x2c706b, accent: 0x1d504c, pattern: 4, flags: 2048 }
+    Block { top: 0x6a3048, side: 0x6a3048, bottom: 0x6a3048, accent: 0x4d2033, pattern: 26, flags: 2048 }
+    Block { top: 0x2c706b, side: 0x2c706b, bottom: 0x2c706b, accent: 0x1d504c, pattern: 26, flags: 2048 }
+    Block { top: 0x6a3048, side: 0x6a3048, bottom: 0x6a3048, accent: 0x4d2033, pattern: 4, flags: 2048 }
+    Block { top: 0x2c706b, side: 0x2c706b, bottom: 0x2c706b, accent: 0x1d504c, pattern: 4, flags: 2048 }
+    Block { top: 0x6a3048, side: 0x6a3048, bottom: 0x6a3048, accent: 0x4d2033, pattern: 4, flags: 2048 }
+    Block { top: 0x2c706b, side: 0x2c706b, bottom: 0x2c706b, accent: 0x1d504c, pattern: 4, flags: 2048 }
+    Block { top: 0x6a3048, side: 0x6a3048, bottom: 0x6a3048, accent: 0x4d2033, pattern: 4, flags: 3072 }
+    Block { top: 0x2c706b, side: 0x2c706b, bottom: 0x2c706b, accent: 0x1d504c, pattern: 4, flags: 3072 }
+    Block { top: 0x6a3048, side: 0x6a3048, bottom: 0x6a3048, accent: 0x4d2033, pattern: 26, flags: 2048 }
+    Block { top: 0x2c706b, side: 0x2c706b, bottom: 0x2c706b, accent: 0x1d504c, pattern: 26, flags: 2048 }
+    Block { top: 0x6a3048, side: 0x6a3048, bottom: 0x6a3048, accent: 0x4d2033, pattern: 4, flags: 2048 }
+    Block { top: 0x2c706b, side: 0x2c706b, bottom: 0x2c706b, accent: 0x1d504c, pattern: 4, flags: 2048 }
+    Block { top: 0x6a3048, side: 0x6a3048, bottom: 0x6a3048, accent: 0x4d2033, pattern: 4, flags: 2048 }
+    Block { top: 0x2c706b, side: 0x2c706b, bottom: 0x2c706b, accent: 0x1d504c, pattern: 4, flags: 2048 }
+    Block { top: 0x635568, side: 0x635568, bottom: 0x635568, accent: 0x9987a0, pattern: 12, flags: 0 }
+    Block { top: 0x5b4d60, side: 0x5b4d60, bottom: 0x5b4d60, accent: 0x918196, pattern: 12, flags: 0 }
+    Block { top: 0x8c6638, side: 0x8c6638, bottom: 0x70502a, accent: 0x5c4020, pattern: 4, flags: 2048 }
+    Block { top: 0xebded6, side: 0xebded6, bottom: 0xebded6, accent: 0xc92a24, pattern: 12, flags: 0 }
+    Block { top: 0xd9a63a, side: 0xd49f32, bottom: 0xc79228, accent: 0x996a1c, pattern: 13, flags: 0 }
+    Block { top: 0xb89458, side: 0xb08c50, bottom: 0xb89458, accent: 0x6e5028, pattern: 4, flags: 0 }
+    Block { top: 0xf5aa24, side: 0xf5aa24, bottom: 0xf5aa24, accent: 0xd48414, pattern: 0, flags: 2056 }
+    Block { top: 0xe89624, side: 0xe89624, bottom: 0xe89624, accent: 0xc27214, pattern: 7, flags: 0 }
+    Block { top: 0x454045, side: 0x454045, bottom: 0x454045, accent: 0x2c282c, pattern: 18, flags: 0 }
+    Block { top: 0x614740, side: 0x5d423b, bottom: 0x614740, accent: 0x7d5b52, pattern: 1, flags: 0 }
+    Block { top: 0x24143c, side: 0x24143c, bottom: 0x24143c, accent: 0x8e33f5, pattern: 15, flags: 16 }
+    Block { top: 0x281a38, side: 0x281a38, bottom: 0x20142e, accent: 0x7c30d4, pattern: 12, flags: 0 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x5ca332, side: 0x8a4e3c, bottom: 0x8a4e3c, accent: 0x663728, pattern: 0, flags: 3072 }
+    Block { top: 0x929498, side: 0x85878c, bottom: 0x929498, accent: 0x5c5e63, pattern: 12, flags: 0 }
+    Block { top: 0x2c2730, side: 0x2c2730, bottom: 0x2c2730, accent: 0x1b171f, pattern: 7, flags: 0 }
+    Block { top: 0x2c2730, side: 0x2c2730, bottom: 0x2c2730, accent: 0x1b171f, pattern: 7, flags: 2048 }
+    Block { top: 0x2c2730, side: 0x2c2730, bottom: 0x2c2730, accent: 0x1b171f, pattern: 7, flags: 2048 }
+    Block { top: 0x2c2730, side: 0x2c2730, bottom: 0x2c2730, accent: 0x1b171f, pattern: 7, flags: 2048 }
+    Block { top: 0x36313c, side: 0x36313c, bottom: 0x36313c, accent: 0x231f28, pattern: 12, flags: 0 }
+    Block { top: 0x332e38, side: 0x332e38, bottom: 0x332e38, accent: 0x1f1b24, pattern: 6, flags: 0 }
+    Block { top: 0x2f2a34, side: 0x2f2a34, bottom: 0x2f2a34, accent: 0x1a161f, pattern: 6, flags: 0 }
+    Block { top: 0x36313c, side: 0x36313c, bottom: 0x36313c, accent: 0x201c24, pattern: 12, flags: 0 }
+    Block { top: 0x332e38, side: 0x332e38, bottom: 0x332e38, accent: 0x1f1b24, pattern: 6, flags: 2048 }
+    Block { top: 0x332e38, side: 0x332e38, bottom: 0x332e38, accent: 0x1f1b24, pattern: 6, flags: 2048 }
+    Block { top: 0x332e38, side: 0x332e38, bottom: 0x332e38, accent: 0x1f1b24, pattern: 6, flags: 2048 }
+    Block { top: 0x2c2730, side: 0x2c2730, bottom: 0x2c2730, accent: 0xf2c12e, pattern: 2, flags: 0 }
+    Block { top: 0x36313c, side: 0x36313c, bottom: 0x36313c, accent: 0x231f28, pattern: 12, flags: 2048 }
+    Block { top: 0x36313c, side: 0x36313c, bottom: 0x36313c, accent: 0x231f28, pattern: 12, flags: 2048 }
+    Block { top: 0x36313c, side: 0x36313c, bottom: 0x36313c, accent: 0x231f28, pattern: 12, flags: 3072 }
+    Block { top: 0x36313c, side: 0x36313c, bottom: 0x36313c, accent: 0x231f28, pattern: 12, flags: 3072 }
+    Block { top: 0x36313c, side: 0x36313c, bottom: 0x36313c, accent: 0x231f28, pattern: 12, flags: 2048 }
+    Block { top: 0x351b21, side: 0x351b21, bottom: 0x351b21, accent: 0x1e0d11, pattern: 12, flags: 0 }
+    Block { top: 0x30171c, side: 0x30171c, bottom: 0x30171c, accent: 0x1a0a0d, pattern: 6, flags: 0 }
+    Block { top: 0xebe6dd, side: 0xebe6dd, bottom: 0xebe6dd, accent: 0xcac2b4, pattern: 6, flags: 0 }
+]
+
+/// First state ID of each block.
+const FIRSTS: [u16; 763] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21
+    23, 25, 27, 29, 31, 33, 34, 50, 66, 67, 68, 69, 70, 71, 72, 73, 76, 79, 82, 85
+    88, 91, 94, 97, 100, 103, 106, 109, 112, 115, 118, 121, 124, 127, 130, 133, 136, 139, 142, 145
+    159, 173, 187, 201, 215, 229, 230, 231, 232, 233, 234, 246, 247, 248, 249, 1049, 1065, 1081, 1097, 1113
+    1129, 1145, 1161, 1177, 1193, 1209, 1225, 1241, 1257, 1273, 1289, 1305, 1317, 1329, 1341, 1342, 1343, 1344, 1345, 1346
+    1348, 1360, 1384, 1385, 1386, 1387, 1388, 1389, 1390, 1391, 1392, 1393, 1394, 1395, 1396, 1397, 1398, 1399, 1400, 1412
+    1413, 1414, 1415, 1416, 1417, 1418, 1419, 1420, 1421, 1422, 1423, 1424, 1425, 1426, 1427, 1428, 1429, 1430, 1432, 1433
+    1434, 1435, 1436, 1440, 1952, 1953, 1954, 2034, 2058, 3354, 3355, 3356, 3357, 3365, 3373, 3381, 3413, 3445, 3477, 3509
+    3541, 3573, 3637, 3645, 3655, 3735, 3743, 3751, 3759, 3767, 3775, 3783, 3807, 3809, 3873, 3875, 3877, 3879, 3881, 3883
+    3885, 3887, 3889, 3897, 3921, 3929, 3930, 3931, 3947, 3948, 3964, 3966, 3998, 3999, 4000, 4001, 4002, 4005, 4008, 4009
+    4013, 4014, 4016, 4020, 4024, 4031, 4095, 4096, 4097, 4098, 4099, 4100, 4101, 4102, 4103, 4104, 4105, 4106, 4107, 4108
+    4109, 4110, 4111, 4175, 4239, 4303, 4367, 4431, 4495, 4496, 4497, 4498, 4499, 4500, 4501, 4502, 4503, 4504, 4505, 4569
+    4633, 4697, 4729, 4735, 4767, 4768, 4772, 4776, 4784, 4792, 4824, 4856, 4936, 5016, 5018, 5019, 5020, 5052, 5132, 5136
+    5137, 5145, 5149, 5150, 5158, 5159, 5160, 5162, 5174, 5254, 5255, 5263, 5279, 5407, 5408, 5488, 5568, 5648, 5660, 5661
+    5985, 6309, 6310, 6311, 6312, 6313, 6314, 6315, 6316, 6317, 6318, 6319, 6320, 6321, 6322, 6323, 6324, 6325, 6326, 6327
+    6328, 6329, 6330, 6331, 6332, 6333, 6334, 6342, 6350, 6374, 6398, 6422, 6446, 6470, 6494, 6510, 6514, 6530, 6534, 6550
+    6554, 6570, 6574, 6590, 6594, 6610, 6614, 6618, 6622, 6626, 6650, 6666, 6682, 6698, 6730, 6731, 6732, 6742, 6743, 6744
+    6747, 6827, 6839, 6851, 6852, 6853, 6854, 6855, 6856, 6857, 6858, 6859, 6860, 6861, 6862, 6863, 6864, 6865, 6866, 6867
+    6899, 6931, 6963, 6995, 7027, 7059, 7091, 7123, 7155, 7187, 7219, 7251, 7283, 7315, 7347, 7379, 7459, 7539, 7540, 7541
+    7605, 7606, 7607, 7608, 7688, 7768, 7848, 7854, 7860, 7866, 7867, 7870, 7871, 7872, 7873, 7874, 7875, 7876, 7877, 7878
+    7879, 7880, 7881, 7882, 7883, 7884, 7885, 7886, 7887, 7888, 7889, 7891, 7893, 7895, 7897, 7899, 7901, 7917, 7933, 7949
+    7965, 7981, 7997, 8013, 8029, 8045, 8061, 8077, 8093, 8109, 8125, 8141, 8157, 8161, 8165, 8169, 8173, 8177, 8181, 8185
+    8189, 8193, 8197, 8201, 8205, 8209, 8213, 8217, 8221, 8222, 8223, 8224, 8304, 8310, 8316, 8322, 8328, 8334, 8340, 8346
+    8352, 8358, 8364, 8370, 8376, 8382, 8388, 8394, 8400, 8406, 8412, 8418, 8419, 8420, 8421, 8422, 8454, 8486, 8518, 8550
+    8582, 8614, 8646, 8678, 8710, 8742, 8806, 8870, 8934, 8998, 9062, 9068, 9132, 9138, 9139, 9142, 9222, 9223, 9227, 9228
+    9229, 9241, 9253, 9257, 9258, 9259, 9260, 9263, 9264, 9276, 9282, 9288, 9294, 9300, 9306, 9312, 9318, 9324, 9330, 9336
+    9342, 9348, 9354, 9360, 9366, 9372, 9378, 9382, 9386, 9390, 9394, 9398, 9402, 9406, 9410, 9414, 9418, 9422, 9426, 9430
+    9434, 9438, 9442, 9443, 9444, 9445, 9446, 9447, 9448, 9449, 9450, 9451, 9452, 9453, 9454, 9455, 9456, 9457, 9458, 9459
+    9460, 9461, 9462, 9463, 9464, 9465, 9466, 9467, 9468, 9469, 9470, 9471, 9472, 9473, 9474, 9500, 9501, 9502, 9514, 9515
+    9516, 9517, 9518, 9519, 9520, 9521, 9522, 9523, 9524, 9526, 9528, 9530, 9532, 9534, 9536, 9538, 9540, 9542, 9544, 9546
+    9548, 9550, 9552, 9554, 9556, 9558, 9560, 9562, 9564, 9572, 9580, 9588, 9596, 9604, 9612, 9620, 9628, 9636, 9644, 9652
+    9653, 9655, 9656, 9668, 9669, 9670, 9671, 9673, 9753, 9833, 9913, 9993, 10073, 10153, 10233, 10313, 10393, 10473, 10553, 10633
+    10713, 10793, 10799, 10805, 10811, 10817, 10823, 10829, 10835, 10841, 10847, 10853, 10859, 10865, 10871, 11195, 11519, 11843, 12167, 12491
+    12815, 13139, 13463, 13787, 14111, 14435, 14759, 14791, 14795, 14807, 14815, 14823, 14824, 14825, 14837, 14853, 14854, 14858, 14890, 14894
+    14898, 14930, 14962, 14966, 14969, 14972, 14975, 14978, 14979, 14980, 14981, 14982, 14983, 14986, 14989, 14992, 14995, 14996, 14997, 14998
+    15024, 15025, 15051, 15052, 15053, 15054, 15055, 15061, 15067, 15069, 15071, 15103, 15135, 15199, 15263, 15295, 15327, 15407, 15487, 15511
+    15535, 15599, 15663, 15695, 15727, 15735, 15743, 15747, 15759, 15768, 15784, 15808, 15832, 15833, 15834, 15835, 15836, 15837, 15842, 15843
+    15844, 15845, 15846, 15847, 15848, 15928, 16252, 16258, 16259, 16260, 16261, 16262, 16268, 16348, 16672, 16673, 16753, 16759, 16761, 16785
+    17109, 17110, 17111
+]
+
+/// Packed voxel boxes in 1/16ths: x0 | y0<<5 | z0<<10 | x1<<15 | y1<<20 | z1<<25.
+pub const BOXES: [u32; 1569] = [
+    110198784, 546835552, 110624867, 104333325, 546419712, 446169184, 546845795, 540554253, 110198784, 546419712, 446172256, 110624867
+    546845795, 546832480, 104333325, 540554253, 539492352, 545783808, 554176512, 554041344, 419954688, 554172420, 549978112, 554172544
+    151519232, 547688646, 346560704, 543686668, 218628300, 554182860, 352852300, 554184704, 413466822, 553779200, 346560708, 554172800
+    348461062, 541589504, 352655494, 312777735, 550809703, 148144231, 316152940, 315759712, 285736960, 554180864, 553910272, 285736968
+    554180872, 285736960, 554180864, 545792008, 285474816, 554180864, 285737224, 554172672, 277348360, 545783808, 285737216, 545783808
+    553910528, 285737224, 545783808, 285737216, 554180872, 545783808, 285475072, 545783808, 285737224, 554180608, 285737216, 554180608
+    285737216, 277348360, 553910272, 554180616, 285737224, 554172672, 545792008, 553918464, 285737216, 554180872, 545783808, 554180864
+    545783808, 554180864, 285737224, 545783808, 553910528, 554180872, 545783808, 554180872, 545783808, 553918720, 553910272, 554172680
+    545783808, 553910528, 554172672, 545783816, 545783808, 554172680, 518489089, 518521857, 518489088, 518488065, 552043521, 437783552
+    453020704, 102137859, 538358787, 50757667, 554089507, 453512239, 437783552, 102137859, 538358787, 50757667, 554089507, 453512239
+    538345475, 50757667, 554089507, 437783565, 453512239, 437783552, 453020704, 102137859, 538358787, 50757667, 453512239, 437783552
+    102137859, 538358787, 50757667, 453512239, 538345475, 50757667, 437783565, 453512239, 437783552, 453020704, 102137859, 50757667
+    453512239, 437783552, 102137859, 50757667, 453512239, 437682179, 50757667, 437783565, 453512239, 437783552, 453020704, 102137859
+    538358787, 554089507, 453512239, 437783552, 102137859, 538358787, 554089507, 453512239, 538345475, 554089507, 437783565, 453512239
+    437783552, 453020704, 102137859, 538358787, 453512239, 437783552, 102137859, 538358787, 453512239, 538345475, 437783565, 453512239
+    437783552, 453020704, 102137859, 453512239, 437783552, 102137859, 453512239, 437682179, 437783565, 453512239, 437783552, 453020704
+    538358787, 554089507, 453512239, 437783552, 538358787, 554089507, 453512239, 538348547, 554089507, 437783565, 453512239, 437783552
+    453020704, 538358787, 453512239, 437783552, 538358787, 453512239, 538348547, 437783565, 453512239, 437783552, 453020704, 453512239
+    437783552, 453512239, 437783555, 453512239, 437783552, 453020704, 102137859, 538358787, 50757667, 554089507, 437783552, 102137859
+    538358787, 50757667, 554089507, 538345475, 50757667, 554089507, 437783565, 437783552, 453020704, 102137859, 538358787, 50757667
+    437783552, 102137859, 538358787, 50757667, 538345475, 50757667, 437783565, 437783552, 453020704, 102137859, 50757667, 437783552
+    102137859, 50757667, 437682179, 50757667, 437783565, 437783552, 453020704, 102137859, 538358787, 554089507, 437783552, 102137859
+    538358787, 554089507, 538345475, 554089507, 437783565, 437783552, 453020704, 102137859, 538358787, 437783552, 102137859, 538358787
+    538345475, 437783565, 437783552, 453020704, 102137859, 437783552, 102137859, 437682179, 437783565, 437783552, 453020704, 538358787
+    554089507, 437783552, 538358787, 554089507, 538348547, 554089507, 437783565, 437783552, 453020704, 538358787, 437783552, 538358787
+    538348547, 437783565, 437783552, 453020704, 437783552, 437783555, 437685248, 453020704, 102137859, 538358787, 50757667, 554089507
+    437685248, 102137859, 538358787, 50757667, 554089507, 538345475, 50757667, 554089507, 437685248, 453020704, 102137859, 538358787
+    50757667, 437685248, 102137859, 538358787, 50757667, 538345475, 50757667, 437685248, 453020704, 102137859, 50757667, 437685248
+    102137859, 50757667, 437682179, 50757667, 437685248, 453020704, 102137859, 538358787, 554089507, 437685248, 102137859, 538358787
+    554089507, 538345475, 554089507, 437685248, 453020704, 102137859, 538358787, 437685248, 102137859, 538358787, 538345475, 437685248
+    453020704, 102137859, 437685248, 102137859, 437682179, 437685248, 453020704, 538358787, 554089507, 437685248, 538358787, 554089507
+    538348547, 554089507, 437685248, 453020704, 538358787, 437685248, 538358787, 538348547, 437685248, 453020704, 437685248, 437685251
+    553123840, 419827716, 553746432, 554185728, 554172429, 117964800, 551041184, 81264800, 551026862, 550568096, 409309189, 375788548
+    549824645, 214270085, 382211210, 381883520, 419795269, 386274628, 504857601, 336959493, 338008069, 370480134, 371528710, 547732677
+    547731653, 44400837, 77955269, 380114127, 380114126, 379622592, 379655360, 352688613, 352688581, 386209254, 386209222, 541589504
+    543686656, 547880960, 552075264, 520586241, 352851968, 218431494, 553986054, 553975814, 352851978, 352851968, 218431494, 352649222
+    352851978, 352851968, 553986054, 553981958, 352851978, 352851968, 352851974, 352655360, 218431494, 553986054, 553975814, 352655360
+    218431494, 352649222, 352655360, 553986054, 553981958, 352655360, 352655366, 512197633, 512197635, 512197637, 512197639, 512197641
+    512197643, 512197645, 554172832, 540540928, 319298560, 251953159, 553952263, 553943047, 319298569, 319298560, 251953159, 319062023
+    319298569, 319298560, 553952263, 553950215, 319298569, 319298560, 319298567, 319069184, 251953159, 553952263, 553943047, 319069184
+    251953159, 319062023, 319069184, 553952263, 553950215, 319069184, 319069191, 346561760, 352656391, 547684583, 553680896, 50855937
+    554187777, 520619489, 519570447, 50855936, 554187776, 520619488, 519570447, 553680896, 50855937, 554187777, 520619023, 50855936
+    554187776, 520619023, 553680896, 50855937, 554173921, 553124879, 50855936, 554173920, 553124879, 553680896, 50855937, 554173455
+    50855936, 554173455, 553680896, 554187777, 520618465, 519569423, 554187776, 520618464, 519569423, 553680896, 554187777, 520617999
+    554187776, 520617999, 553680896, 554172897, 553123855, 554172896, 553123855, 553680896, 554172431, 554172431, 553680896, 50855937
+    554187777, 520619489, 50855936, 554187776, 520619488, 553680896, 50855937, 554187777, 50855936, 554187776, 553680896, 50855937
+    554173921, 50855936, 554173920, 553680896, 50855937, 50855936, 553680896, 554187777, 520618465, 554187776, 520618464, 553680896
+    554187777, 554187776, 553680896, 554172897, 554172896, 553680896, 349706240, 550830086, 505906177, 505906177, 316972103, 151060480
+    553725952, 407375968, 419500160, 84017154, 553793538, 138938466, 474493026, 84410468, 554186852, 70778892, 540555276, 137889806
+    473444366, 487065742, 551026688, 419828132, 551026688, 180684006, 516238566, 348297441, 348625131, 247825573, 516269221, 381916321
+    382178473, 314967140, 516299876, 415535201, 415731815, 547727365, 212172805, 380113930, 379786240, 540540960, 384177152, 184946692
+    419834884, 386274756, 386274304, 184946692, 419834884, 384144384, 386241536, 419827716, 551923717, 384177152, 184946692, 419834884
+    386274756, 551923717, 386274304, 184946692, 419834884, 551923717, 551916549, 384144384, 551922693, 386241536, 551922693, 419827716
+    554020869, 384177152, 184946692, 419834884, 386274756, 554020869, 386274304, 184946692, 419834884, 554020869, 554013701, 384144384
+    554019845, 386241989, 386241536, 554019845, 419827716, 149258245, 384177152, 184946692, 419834884, 386274756, 149258245, 386274304
+    184946692, 419834884, 149258245, 384139269, 384144384, 182812677, 386241536, 182812677, 419827716, 149258245, 551923717, 384177152
+    184946692, 419834884, 386274756, 149258245, 551923717, 386274304, 184946692, 419834884, 149258245, 551923717, 551911429, 384144384
+    182812677, 551922693, 386241536, 182812677, 551922693, 419827716, 149258245, 554020869, 384177152, 184946692, 419834884, 386274756
+    149258245, 554020869, 386274304, 184946692, 419834884, 149258245, 554020869, 551911429, 554014149, 384144384, 182812677, 554019845
+    386241989, 386241536, 182812677, 554019845, 419827716, 151355397, 384177152, 184946692, 419834884, 386274756, 151355397, 386274304
+    184946692, 419834884, 151355397, 386236421, 384144384, 184909829, 386241989, 386241536, 184909829, 419827716, 151355397, 551923717
+    384177152, 184946692, 419834884, 386274756, 151355397, 551923717, 386274304, 184946692, 419834884, 151355397, 551923717, 551911429
+    386236869, 384144384, 184909829, 551922693, 386241989, 386241536, 184909829, 551922693, 419827716, 151355397, 554020869, 384177152
+    184946692, 419834884, 386274756, 151355397, 554020869, 386274304, 184946692, 419834884, 151355397, 554020869, 554008581, 384144384
+    184909829, 554019845, 386241989, 386241536, 184909829, 554019845, 419827716, 384308236, 384308224, 184946692, 419834884, 386274756
+    384308224, 386274752, 184946692, 419834884, 384308229, 384308224, 384308224, 386241984, 419827716, 551923717, 384308236, 384308224
+    184946692, 419834884, 386274756, 551923717, 384308224, 386274752, 184946692, 419834884, 551923717, 551916549, 384308235, 384308224
+    551922693, 384308224, 386241984, 551922693, 419827716, 554020869, 384308236, 384308224, 184946692, 419834884, 386274756, 554020869
+    384308224, 386274752, 184946692, 419834884, 554020869, 554013701, 384308235, 384308224, 554019845, 386241989, 384308224, 386241984
+    554019845, 419827716, 149258245, 384308236, 384308224, 184946692, 419834884, 386274756, 149258245, 384308224, 386274752, 184946692
+    419834884, 149258245, 384139269, 384308235, 384308224, 182812677, 384308224, 386241984, 182812677, 419827716, 149258245, 551923717
+    384308236, 384308224, 184946692, 419834884, 386274756, 149258245, 551923717, 384308224, 386274752, 184946692, 419834884, 149258245
+    551923717, 551911429, 384308235, 384308224, 182812677, 551922693, 384308224, 386241984, 182812677, 551922693, 419827716, 149258245
+    554020869, 384308236, 384308224, 184946692, 419834884, 386274756, 149258245, 554020869, 384308224, 386274752, 184946692, 419834884
+    149258245, 554020869, 551911429, 554014149, 384308235, 384308224, 182812677, 554019845, 386241989, 384308224, 386241984, 182812677
+    554019845, 419827716, 151355397, 384308236, 384308224, 184946692, 419834884, 386274756, 151355397, 384308224, 386274752, 184946692
+    419834884, 151355397, 386236421, 384308235, 384308224, 184909829, 386241989, 384308224, 386241984, 184909829, 419827716, 151355397
+    551923717, 384308236, 384308224, 184946692, 419834884, 386274756, 151355397, 551923717, 384308224, 386274752, 184946692, 419834884
+    151355397, 551923717, 551911429, 386236869, 384308235, 384308224, 184909829, 551922693, 386241989, 384308224, 386241984, 184909829
+    551922693, 419827716, 151355397, 554020869, 384308236, 384308224, 184946692, 419834884, 386274756, 151355397, 554020869, 384308224
+    386274752, 184946692, 419834884, 151355397, 554020869, 554008581, 384308235, 384308224, 184909829, 554019845, 386241989, 384308224
+    386241984, 184909829, 554019845, 419827716, 386405388, 384308224, 184946692, 419834884, 386405828, 386405376, 184946692, 419834884
+    386405381, 384308224, 386405829, 386405376, 419827716, 551923717, 386405388, 384308224, 184946692, 419834884, 386405828, 551923717
+    386405376, 184946692, 419834884, 551923717, 551916549, 386405829, 384308235, 384308224, 551922693, 386405829, 386405376, 551922693
+    419827716, 554020869, 386405388, 384308224, 184946692, 419834884, 386405828, 554020869, 386405376, 184946692, 419834884, 554020869
+    554013701, 386405387, 384308224, 554019845, 386405829, 386405376, 554019845, 419827716, 149258245, 386405388, 384308224, 184946692
+    419834884, 386405828, 149258245, 386405376, 184946692, 419834884, 149258245, 384139269, 386405829, 384308235, 384308224, 182812677
+    386405829, 386405376, 182812677, 419827716, 149258245, 551923717, 386405388, 384308224, 184946692, 419834884, 386405828, 149258245
+    551923717, 386405376, 184946692, 419834884, 149258245, 551923717, 551911429, 386405829, 384308235, 384308224, 182812677, 551922693
+    386405829, 386405376, 182812677, 551922693, 419827716, 149258245, 554020869, 386405388, 384308224, 184946692, 419834884, 386405828
+    149258245, 554020869, 386405376, 184946692, 419834884, 149258245, 554020869, 551911429, 554014149, 386405387, 384308224, 182812677
+    554019845, 386405829, 386405376, 182812677, 554019845, 419827716, 151355397, 386405388, 384308224, 184946692, 419834884, 386405828
+    151355397, 386405376, 184946692, 419834884, 151355397, 386236421, 386405387, 384308224, 184909829, 386405829, 386405376, 184909829
+    419827716, 151355397, 551923717, 386405388, 384308224, 184946692, 419834884, 386405828, 151355397, 551923717, 386405376, 184946692
+    419834884, 151355397, 551923717, 551911429, 386236869, 386405387, 384308224, 184909829, 551922693, 386405829, 386405376, 184909829
+    551922693, 419827716, 151355397, 554020869, 386405388, 384308224, 184946692, 419834884, 386405828, 151355397, 554020869, 386405376
+    184946692, 419834884, 151355397, 554020869, 554008581, 386405387, 384308224, 184909829, 554019845, 386405829, 386405376, 184909829
+    554019845, 375755781, 411439108, 549855364, 281411716, 415764616, 415502464, 474417154, 554074435, 441846916, 413470886, 453512512
+    474417154, 408326275, 346429604, 548929856, 553714016, 84410722, 554187106, 413536388, 340072454, 487065966, 548929856, 553714016
+    84410722, 554187106, 413536388, 142934150, 487065966, 548929856, 553714016, 84410722, 554187106, 413536388, 545599622, 487065966
+    344332416, 548929856, 553714016, 84410722, 554187106, 212209796, 413542532, 346429700, 487065966, 548929856, 553714016, 84410722
+    554187106, 413536388, 344463500, 487065966, 554172672, 538443776, 551041024, 81264640, 551026702, 550567936, 547684550, 346560704
+    450366560, 439782403, 114720867, 550941795, 453414307, 453413891, 114720867, 550941795, 450366573, 450366560, 439782403, 114720867
+    550941795, 450268163, 114720867, 550941795, 450366573, 450366560, 439782403, 114720867, 453414307, 453413891, 114720867, 450366573
+    450366560, 439782403, 114720867, 450268163, 114720867, 450366573, 450366560, 439782403, 550941795, 453414307, 453413891, 550941795
+    450366573, 450366560, 439782403, 550941795, 450268163, 550941795, 450366573, 450366560, 439782403, 453414307, 453413891, 450366573
+    450366560, 439782403, 450268163, 450366573, 450268256, 439782403, 114720867, 550941795, 453414307, 453413891, 114720867, 550941795
+    450268256, 439782403, 114720867, 550941795, 450268163, 114720867, 550941795, 450268256, 439782403, 114720867, 453414307, 453413891
+    114720867, 450268256, 439782403, 114720867, 450268163, 114720867, 450268256, 439782403, 550941795, 453414307, 453413891, 550941795
+    450268256, 439782403, 550941795, 450268163, 550941795, 450268256, 439782403, 453414307, 453413891, 450268256, 439782403, 450268163
+    450366560, 114720867, 550941795, 453414307, 550928483, 453414307, 450366573, 450366560, 114720867, 550941795, 550928483, 450366573
+    450366560, 114720867, 453414307, 450265187, 453414307, 450366573, 450366560, 114720867, 450265187, 450366573, 450366560, 550941795
+    453414307, 550931555, 453414307, 450366573, 450366560, 550941795, 550931555, 450366573, 450366560, 453414307, 450366563, 453414307
+    450366560, 450366563, 450268256, 114720867, 550941795, 453414307, 550928483, 453414307, 450268256, 114720867, 550941795, 550928483
+    450268256, 114720867, 453414307, 450265187, 453414307, 450268256, 114720867, 450265187, 450268256, 550941795, 453414307, 550931555
+    453414307, 450268256, 550941795, 550931555, 450268256, 453414307, 453413987, 450268256, 450268259, 410389507, 511149057, 549983360
+    382206080, 549978245, 549814400, 342169606, 442928131, 476514306, 477562882, 380998821, 539492352, 83951680, 553728064, 487066048
+    84410818, 554187202, 82313294, 552089678, 83951616, 553728000, 487066048, 84410818, 554187202, 82313230, 552089614, 349313026
+    215422178, 383199458, 477497476, 184944868, 349640932, 486943972, 386274724, 343349260, 419893378, 148211941, 483766501, 141887494
+    477442054, 313986210, 547497154, 408289348, 115736740, 417735844, 317066596, 547824844, 448208034, 245498050, 542511172, 249958564
+    551957668, 451288420, 245825740, 417730624, 146049187, 481603747, 145230025, 480784585, 145131712, 480686272, 417861700, 140937383
+    476491943, 146180423, 481734983, 378999906, 348592418, 352459138, 473303044, 180750436, 482749540, 214308132, 382085412, 352786828
+    415698946, 144017509, 479572069, 151324966, 486879526, 539492352, 182977856, 352851328, 487074240, 413536324, 415634756, 417737092
+    539492352, 518532416, 386406784, 218630592, 413536324, 382079300, 216404356, 539492352, 551715137, 413536324, 419828037, 151323013
+    553988485, 151454154, 554119626, 419893708, 539492352, 554009026, 417730628, 149389702, 552055174, 147292491, 549957963, 417829196
+    546832384, 419958784, 554041348, 409342084, 383096005, 319069607, 409342084, 383096005, 452231591, 409342084, 383096005, 552897959
+    318152096, 409342084, 383096005, 318250403, 409342084, 383096005, 409342084, 383096005, 552894887, 318250400, 409342084, 383096005
+    377852965, 346364166, 376804357, 345315558, 544735232, 539492352, 553713728, 84410434, 554186818, 487065678, 540540928, 553713760
+    84410466, 554186850, 487065710, 542638080, 553713824, 84410530, 554186914, 487065774, 544735232, 553713888, 84410594, 554186978
+    487065838, 546832384, 553713952, 84410658, 554187042, 487065902, 548929536, 553714016, 84410722, 554187106, 487065966, 551026688
+    553714080, 84410786, 554187170, 487066030, 553123840, 553714144, 84410850, 554187234, 487066094
+]
+
+/// Non-full voxel shapes: (start_in_BOXES << 8) | box_count.
+pub const SHAPES: [u32; 563] = [
+    4, 1028, 2053, 3331, 4097, 4353, 4609, 4865, 5121, 5377, 5633, 5889, 6146, 6661, 7938, 8450
+    8962, 9474, 9985, 10241, 10497, 10753, 11009, 11266, 11779, 12547, 13315, 14082, 14594, 15107, 15875, 16642
+    17154, 17666, 18179, 18947, 19714, 20227, 20994, 21507, 22275, 23042, 23554, 24066, 24578, 25090, 25602, 26113
+    26369, 26625, 26881, 27137, 27399, 29190, 30725, 32006, 33541, 34820, 35845, 37124, 38148, 39174, 40709, 41988
+    43013, 44292, 45315, 46084, 47107, 47875, 48645, 49924, 50948, 51972, 52995, 53763, 54531, 55298, 55810, 56326
+    57861, 59140, 60165, 61444, 62467, 63236, 64259, 65027, 65797, 67076, 68099, 68868, 69891, 70658, 71171, 71938
+    72450, 72964, 73987, 74755, 75523, 76290, 76802, 77314, 77825, 78081, 78342, 79877, 81155, 81925, 83204, 84226
+    84740, 85763, 86530, 87045, 88324, 89346, 89860, 90883, 91649, 91907, 92674, 93185, 93444, 94467, 95234, 95747
+    96514, 97025, 97282, 97793, 98049, 98305, 98561, 98817, 99073, 99329, 99585, 99841, 100097, 100353, 100609, 100865
+    101121, 101377, 101633, 101889, 102145, 102401, 102657, 102913, 103169, 103425, 103681, 103937, 104193, 104449, 104705, 104961
+    105217, 105473, 105729, 105985, 106241, 106497, 106753, 107009, 107265, 107521, 107777, 108033, 108289, 108547, 109314, 109826
+    110338, 110850, 111362, 111873, 112129, 112387, 113153, 113410, 113921, 114178, 114689, 114945, 115201, 115457, 115713, 115969
+    116225, 116481, 116737, 116993, 117249, 117505, 117763, 118530, 119042, 119554, 120066, 120578, 121089, 121345, 121603, 122369
+    122626, 123137, 123394, 123905, 124161, 124417, 124673, 124929, 125185, 125445, 126724, 127748, 128771, 129540, 130563, 131331
+    132098, 132612, 133635, 134403, 135170, 135683, 136450, 136962, 137473, 137732, 138755, 139523, 140290, 140803, 141570, 142082
+    142593, 142851, 143618, 144130, 144641, 144898, 145409, 145665, 145921, 146177, 146433, 146690, 147215, 151042, 151553, 151809
+    152065, 152321, 152577, 152833, 153089, 153345, 153601, 153857, 154113, 154369, 154625, 154881, 155137, 155393, 155649, 155905
+    156164, 157187, 157953, 158209, 158466, 158981, 160260, 161281, 161538, 162050, 162562, 163077, 164356, 165377, 165635, 166402
+    166914, 167429, 168708, 169729, 169986, 170498, 171011, 171782, 173317, 174593, 174851, 175619, 176387, 177158, 178693, 179970
+    180484, 181507, 182274, 182789, 184068, 185089, 185347, 186114, 186627, 187398, 188933, 190210, 190724, 191747, 192515, 193286
+    194821, 196097, 196356, 197379, 198146, 198660, 199684, 200705, 200961, 201218, 201731, 202501, 203781, 205058, 205570, 206083
+    206851, 207621, 208901, 210178, 210691, 211459, 212227, 212997, 214277, 215554, 216066, 216579, 217348, 218374, 219910, 221442
+    221955, 222724, 223748, 224774, 226310, 227843, 228612, 229636, 230659, 231429, 232709, 233986, 234499, 235267, 236036, 237062
+    238598, 240131, 240900, 241924, 242948, 243974, 245510, 247042, 247556, 248580, 249602, 250116, 251139, 251905, 252162, 252673
+    252931, 253701, 254980, 256003, 256771, 257538, 258051, 258821, 260100, 261122, 261635, 262402, 262915, 263685, 264964, 265987
+    266755, 267522, 268036, 269062, 270597, 271875, 272644, 273667, 274436, 275462, 276997, 278275, 279044, 280067, 280835, 281605
+    282884, 283906, 284419, 285186, 285700, 286726, 288261, 289539, 290308, 291331, 292100, 293126, 294661, 295938, 296452, 297475
+    298241, 298497, 298753, 299009, 299265, 299521, 299780, 300804, 301831, 303623, 305415, 307209, 309511, 311297, 311553, 311809
+    312065, 312321, 312577, 312833, 313089, 313349, 314628, 315652, 316676, 317700, 318723, 319491, 320259, 321028, 322051, 322819
+    323587, 324355, 325122, 325634, 326146, 326661, 327939, 328708, 329731, 330500, 331522, 332035, 332802, 333316, 334338, 334851
+    335618, 336131, 336897, 337154, 337665, 337924, 338947, 339715, 340482, 340995, 341763, 342530, 343042, 343555, 344323, 345090
+    345602, 346114, 346626, 347137, 347393, 347652, 348674, 349187, 349953, 350211, 350978, 351490, 352001, 352259, 353026, 353538
+    354049, 354306, 354817, 355073, 355329, 355585, 355841, 356097, 356353, 356609, 356865, 357121, 357377, 357633, 357889, 358145
+    358408, 360455, 362249, 364549, 365831, 367623, 369413, 370695, 372489, 374789, 376071, 377863, 379657, 381960, 384001, 384257
+    384513, 384771, 385539, 386307, 387075, 387843, 388611, 389379, 390146, 390658, 391169, 391429, 392709, 393989, 395269, 396549
+    397829, 399109, 400389
+]
+
+/// Unique per-state shape/axis/sub/water/lit profiles.
+const PROFILES: [u32; 1018] = [
+    0, 1, 3073, 8, 32769, 36865, 40961, 45057, 49153, 53249, 57345, 61441, 65537, 69633, 73729, 77825
+    81921, 86017, 90113, 94209, 1025, 2049, 12289, 4097, 8193, 16385, 20481, 16400, 17, 20497, 4112, 24594
+    8211, 28691, 12306, 20, 21, 22, 12311, 4120, 8217, 16410, 20507, 12, 2, 11, 32770, 32772
+    32771, 28, 12317, 4126, 8223, 16416, 20513, 12288, 4096, 8192, 16384, 20480, 5, 9, 65570, 65571
+    69668, 73765, 77862, 65549, 32807, 39, 32808, 40, 32809, 41, 32810, 42, 32811, 43, 32812, 44
+    32813, 45, 32814, 46, 32815, 47, 32816, 48, 36913, 4145, 36914, 4146, 36915, 4147, 36916, 4148
+    36917, 4149, 36918, 4150, 36919, 4151, 36920, 4152, 36921, 4153, 36922, 4154, 41019, 8251, 41011, 8243
+    41000, 8232, 41013, 8245, 41002, 8234, 41020, 8252, 41016, 8248, 41005, 8237, 41018, 8250, 41007, 8239
+    45117, 12349, 45097, 12329, 45106, 12338, 45099, 12331, 45108, 12340, 45118, 12350, 45102, 12334, 45111, 12343
+    45104, 12336, 45113, 12345, 32831, 63, 32832, 64, 32833, 65, 36927, 4159, 36929, 4161, 36928, 4160
+    41023, 8255, 41026, 8258, 41027, 8259, 45119, 12351, 45123, 12355, 45122, 12354, 68, 69, 70, 71
+    72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87
+    88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103
+    104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119
+    120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135
+    136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 14, 4110, 8206
+    12302, 16398, 20494, 24590, 28686, 149, 4245, 32918, 150, 151, 152, 153, 4249, 4250, 4247, 8344
+    8345, 8346, 12442, 12439, 12440, 32920, 37018, 41113, 45207, 32923, 155, 37020, 4252, 41117, 8349, 45214
+    12446, 159, 4255, 8352, 12448, 161, 4258, 8355, 12452, 165, 4261, 8358, 12454, 167, 34, 35
+    4132, 8229, 12326, 168, 169, 4264, 4265, 8362, 8363, 12458, 12459, 172, 173, 4270, 4271, 8368
+    8369, 12466, 12467, 180, 181, 4276, 4277, 8374, 8375, 12470, 12471, 184, 185, 186, 26, 187
+    188, 10, 32957, 32958, 189, 190, 32959, 32960, 191, 192, 32961, 32962, 193, 194, 32963, 32964
+    195, 196, 32965, 32966, 197, 198, 32967, 32968, 199, 200, 32969, 32970, 201, 202, 32971, 32972
+    203, 204, 66755, 67782, 205, 206, 207, 208, 209, 210, 211, 4116, 8212, 12308, 32980, 212
+    32981, 213, 37076, 4308, 37077, 4309, 41172, 8404, 41173, 8405, 45268, 12500, 45269, 12501, 32982, 32983
+    214, 215, 32984, 32985, 216, 217, 32986, 32987, 218, 219, 32988, 32989, 220, 221, 32990, 32991
+    222, 223, 32992, 32993, 224, 225, 32994, 32995, 226, 227, 32996, 32997, 228, 229, 34022, 1254
+    32999, 231, 35048, 2280, 4107, 8203, 12299, 233, 234, 235, 236, 237, 238, 239, 240, 241
+    242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257
+    258, 259, 260, 261, 262, 263, 264, 4360, 4291, 8457, 8390, 12553, 12486, 266, 267, 268
+    65562, 269, 4365, 8461, 12557, 270, 4366, 8462, 12558, 271, 4368, 8465, 12562, 275, 4372, 8469
+    12566, 279, 4376, 8473, 12570, 283, 4380, 8477, 12574, 287, 33056, 33057, 288, 289, 32768, 33058
+    33059, 290, 291, 33060, 33061, 33062, 292, 293, 294, 33063, 33064, 33065, 295, 296, 297, 33066
+    33067, 33068, 298, 299, 300, 33069, 33070, 33071, 301, 302, 303, 33072, 33073, 33074, 304, 305
+    306, 33075, 33076, 33077, 307, 308, 309, 33078, 33079, 33080, 310, 311, 312, 33081, 33082, 33083
+    313, 314, 315, 33084, 33085, 33086, 316, 317, 318, 33087, 33088, 33089, 319, 320, 321, 33090
+    33091, 33092, 322, 323, 324, 33093, 33094, 33095, 325, 326, 327, 33096, 33097, 33098, 328, 329
+    330, 33099, 33100, 33101, 331, 332, 333, 33102, 33103, 33104, 334, 335, 336, 33105, 33106, 33107
+    337, 338, 339, 33108, 33109, 33110, 340, 341, 342, 33111, 33112, 33113, 343, 344, 345, 33114
+    33115, 33116, 346, 347, 348, 33117, 33118, 33119, 349, 350, 351, 33120, 33121, 33122, 352, 353
+    354, 33123, 33124, 33125, 355, 356, 357, 33126, 33127, 33128, 358, 359, 360, 33129, 33130, 33131
+    361, 362, 363, 33132, 33133, 33134, 364, 365, 366, 33135, 33136, 33137, 367, 368, 369, 33138
+    33139, 33140, 370, 371, 372, 33141, 33142, 33143, 373, 374, 375, 33144, 33145, 33146, 376, 377
+    378, 33147, 33148, 33149, 379, 380, 381, 33150, 33151, 33152, 382, 383, 384, 33153, 33154, 33155
+    385, 386, 387, 33156, 33157, 33158, 388, 389, 390, 33159, 33160, 33161, 391, 392, 393, 33162
+    33163, 33164, 394, 395, 396, 33165, 33166, 33167, 397, 398, 399, 33168, 33169, 33170, 400, 401
+    402, 33171, 33172, 33173, 403, 404, 405, 33174, 33175, 33176, 406, 407, 408, 33177, 33178, 33179
+    409, 410, 411, 33180, 33181, 33182, 412, 413, 414, 33183, 33184, 33185, 415, 416, 417, 33186
+    33187, 33188, 418, 419, 420, 33189, 33190, 33191, 421, 422, 423, 33192, 33193, 33194, 424, 425
+    426, 33195, 33196, 33197, 427, 428, 429, 33198, 33199, 33200, 430, 431, 432, 33201, 33202, 33203
+    433, 434, 435, 33204, 33205, 33206, 436, 437, 438, 33207, 33208, 33209, 439, 440, 441, 33210
+    33211, 33212, 442, 443, 444, 33213, 33214, 33215, 445, 446, 447, 448, 449, 450, 4547, 8644
+    12741, 454, 4550, 8647, 12743, 20936, 457, 4554, 8651, 12748, 33229, 461, 32789, 462, 7, 6
+    4, 3, 463, 4560, 8657, 12754, 66003, 78292, 70099, 74196, 82124, 86220, 469, 470, 471, 472
+    473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 483, 484, 485, 486, 487, 488
+    489, 490, 491, 492, 493, 494, 495, 496, 497, 498, 499, 500, 501, 502, 503, 504
+    505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 515, 516, 517, 518, 519, 520
+    521, 522, 523, 524, 525, 526, 527, 528, 529, 530, 531, 532, 533, 534, 32779, 33303
+    535, 37400, 4632, 41497, 8729, 45594, 12826, 98843, 539, 98844, 540, 98845, 541, 98846, 542, 98847
+    66079, 15, 4111, 8207, 33312, 544, 33313, 545, 546, 4642, 8739, 12835, 548, 4645, 8742, 12839
+    552, 4648, 8745, 12841, 554, 4651, 8748, 12845, 558, 4654, 8750, 12846, 559, 4655, 8752, 12848
+    561, 4657, 8753, 12849, 562, 4659, 8756, 12853, 566, 4662, 8759, 12855, 98872, 66104, 98873, 66105
+    98874, 66106, 33338, 570, 102970, 70202, 37434, 4666, 107066, 74298, 41530, 8762, 111162, 78394, 45626, 12858
+    1035, 2059, 571, 572, 573, 574, 575, 576, 577, 578
+]
+
+/// Two base-90 characters per state indexing `PROFILES` (ASCII `#`..`~` without `$` and backslash).
+const CODES: str = "###%#%#%#%#%#%#%#&#%#%#%#&#%#%#%#%#%#%#%#%#'#'#'#'#'#'#'#'#'#'#'#'#%#(#)#*#+#,#-#.#/#(#(#(#(#(#(#(#(#0#1#2#3#4#5#6#7#0#0#0#0#0#0#0#0#%#%#%#%#%#%#%#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#8#%#9#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#:#:#;#;#<#<#=#=#>#>#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#?#@#?#@#A#B#A#B#C#D#C#D#E#F#E#F#?#@#?#@#A#B#A#B#C#D#C#D#E#F#E#F#?#@#?#@#A#B#A#B#C#D#C#D#E#F#E#F#?#@#?#@#A#B#A#B#C#D#C#D#E#F#E#F#?#@#?#@#A#B#A#B#C#D#C#D#E#F#E#F#?#@#?#@#A#B#A#B#C#D#C#D#E#F#E#F#?#@#?#@#A#B#A#B#C#D#C#D#E#F#E#F#?#@#?#@#A#B#A#B#C#D#C#D#E#F#E#F#?#@#?#@#A#B#A#B#C#D#C#D#E#F#E#F#?#@#?#@#A#B#A#B#C#D#C#D#E#F#E#F#?#@#?#@#A#B#A#B#C#D#C#D#E#F#E#F#?#@#?#@#A#B#A#B#C#D#C#D#E#F#E#F#?#@#?#@#A#B#A#B#C#D#C#D#E#F#E#F#?#@#?#@#A#B#A#B#C#D#C#D#E#F#E#F#?#@#?#@#A#B#A#B#C#D#C#D#E#F#E#F#?#@#?#@#A#B#A#B#C#D#C#D#E#F#E#F#G#G#H#H#H#H#G#G#H#H#H#H#G#G#H#H#H#H#G#G#H#H#H#H#I#J#K#L#M#N#%#:#;#<#=#>#O#P#P#Q#R#S#T#I#J#K#L#M#N#%#:#;#<#=#>#U#U#U#U#V#V#V#V#W#W#W#W#X#X#X#X#Y#Y#Y#Y#Z#Z#Z#Z#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#####[#[#]#]#^#^#_#_#`#`#a#a#a#a#a#a#a#a#a#a#a#a#a#b#b#%#%#%#%#%#%#%#%#c#d#e#f#g#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#h#0#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^%_%`%a%b%c%d%e%f%g%h%i%j%k%l%m%n%o%p%q%r%s%t%u%v%w%x%y%z%{%|%}%~&#%w%x%y%z%{%|%}%~&#%w%x%y%z%{%|%}%~&#%w%x%y%z%{%|%}%~&#%w%x%y%z%{%|%}%~&#%w%x%y%z%{%|%}%~&#%w%x%y%z%{%|%}%~&#%w%x%y%z%{%|%}%~&#%w%x%y%z%{%|%}%~&#%w%x%y%z%{%|%}%~&#%w%x%y%z%{%|%}%~&#%w%x%y%z%{%|%}%~&#%w%x%y%z%{%|%}%~&#%w%x%y%z%{%|%}%~&#%w%x%y%z%{%|%}%~&#%w%x%y%z%{%|%}%~&#&%&&&'&(&)&*&+&,&-&%&&&'&(&)&*&+&,&-&%&&&'&(&)&*&+&,&-&%&&&'&(&)&*&+&,&-&%&&&'&(&)&*&+&,&-&%&&&'&(&)&*&+&,&-&%&&&'&(&)&*&+&,&-&%&&&'&(&)&*&+&,&-&%&&&'&(&)&*&+&,&-&%&&&'&(&)&*&+&,&-&%&&&'&(&)&*&+&,&-&%&&&'&(&)&*&+&,&-&%&&&'&(&)&*&+&,&-&%&&&'&(&)&*&+&,&-&%&&&'&(&)&*&+&,&-&%&&&'&(&)&*&+&,&-&.&/&0&1&2&3&4&5&6&.&/&0&1&2&3&4&5&6&.&/&0&1&2&3&4&5&6&.&/&0&1&2&3&4&5&6&.&/&0&1&2&3&4&5&6&.&/&0&1&2&3&4&5&6&.&/&0&1&2&3&4&5&6&.&/&0&1&2&3&4&5&6&.&/&0&1&2&3&4&5&6&.&/&0&1&2&3&4&5&6&.&/&0&1&2&3&4&5&6&.&/&0&1&2&3&4&5&6&.&/&0&1&2&3&4&5&6&.&/&0&1&2&3&4&5&6&.&/&0&1&2&3&4&5&6&.&/&0&1&2&3&4&5&6&7&8&9&:&;&<&=&>&?&7&8&9&:&;&<&=&>&?&7&8&9&:&;&<&=&>&?&7&8&9&:&;&<&=&>&?&7&8&9&:&;&<&=&>&?&7&8&9&:&;&<&=&>&?&7&8&9&:&;&<&=&>&?&7&8&9&:&;&<&=&>&?&7&8&9&:&;&<&=&>&?&7&8&9&:&;&<&=&>&?&7&8&9&:&;&<&=&>&?&7&8&9&:&;&<&=&>&?&7&8&9&:&;&<&=&>&?&7&8&9&:&;&<&=&>&?&7&8&9&:&;&<&=&>&?&7&8&9&:&;&<&=&>&?&@&A&B&C&D&E&F&G&H&@&A&B&C&D&E&F&G&H&@&A&B&C&D&E&F&G&H&@&A&B&C&D&E&F&G&H&@&A&B&C&D&E&F&G&H&@&A&B&C&D&E&F&G&H&@&A&B&C&D&E&F&G&H&@&A&B&C&D&E&F&G&H&@&A&B&C&D&E&F&G&H&@&A&B&C&D&E&F&G&H&@&A&B&C&D&E&F&G&H&@&A&B&C&D&E&F&G&H&@&A&B&C&D&E&F&G&H&@&A&B&C&D&E&F&G&H&@&A&B&C&D&E&F&G&H&@&A&B&C&D&E&F&G&H&I&J&K&L&M&N&O&P&Q&I&J&K&L&M&N&O&P&Q&I&J&K&L&M&N&O&P&Q&I&J&K&L&M&N&O&P&Q&I&J&K&L&M&N&O&P&Q&I&J&K&L&M&N&O&P&Q&I&J&K&L&M&N&O&P&Q&I&J&K&L&M&N&O&P&Q&I&J&K&L&M&N&O&P&Q&I&J&K&L&M&N&O&P&Q&I&J&K&L&M&N&O&P&Q&I&J&K&L&M&N&O&P&Q&I&J&K&L&M&N&O&P&Q&I&J&K&L&M&N&O&P&Q&I&J&K&L&M&N&O&P&Q&I&J&K&L&M&N&O&P&Q&R&S&T&U&V&W&X&Y&Z&R&S&T&U&V&W&X&Y&Z&R&S&T&U&V&W&X&Y&Z&R&S&T&U&V&W&X&Y&Z&R&S&T&U&V&W&X&Y&Z&R&S&T&U&V&W&X&Y&Z&R&S&T&U&V&W&X&Y&Z&R&S&T&U&V&W&X&Y&Z&R&S&T&U&V&W&X&Y&Z&R&S&T&U&V&W&X&Y&Z&R&S&T&U&V&W&X&Y&Z&R&S&T&U&V&W&X&Y&Z&R&S&T&U&V&W&X&Y&Z&R&S&T&U&V&W&X&Y&Z&R&S&T&U&V&W&X&Y&Z&R&S&T&U&V&W&X&Y&Z&[&]&^&_&`&a&b&c&d&[&]&^&_&`&a&b&c&d&[&]&^&_&`&a&b&c&d&[&]&^&_&`&a&b&c&d&[&]&^&_&`&a&b&c&d&[&]&^&_&`&a&b&c&d&[&]&^&_&`&a&b&c&d&[&]&^&_&`&a&b&c&d&[&]&^&_&`&a&b&c&d&[&]&^&_&`&a&b&c&d&[&]&^&_&`&a&b&c&d&[&]&^&_&`&a&b&c&d&[&]&^&_&`&a&b&c&d&[&]&^&_&`&a&b&c&d&[&]&^&_&`&a&b&c&d&[&]&^&_&`&a&b&c&d&e&f&g&h&i&j&k&l&m&e&f&g&h&i&j&k&l&m&e&f&g&h&i&j&k&l&m&e&f&g&h&i&j&k&l&m&e&f&g&h&i&j&k&l&m&e&f&g&h&i&j&k&l&m&e&f&g&h&i&j&k&l&m&e&f&g&h&i&j&k&l&m&e&f&g&h&i&j&k&l&m&e&f&g&h&i&j&k&l&m&e&f&g&h&i&j&k&l&m&e&f&g&h&i&j&k&l&m&e&f&g&h&i&j&k&l&m&e&f&g&h&i&j&k&l&m&e&f&g&h&i&j&k&l&m&e&f&g&h&i&j&k&l&m#%#%#%&n&o&p&q&r&s&t&u&v&w&w&w&w&w&w&w#0#%#1#;#2#<#3#:&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&z&z&{&{&|&|&{&{&z&z&{&{&|&|&{&{&}&}&~&~'#'#&~&~&}&}&~&~'#'#&~&~'%'%'&'&'''''&'&'%'%'&'&'''''&'&'('(')')'*'*')')'('(')')'*'*')')'+&{',&~'-'&'.')#G#G#H#H#H#H#G#G#G#G#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^'/'0'1'2'3'4'5'6'/'0'1'2'3'4'5'6'/'0'1'2'3'4'5'6'/'0'1'2'3'4'5'6'/'0'1'2'3'4'5'6'/'0'1'2'3'4'5'6'7'7'8'8'9'9':':';';'<'<'='='>'>'?'?'@'@'A'A'B'B'C'C&z&z&{&{&|&|&{&{&z&z&{&{&|&|&{&{&}&}&~&~'#'#&~&~&}&}&~&~'#'#&~&~'%'%'&'&'''''&'&'%'%'&'&'''''&'&'('(')')'*'*')')'('(')')'*'*')')'C'C'C'C'C'C'C'C'C'C'C'C#0#%#c'D#d'E#e'F#f'G#g'H'I'J'K'L'M'N'O'P'Q'R'S'T'U'V'W'X'Y'Z'[']'^'_'`'a#G'b'c#H'd'e'f#%#%#%'g'g'g'g'g'g'g'g'g'g'g'g'g'g'g'g#%'h'h'h'h'h'h'h'h'h'h'h'h'h'h'h'h#%#%'i'j'k'l'm'n'o'p'q'r's't'u'v'w'x'y'z'{'|'}'~(#(%(&('((()(*(+(,(-#%#%#%#%#8#%#9#8#%#9#c#d#e#f#g#0(.(/#%#;#<#:#0#1#2#3(0(1(2(3(4(5(6#G#G#G#G(7(7(7(7(8(8(8(8(9(9(9(9#G#G#G#G(7(7(7(7(8(8(8(8(9(9(9(9#G#G#G#G(7(7(7(7(8(8(8(8(9(9(9(9#G#G#G#G(7(7(7(7(8(8(8(8(9(9(9(9#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%'+&{'+&{(:(;(:(;'+&{'+&{(<(=(<(=',&~',&~(>(?(>(?',&~',&~(@(A(@(A'-'&'-'&(B(C(B(C'-'&'-'&(D(E(D(E'.')'.')(F(G(F(G'.')'.')(H(I(H(I'+&{'+&{(:(;(:(;'+&{'+&{(<(=(<(=',&~',&~(>(?(>(?',&~',&~(@(A(@(A'-'&'-'&(B(C(B(C'-'&'-'&(D(E(D(E'.')'.')(F(G(F(G'.')'.')(H(I(H(I'+&{'+&{(:(;(:(;'+&{'+&{(<(=(<(=',&~',&~(>(?(>(?',&~',&~(@(A(@(A'-'&'-'&(B(C(B(C'-'&'-'&(D(E(D(E'.')'.')(F(G(F(G'.')'.')(H(I(H(I'+&{'+&{(:(;(:(;'+&{'+&{(<(=(<(=',&~',&~(>(?(>(?',&~',&~(@(A(@(A'-'&'-'&(B(C(B(C'-'&'-'&(D(E(D(E'.')'.')(F(G(F(G'.')'.')(H(I(H(I'+&{'+&{(:(;(:(;'+&{'+&{(<(=(<(=',&~',&~(>(?(>(?',&~',&~(@(A(@(A'-'&'-'&(B(C(B(C'-'&'-'&(D(E(D(E'.')'.')(F(G(F(G'.')'.')(H(I(H(I'+&{'+&{(:(;(:(;'+&{'+&{(<(=(<(=',&~',&~(>(?(>(?',&~',&~(@(A(@(A'-'&'-'&(B(C(B(C'-'&'-'&(D(E(D(E'.')'.')(F(G(F(G'.')'.')(H(I(H(I#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j(k(l(m(n(o(p(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j#%#Q(q(r(s#Q(q(r(s#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q#Q(t(u(v(w(x(y(z({(|(}(~)#)%)&)')()))*)+),)-).)/)0)1)2)3)4)5)6)7##)8)8)8)8'w'w'w'w)9)9)9)9):):):):););););)<)<)<)<)=)=)=)=)>)>)>)>#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#&#%)?#%'i'j'k'l'm'n'o'p'q'r's't'u'v'w'x'y'z'{'|'}'~(#(%(&('((()(*(+(,(-#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^&n&p&r&u'e)@)@)@)@)@)@)@)@)A)A)A)A)B)C)D)E)F)G)H)I)J#%'g#0#%)K)L)M)N)O)P)Q)R)S)T)U)V#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#%%_%`%e%f%k%l%q%r)W)W)X)X)Y)Y)Z)Z)W)W)X)X)Y)Y)Z)Z)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[)[#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#H#%#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#%#:#;#<#=#>#%#:#;#<#=#>#0&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4-5-5-5-5-5-5-5-5-5-5-5-5-5-5-5-5-5-5-5-5-5-5-5-5-5&n&o&p&q&r&s&t&u&n&o&p&q&r&s&t&u'I'J'K'L'M'N'O'P'Q'R'S'T'U'V'W'X'Y'Z'[']'^'_'`'a'I'J'K'L'M'N'O'P'Q'R'S'T'U'V'W'X'Y'Z'[']'^'_'`'a'I'J'K'L'M'N'O'P'Q'R'S'T'U'V'W'X'Y'Z'[']'^'_'`'a'I'J'K'L'M'N'O'P'Q'R'S'T'U'V'W'X'Y'Z'[']'^'_'`'a'I'J'K'L'M'N'O'P'Q'R'S'T'U'V'W'X'Y'Z'[']'^'_'`'a'I'J'K'L'M'N'O'P'Q'R'S'T'U'V'W'X'Y'Z'[']'^'_'`'a-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-7-8-9-:-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-7-8-9-:-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-7-8-9-:-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-7-8-9-:-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-7-8-9-:-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-7-8-9-:-;-<-=->-;-<-=->-;-<-=->%_%`%a%b%c%d%e%f%g%h%i%j%k%l%m%n%o%p%q%r%s%t%u%v'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C'C#G#G#G#G(7(7(7(7(8(8(8(8(9(9(9(9'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c'c#%#%-?-@-A-B-C-?-@-A-B-C#%#%#8#%#9#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#G#G#H#H#H#H#G#G#H#H#H#H#%#%#:#:#;#;#<#<#=#=#>#>#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j(J(K(L(M(N(O(P(Q(R(S(T(U(V(W(X(Y(Z([(](^(_(`(a(b(c(d(e(f(g(h(i(j#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#%##'+&{'+&{(:(;(:(;'+&{'+&{(<(=(<(=',&~',&~(>(?(>(?',&~',&~(@(A(@(A'-'&'-'&(B(C(B(C'-'&'-'&(D(E(D(E'.')'.')(F(G(F(G'.')'.')(H(I(H(I#%#%#%#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%#0#8#%#9-G-G-G-G-G-G-G-G-G-G-G-G-G-G-G-G#%#%#%-H-I-H-I-H-I-H-I-J-K-J-K&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y-L-M-N-O-L-M-N-O-L-M-N-O-L-M-N-O-L-M-N-O-L-M-N-O-L-M-N-O-L-M-N-O-L-M-N-O-L-M-N-O-L-M-N-O-L-M-N-O-L-M-N-O-L-M-N-O-L-M-N-O-L-M-N-O#%#%#%#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%#%#%#%#%)8)8)8)8'w'w'w'w)9)9)9)9):):):):););););)<)<)<)<)=)=)=)=)>)>)>)>)8)8)8)8'w'w'w'w)9)9)9)9):):):):););););)<)<)<)<)=)=)=)=)>)>)>)>)8)8)8)8'w'w'w'w)9)9)9)9):):):):););););)<)<)<)<)=)=)=)=)>)>)>)>)8)8)8)8'w'w'w'w)9)9)9)9):):):):););););)<)<)<)<)=)=)=)=)>)>)>)>)8)8)8)8'w'w'w'w)9)9)9)9):):):):););););)<)<)<)<)=)=)=)=)>)>)>)>'i'j'k'l'm'n'o'p'q'r's't'u'v'w'x'y'z'{'|'}'~(#(%(&('((()(*(+(,(-'i'j'k'l'm'n'o'p'q'r's't'u'v'w'x'y'z'{'|'}'~(#(%(&('((()(*(+(,(-'i'j'k'l'm'n'o'p'q'r's't'u'v'w'x'y'z'{'|'}'~(#(%(&('((()(*(+(,(-'i'j'k'l'm'n'o'p'q'r's't'u'v'w'x'y'z'{'|'}'~(#(%(&('((()(*(+(,(-'i'j'k'l'm'n'o'p'q'r's't'u'v'w'x'y'z'{'|'}'~(#(%(&('((()(*(+(,(-&z&z&{&{&|&|&{&{&z&z&{&{&|&|&{&{&}&}&~&~'#'#&~&~&}&}&~&~'#'#&~&~'%'%'&'&'''''&'&'%'%'&'&'''''&'&'('(')')'*'*')')'('(')')'*'*')')&z&z&{&{&|&|&{&{&z&z&{&{&|&|&{&{&}&}&~&~'#'#&~&~&}&}&~&~'#'#&~&~'%'%'&'&'''''&'&'%'%'&'&'''''&'&'('(')')'*'*')')'('(')')'*'*')')&z&z&{&{&|&|&{&{&z&z&{&{&|&|&{&{&}&}&~&~'#'#&~&~&}&}&~&~'#'#&~&~'%'%'&'&'''''&'&'%'%'&'&'''''&'&'('(')')'*'*')')'('(')')'*'*')')&z&z&{&{&|&|&{&{&z&z&{&{&|&|&{&{&}&}&~&~'#'#&~&~&}&}&~&~'#'#&~&~'%'%'&'&'''''&'&'%'%'&'&'''''&'&'('(')')'*'*')')'('(')')'*'*')')&z&z&{&{&|&|&{&{&z&z&{&{&|&|&{&{&}&}&~&~'#'#&~&~&}&}&~&~'#'#&~&~'%'%'&'&'''''&'&'%'%'&'&'''''&'&'('(')')'*'*')')'('(')')'*'*')')-P-Q-R-S-T-U-V-W-X-Y-Z-[-]-^-_-`-a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-p-q-r-s-t-u-v-w-x-y-z-{-|-}-~.#.%.&.'.(.).*.+.,.-.../.0.1.2.3.4.5.6.7.8.9.:.;#%#%#%#%#%#%#%#8#%#9#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#%&n&p&r&u&v#0#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#%#%#%#0#%#%#8#%#9###%#%#:#:#;#;#<#<#=#=#>#>#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#:#;#<#=#>#%#;#<#:#%#;#<#:#%#;#<#:#%#;#<#:#%#;#<#:#%#;#<#:#%#;#<#:#%#;#<#:#%#;#<#:#%#;#<#:#%#;#<#:#%#;#<#:#%#;#<#:#%#;#<#:#%#;#<#:#%#;#<#:#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#S#S#S#S#S#S#S#S#S#S#S#S#S#S#S#S#S#S#S#S#S#S#S#S#S#S#T#%.<.<.<.=.=.=.=.=.=.=.=.=#%#%#%#%#%#%#%#%#%#%.>#Q.>#Q.>#Q.>#Q.>#Q.>#Q.>#Q.>#Q.>#Q.>#Q.>#Q.>#Q.>#Q.>#Q.>#Q.>#Q.>#Q.>#Q.>#Q.>#Q.?.@.A.B.C.D.E.F.?.@.A.B.C.D.E.F.?.@.A.B.C.D.E.F.?.@.A.B.C.D.E.F.?.@.A.B.C.D.E.F.?.@.A.B.C.D.E.F.?.@.A.B.C.D.E.F.?.@.A.B.C.D.E.F.?.@.A.B.C.D.E.F.?.@.A.B.C.D.E.F.G.H.I.J.K.L.M.N#%.O.P#'.Q.Q.R.R.S.S.Q.Q.R.R.S.S-5#####(#(#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%-D-E-F#H#(#%&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4.T.U.T.U.T.U.T.U.T.U.T.U.T.U.T.U.V.W.V.W.V.W.V.W.V.W.V.W.V.W.V.W#%#;#<#:#%#%#:#:#;#;#<#<#=#=#>#>#0#%#1#;#2#<#3#:#0#%#1#;#2#<#3#:#%#%.X.Y.Z.[.].^._.`.a.b.c.d.e.e.e.e.f.f.f.f.g.g.g.g.h.h.h.h#%.i.j.k.l.m.m.n.n.o.o.p.p.q.q.r.r.s.s.t.t.u.u.v.v.w.w.x.x.y.y.z.z.{.{.|.|.}.~/#/%.}.~/#/%/&/'/&/'/(/)/(/)/*/+/*/+/,/-/,/-/.///.///0/1/0/1/2/3/2/3/4/5/4/5/&/'/&/'/(/)/(/)/*/+/*/+/,/-/,/-/.///.///0/1/0/1/2/3/2/3/4/5/4/5#Q(q(r(s/6#Q/7/6#Q/7#8#%#9#8#%#9#%#b#%#Q#Q/6#Q/7/6#Q/7#8#%#9#8#%#9#%#b#0-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K-K#Q#%#%-D-E-F#H#(#%-D-E-F#H#(#%'C'C'C'C'i'j'k'l'm'n'o'p'q'r's't'u'v'w'x'y'z'{'|'}'~(#(%(&('((()(*(+(,(-'i'j'k'l'm'n'o'p'q'r's't'u'v'w'x'y'z'{'|'}'~(#(%(&('((()(*(+(,(-'+&{'+&{(:(;(:(;'+&{'+&{(<(=(<(=',&~',&~(>(?(>(?',&~',&~(@(A(@(A'-'&'-'&(B(C(B(C'-'&'-'&(D(E(D(E'.')'.')(F(G(F(G'.')'.')(H(I(H(I'+&{'+&{(:(;(:(;'+&{'+&{(<(=(<(=',&~',&~(>(?(>(?',&~',&~(@(A(@(A'-'&'-'&(B(C(B(C'-'&'-'&(D(E(D(E'.')'.')(F(G(F(G'.')'.')(H(I(H(I)8)8)8)8'w'w'w'w)9)9)9)9):):):):););););)<)<)<)<)=)=)=)=)>)>)>)>)8)8)8)8'w'w'w'w)9)9)9)9):):):):););););)<)<)<)<)=)=)=)=)>)>)>)>#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^'I'J'K'L'M'N'O'P'Q'R'S'T'U'V'W'X'Y'Z'[']'^'_'`'a'I'J'K'L'M'N'O'P'Q'R'S'T'U'V'W'X'Y'Z'[']'^'_'`'a&z&z&{&{&|&|&{&{&z&z&{&{&|&|&{&{&}&}&~&~'#'#&~&~&}&}&~&~'#'#&~&~'%'%'&'&'''''&'&'%'%'&'&'''''&'&'('(')')'*'*')')'('(')')'*'*')')&z&z&{&{&|&|&{&{&z&z&{&{&|&|&{&{&}&}&~&~'#'#&~&~&}&}&~&~'#'#&~&~'%'%'&'&'''''&'&'%'%'&'&'''''&'&'('(')')'*'*')')'('(')')'*'*')')&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y&x&y'/'0'1'2'3'4'5'6'/'0'1'2'3'4'5'6#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%/8/9/:/;/</=/>/?/?#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#%#;#;#;#;#;#;#<#<#<#<#<#<#:#:#:#:#:#:#%#%#%#%#%#%#;#;#;#;#;#;#<#<#<#<#<#<#:#:#:#:#:#:#%#%#%#%#0#%#%#%#%#%-5-5-5-5#%#%#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4-D-E-F#H#(#%#%#%#%#%-D-E-F#H#(#%#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4#%#i#j#k#l#m#n#o#p#q#r#s#t#u#v#w#x#y#z#{#|#}#~%#%%%&%'%(%)%*%+%,%-%.%/%0%1%2%3%4%5%6%7%8%9%:%;%<%=%>%?%@%A%B%C%D%E%F%G%H%I%J%K%L%M%N%O%P%Q%R%S%T%U%V%W%X%Y%Z%[%]%^-D-E-F#H#(#%'C'C'I'J'K'L'M'N'O'P'Q'R'S'T'U'V'W'X'Y'Z'[']'^'_'`'a&x)])^&y)_)`)a)b)c##)d)e)f)g)h)i)j)k)l)m)n)o)p)q)r)s)t)u)v)w)x)y)z){)|)})~*#*%*&*'*(*)***+*,*-*.*/*0*1*2*3*4*5*6*7*8*9*:*;*<*=*>*?*@*A*B*C*D*E*F*G*H*I*J*K*L*M*N*O*P*Q*R*S*T*U*V*W*X*Y*Z*[*]*^*_*`*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q*r*s*t*u*v*w*x*y*z*{*|*}*~+#+%+&+'+(+)+*+++,+-+.+/+0+1+2+3+4+5+6+7+8+9+:+;+<+=+>+?+@+A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z+[+]+^+_+`+a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+{+|+}+~,#,%,&,',(,),*,+,,,-,.,/,0,1,2,3,4,5,6,7,8,9,:,;,<,=,>,?,@,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,{,|,},~-#-%-&-'-(-)-*-+-,---.-/-0-1-2-3-4#%#%#%"
+
+/// Packed per-state look: block_id (0..10), shape (10..20), axis (20..22), sub (22..25), fast bits (25..32).
+pub const STATES: [u32; 17112] = unpack_states()
+
+fn digit(c: u8) -> u64 { (c - 35 - (if c > 36 { 1 } else { 0 }) - (if c > 92 { 1 } else { 0 })).to_u64() }
+
+fn unpack_states() -> [u32; 17112] {
+    let out: [u32; 17112] = [0; 17112]
+    let b: u64 = 0
+    for s in 0..17112u64 {
+        while b + 1 < FIRSTS.len() && FIRSTS[b + 1].to_u64() <= s { b += 1 }
+        let fl = BLOCKS[b].flags
+        let pid = digit(CODES.byte(s * 2)) * 90 + digit(CODES.byte(s * 2 + 1))
+        let prof = PROFILES[pid]
+        let shape = prof & 1023
+        let axis = (prof >> 10) & 3
+        let sub = (prof >> 12) & 7
+        let is_water = (prof >> 15) & 1 != 0
+        let is_lit = (prof >> 16) & 1 != 0
+        let fast: u32 = 0
+        if (fl & F_AIR) != 0 || shape == SH_EMPTY { fast |= FAST_EMPTY }
+        if is_water { fast |= FAST_WATER }
+        if (fl & F_TRANSLUCENT) != 0 { fast |= FAST_TRANSLUCENT }
+        if is_lit { fast |= FAST_LIT }
+        if shape == SH_FULL && (fl & (F_AIR | F_WATER | F_TRANSLUCENT | F_CUTOUT)) == 0 && !is_water { fast |= FAST_OPAQUE_FULL }
+        if (fl & (F_CAVE_SOLID | F_CAVE_AIR)) == 0 { fast |= FAST_CAVE_SKIP }
+        if (fast & FAST_EMPTY) != 0 || (fl & (F_WATER | F_NO_SHADOW | F_TRANSLUCENT)) != 0 { fast |= FAST_SHADOW_SKIP }
+        out[s] = b.to_u32() | (shape << 10) | (axis << 20) | (sub << 22) | fast
+    }
+    out
+}
+
+@inline(always)
+pub fn block_of(info: u32) -> Block { BLOCKS[(info & 1023).to_u64()] }
+
+@inline(always)
+pub fn shape_of(info: u32) -> u32 { (info >> 10) & 1023 }
+
+@inline(always)
+pub fn axis_of(info: u32) -> u32 { (info >> 20) & 3 }
+
+@inline(always)
+pub fn sub_of(info: u32) -> u32 { (info >> 22) & 7 }
+
+/// Biome grass, foliage and water tints (0xRRGGBB).
+@derive(Copy)
+pub struct BiomeTint { pub grass: u32, pub foliage: u32, pub water: u32 }
+
+const TINT_PLAINS: BiomeTint = BiomeTint { grass: 0x79c05a, foliage: 0x59ae30, water: 0x2f6ed6 }
+const TINT_FOREST: BiomeTint = BiomeTint { grass: 0x6db84b, foliage: 0x4ea327, water: 0x2e6bd4 }
+const TINT_BIRCH: BiomeTint = BiomeTint { grass: 0x86ba63, foliage: 0x69a63e, water: 0x2f6ed6 }
+const TINT_DARK_FOREST: BiomeTint = BiomeTint { grass: 0x4f7a30, foliage: 0x3e6e22, water: 0x2a5ec0 }
+const TINT_JUNGLE: BiomeTint = BiomeTint { grass: 0x55c938, foliage: 0x2db810, water: 0x247ce0 }
+const TINT_SWAMP: BiomeTint = BiomeTint { grass: 0x5c6e3c, foliage: 0x506630, water: 0x4a6850 }
+const TINT_DESERT: BiomeTint = BiomeTint { grass: 0xbfb755, foliage: 0xaba12c, water: 0x3278d6 }
+const TINT_BADLANDS: BiomeTint = BiomeTint { grass: 0x90814d, foliage: 0x9c804c, water: 0x3872c4 }
+const TINT_TAIGA: BiomeTint = BiomeTint { grass: 0x82b47f, foliage: 0x64a160, water: 0x285ec2 }
+const TINT_SNOW: BiomeTint = BiomeTint { grass: 0x7eb296, foliage: 0x5ea07a, water: 0x284eb8 }
+const TINT_WARM_SEA: BiomeTint = BiomeTint { grass: 0x79c05a, foliage: 0x59ae30, water: 0x1eb8c9 }
+const TINT_LUKEWARM_SEA: BiomeTint = BiomeTint { grass: 0x79c05a, foliage: 0x59ae30, water: 0x2292d4 }
+const TINT_COLD_SEA: BiomeTint = BiomeTint { grass: 0x82b47f, foliage: 0x64a160, water: 0x265ac0 }
+const TINT_MUSHROOM: BiomeTint = BiomeTint { grass: 0x55c93f, foliage: 0x2bbb0f, water: 0x2f6ed6 }
+
+pub const BIOME_TINTS: [BiomeTint; 256] = make_biome_tints()
+
+fn make_biome_tints() -> [BiomeTint; 256] {
+    let out: [BiomeTint; 256] = [TINT_PLAINS; 256]
+    for id in [2u64, 17, 35, 36, 130, 163, 164] { out[id] = TINT_DESERT }
+    for id in [4u64, 18, 132] { out[id] = TINT_FOREST }
+    for id in [27u64, 28, 155, 156] { out[id] = TINT_BIRCH }
+    for id in [29u64, 157] { out[id] = TINT_DARK_FOREST }
+    for id in [21u64, 22, 23, 149, 151, 168, 169] { out[id] = TINT_JUNGLE }
+    for id in [6u64, 134] { out[id] = TINT_SWAMP }
+    for id in [37u64, 38, 39, 165, 166, 167] { out[id] = TINT_BADLANDS }
+    for id in [3u64, 5, 19, 20, 25, 32, 33, 34, 131, 133, 160, 161, 162] { out[id] = TINT_TAIGA }
+    for id in [10u64, 11, 12, 13, 26, 30, 31, 50, 140, 158] { out[id] = TINT_SNOW }
+    for id in [44u64, 47] { out[id] = TINT_WARM_SEA }
+    for id in [45u64, 48] { out[id] = TINT_LUKEWARM_SEA }
+    for id in [46u64, 49] { out[id] = TINT_COLD_SEA }
+    for id in [14u64, 15] { out[id] = TINT_MUSHROOM }
+    out
+}

@@ -6,6 +6,9 @@ import java.util.*;
  * Lets Mojang's own 1.16.5 classes make a whole piece of a world with everything in it: ground, caves, structures, ores, trees.
  *
  *   Area golden JAR MAP OUT SEED X Z W H [WITHOUT]   chunks X to X + W - 1 and Z to Z + H - 1
+ *   Area bench  JAR MAP [SIDE]                       nanoseconds for each finished chunk of SIDE x SIDE chunks with everything in them, one
+ *                                                    thread, best round after the warm up. Only the game's own methods count, and not the
+ *                                                    time in which it finds and lays out structures.
  *
  * In the game it depends on the player which chunk comes first, and where trees of two chunks meet this can be seen. Here the order
  * is fixed: strips of 6 chunks from west to east, in a strip row by row from north to south, in a row from west to east. The first
@@ -70,11 +73,49 @@ public class Area extends Structures {
         }
     }
 
+    /** Makes the same areas as `area bench`. */
+    static long bench(int side) throws Exception {
+        long best = Long.MAX_VALUE;
+        Method decorate = method(C + "ChunkGenerator", "applyBiomeDecoration(net.minecraft.server.level.WorldGenRegion," + L + "StructureFeatureManager)");
+        for (int round = 0; round < 4; round++) {
+            long[] spent = new long[5];
+            for (int world = 0; world < 4; world++) {
+                Area area = new Area(world * 977);
+                int x0 = world * 300 - 500, z0 = world * 1000 - 700;
+                area.plan(x0 - 3, z0 - 3, x0 + side + 2, z0 + side + 2);
+                for (int from = x0 - 1; from <= x0 + side; from += STRIP) for (int z = z0 - 1; z <= z0 + side; z++) for (int x = from; x < from + STRIP && x <= x0 + side; x++) {
+                    int cx = x, cz = z;
+                    Ground g = area.new Ground(x, z, 2, (i, j) -> {
+                        boolean far = Math.abs(i - cx) > 1 || Math.abs(j - cz) > 1;
+                        Map<Long, Object> map = far ? area.spare : area.grounds;
+                        if (!map.containsKey(key(i, j))) {
+                            Object[] made = new Object[1];
+                            area.chunk(i, j, far ? new long[4] : spent, made);
+                            map.put(key(i, j), made[0]);
+                        }
+                        return map.get(key(i, j));
+                    });
+                    long t = System.nanoTime();
+                    decorate.invoke(area.generator, g.region, area.starts);
+                    spent[4] += System.nanoTime() - t;
+                }
+            }
+            long sum = 0;
+            for (long s : spent) sum += s;
+            best = Math.min(best, sum / 4 / side / side);
+        }
+        return best;
+    }
+
     public static void main(String[] a) throws Exception {
         PrintStream out = open(a[1], a[2]);
         prepare();
         registries = method("net.minecraft.core.RegistryAccess", "builtin()").invoke(null);
         templates = field("net.minecraft.server.MinecraftServer", "structureManager").get(server());
+        if (a[0].equals("bench")) {
+            out.println(bench(a.length > 3 ? Integer.parseInt(a[3]) : 32) + " ns for a finished chunk");
+            return;
+        }
         int x0 = Integer.parseInt(a[5]), z0 = Integer.parseInt(a[6]), w = Integer.parseInt(a[7]), h = Integer.parseInt(a[8]);
         String without = a.length > 9 ? a[9] : "";
         Area area = new Area(Long.parseLong(a[4]));

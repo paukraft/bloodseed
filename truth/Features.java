@@ -204,6 +204,8 @@ public class Features extends Terrain {
         Object fixer = method("net.minecraft.util.datafix.DataFixers", "getDataFixer()").invoke(null), resources = method("net.minecraft.server.ServerResources", "getResourceManager()").invoke(loaded);
         Object templates = make(G + "structure.templatesystem.StructureManager", new Class<?>[] { type("net.minecraft.server.packs.resources.ResourceManager"), type(storage + "$LevelStorageAccess"), Class.forName("com.mojang.datafixers.DataFixer", true, loader) }, resources, access, fixer);
         set(s, "net.minecraft.server.MinecraftServer", "structureManager", templates);
+        // Villagers look up their biome there.
+        set(s, "net.minecraft.server.MinecraftServer", "registryHolder", method("net.minecraft.core.RegistryAccess", "builtin()").invoke(null));
         return theServer = s;
     }
 

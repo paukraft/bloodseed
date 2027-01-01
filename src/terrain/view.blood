@@ -1,152 +1,1741 @@
-/// Pictures of blocks in space, seen from above at an angle. Parallel lines stay parallel.
+/// 3D orthographic raytraced pictures of complete Minecraft 1.16.5 worlds.
 namespace bloodseed.view
 
-/// A box of blocks, whole chunks wide.
+/// A box of blocks, whole chunks wide, with optional 1:4 biome data for grass, foliage and water tints.
 pub struct Box {
     /// Blocks from west to east and from north to south.
     pub w: i64
     pub d: i64
     /// Layer by layer from the bottom, each row by row from north to south.
-    pub blocks: Vec<u8>
+    pub blocks: Vec<u16>
+    /// Biomes at 1:4 scale (one per 4 x 4 column, row by row). Empty uses plains tints.
+    pub biomes: Vec<u8> = []
 }
 
-/// Makes `w` x `d` chunks of a world, from chunk (`x`, `z`) on.
-pub fn blocks(seed: u64, x: i64, z: i64, w: u64, d: u64, stage: bloodseed.terrain.Stage, threads: u64) -> Box needs { std.tasks.Tasks } {
-    let rows = std.tasks.for_n_bounded(d, threads) { j =>
-        let out: Vec<u8> = Vec.filled(w * 16 * 16 * 256, bloodseed.blocks.AIR)
-        let c = bloodseed.chunk.Chunk.new()
-        let world = bloodseed.terrain.World.new(seed) catch { _ => return out }
-        for i in 0..w {
-            world.fill(x + i.to_i64(), z + j.to_i64(), stage, mut c)
-            for y in 0..256u64 { for k in 0..16u64 {
-                let (to, from) = ((y * 16 + k) * w * 16 + i * 16, y << 8 | k << 4)
-                for n in 0..16u64 { out[to + n] = c.blocks[from + n] }
-            } }
-        }
-        out
+/// How wide each tile is along X and Z, aligned to `bloodseed.area`'s 6-chunk strips.
+const STRIP: i64 = 6
+
+/// Deterministic tile partitions aligned to `area.blood`'s strip boundaries (4, 6, 6, ...).
+fn splits(total: i64) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    if total <= 0 { return out }
+    let first = std.num.min(4, total)
+    out.push((0, first))
+    let at = first
+    while at < total {
+        let len = std.num.min(STRIP, total - at)
+        out.push((at, len))
+        at += len
     }
-    let (bw, bd) = (w * 16, d * 16)
-    let all: Vec<u8> = Vec.filled(bw * bd * 256, bloodseed.blocks.AIR)
-    for j in 0..d { for y in 0..256u64 {
-        let (to, from) = ((y * bd + j * 16) * bw, y * 16 * bw)
-        for n in 0..16 * bw { all[to + n] = rows[j][from + n] }
-    } }
-    Box { w: bw.to_i64(), d: bd.to_i64(), blocks: all }
-}
-
-/// What to show.
-pub struct Style {
-    /// Show the caves as if they were solid and the ground were glass.
-    pub caves: bool = false
-    /// Degrees to the right, and down.
-    pub turn: f64 = 30.0
-    pub tilt: f64 = 38.0
-    /// Pixels for a block.
-    pub size: f64 = 3.0
-}
-
-const COLOURS: [u32; 28] = [
-    0, 0xd8a25c, 0x2f63c8, 0xff6a13, 0x83878a, 0x3c3c3f, 0x68a83c, 0x86603f, 0x745339, 0x6b4a26, 0x7d6f78, 0x8a8480, 0xe6d9a2, 0xd9ca93, 0xc1672b, 0xb15f28
-    0xf4f9fb, 0x9cc3f2, 0x86aee8, 0x9a3c14, 0x1b1426, 0x9a5f45, 0xd2b2a1, 0xa35626, 0xba8524, 0x4d3324, 0x8f3d2f, 0x876b62
-]
-
-@derive(Copy)
-struct Ray { x: f64, y: f64, z: f64 }
-
-/// The first block on a ray that `seen` accepts: its number, the side that was hit, and how far it is.
-@derive(Copy)
-struct Hit { block: u8, side: u8, far: f64, x: i64, y: i64, z: i64 }
-
-@inline
-fn Box.at(b: Box, x: i64, y: i64, z: i64) -> u8 { b.blocks[((y * b.d + z) * b.w + x).to_u64()] }
-
-/// Walks from block to block. `skip` has a bit for every block that is glass.
-fn Box.hit(b: Box, from: Ray, dir: Ray, skip: u64) -> Option<Hit> {
-    // Where the ray enters the box, and where it leaves.
-    let (near, far): (f64, f64) = (0.0, 1.0e9)
-    for (p, v, most) in [(from.x, dir.x, b.w.to_f64()), (from.y, dir.y, 256.0), (from.z, dir.z, b.d.to_f64())] {
-        if std.f64.abs(v) < 1.0e-9 { if p < 0.0 || p >= most { return .None }; continue }
-        let (s, t) = ((0.0 - p) / v, (most - p) / v)
-        near = std.num.max(near, std.num.min(s, t))
-        far = std.num.min(far, std.num.max(s, t))
-    }
-    if near >= far { return .None }
-    near += 1.0e-6
-    let (px, py, pz) = (from.x + dir.x * near, from.y + dir.y * near, from.z + dir.z * near)
-    let (x, y, z) = (std.f64.floor(px).to_i64(), std.f64.floor(py).to_i64(), std.f64.floor(pz).to_i64())
-    let (sx, sy, sz): (i64, i64, i64) = (if dir.x > 0.0 { 1 } else { -1 }, if dir.y > 0.0 { 1 } else { -1 }, if dir.z > 0.0 { 1 } else { -1 })
-    let (dx, dy, dz) = (std.f64.abs(1.0 / dir.x), std.f64.abs(1.0 / dir.y), std.f64.abs(1.0 / dir.z))
-    let tx = (if sx > 0 { x.to_f64() + 1.0 - px } else { px - x.to_f64() }) * dx
-    let ty = (if sy > 0 { y.to_f64() + 1.0 - py } else { py - y.to_f64() }) * dy
-    let tz = (if sz > 0 { z.to_f64() + 1.0 - pz } else { pz - z.to_f64() }) * dz
-    let (side, went): (u8, f64) = (1, near)
-    while x >= 0 && y >= 0 && z >= 0 && x < b.w && y < 256 && z < b.d {
-        let block = b.at(x, y, z)
-        if skip >> block.to_u64() & 1 == 0 { return .Some(Hit { block, side, far: went, x, y, z }) }
-        if tx < ty && tx < tz { went = near + tx; tx += dx; x += sx; side = 0 } else if ty < tz { went = near + ty; ty += dy; y += sy; side = 1 } else { went = near + tz; tz += dz; z += sz; side = 2 }
-    }
-    .None
-}
-
-fn bits(list: [u8]) -> u64 {
-    let out: u64 = 0
-    for b in list { out |= 1 << b.to_u64() }
     out
 }
 
-@inline
-fn part(c: u32, k: u32) -> f64 { ((c >> k) & 255).to_f64() }
+/// Structure kinds that read building plans from the game jar.
+const JAR_KINDS: [u64; 7] = [2, 3, 6, 7, 8, 11, 12]
 
-/// Draws the box as PNG.
+/// Whether a tile needs the 1.16.5 jar (jar-dependent structures or desert/swamp fossils).
+fn needs_jar(mut p: bloodseed.places.Places, x0: i64, z0: i64, x1: i64, z1: i64, wanted: bloodseed.area.Wanted) -> bool {
+    for n in JAR_KINDS {
+        if !wanted.kinds[n] { continue }
+        let kind = bloodseed.places.KINDS[n]
+        if p.within(kind, x0 - 10, z0 - 10, x1 + 9, z1 + 9).len() > 0 { return true }
+    }
+    if wanted.things[4] {
+        // Fossils only generate in deserts (2, 17, 130) and swamps (6, 134).
+        for cz in z0 - 1..=z1 {
+            for cx in x0 - 1..=x1 {
+                let bio = p.biome(cx, cz)
+                if bio == 2 || bio == 6 || bio == 17 || bio == 130 || bio == 134 { return true }
+            }
+        }
+    }
+    false
+}
+
+/// Makes `w` x `d` chunks of a 1.16.5 world from chunk (`x`, `z`) on, using fixed strip-aligned tiles
+/// so the output is identical regardless of `threads`.
+pub fn blocks(
+    seed: u64, x: i64, z: i64, w: u64, d: u64,
+    wanted: bloodseed.area.Wanted,
+    jar: Option<bloodseed.templates.Jar>,
+    threads: u64
+) -> Box needs { std.tasks.Tasks } fails { bloodseed.version.UnknownLayer, bloodseed.templates.NotTheGame } {
+    let (wi, di) = (w.to_i64(), d.to_i64())
+    let xs = splits(wi)
+    let zs = splits(di)
+    let tiles: Vec<(i64, i64, i64, i64, bool)> = []
+    let probe = bloodseed.places.Places.new(seed)?
+    for (oz, th) in zs {
+        for (ox, tw) in xs {
+            let use_jar = jar.is_some() && needs_jar(mut probe, x + ox, z + oz, x + ox + tw, z + oz + th, wanted)
+            tiles.push((ox, oz, tw, th, use_jar))
+        }
+    }
+    let n_threads = std.num.max(1u64, threads)
+    let made = std.tasks.all_n(tiles.len(), n_threads) { ti =>
+        let (ox, oz, tw, th, use_jar) = tiles[ti]
+        let tile_jar: Option<bloodseed.templates.Jar> = if use_jar { jar.clone() } else { .None }
+        let out: Vec<u16> = Vec.filled((tw * th * 65536).to_u64(), 0)
+        let m = bloodseed.area.Maker.new(seed, move tile_jar) catch {
+            bloodseed.version.UnknownLayer { message } => return Result.Err(bloodseed.templates.NotTheGame { message })
+            bloodseed.templates.NotTheGame { message } => return Result.Err(bloodseed.templates.NotTheGame { message })
+        }
+        let res = try {
+            m.make(x + ox, z + oz, tw, th, wanted, { cx, cz, chunk_blocks =>
+                let (lx, lz) = ((cx - x - ox).to_u64(), (cz - z - oz).to_u64())
+                let (tw_u, th_u) = (tw.to_u64(), th.to_u64())
+                for y in 0..256u64 {
+                    for k in 0..16u64 {
+                        let to = ((y * th_u * 16 + lz * 16 + k) * tw_u + lx) * 16
+                        let from = y << 8 | k << 4
+                        for n in 0..16u64 { out[to + n] = chunk_blocks[from + n] }
+                    }
+                }
+            })?
+            Result.Ok(out)
+        } catch { e => Result.Err(e) }
+        res
+    }
+    let tile_data = match made { .Ok(v) => v, .Err(e) => fail e }
+    let (bw, bd) = (w * 16, d * 16)
+    let all: Vec<u16> = Vec.filled(bw * bd * 256, 0)
+    for ti in 0..tiles.len() {
+        let (ox, oz, tw, th, _) = tiles[ti]
+        let (ox_b, oz_b, tw_b, th_b) = ((ox * 16).to_u64(), (oz * 16).to_u64(), (tw * 16).to_u64(), (th * 16).to_u64())
+        let src = tile_data[ti]
+        for y in 0..256u64 {
+            for r in 0..th_b {
+                let to = (y * bd + oz_b + r) * bw + ox_b
+                let from = (y * th_b + r) * tw_b
+                for c in 0..tw_b { all[to + c] = src[from + c] }
+            }
+        }
+    }
+    // 1:4 biome grid for grass, foliage and water tints.
+    let bm = bloodseed.fine.Maker.new(.V1_16, "full:4")?
+    let grid = bloodseed.gen.Grid {}
+    bm.fill(seed, x * 4, z * 4, w * 4, d * 4, mut grid)
+    let biomes: Vec<u8> = [c.to_u8() for c in grid.cells]
+    Box { w: bw.to_i64(), d: bd.to_i64(), blocks: all, biomes }
+}
+
+/// What to show and from where.
+pub struct Style {
+    /// Show caves, mineshafts, dungeons, strongholds and ores as if the ground were glass.
+    pub caves: bool = false
+    /// Degrees to turn to the right.
+    pub turn: f64 = 30.0
+    /// Degrees to look down (5 to 89).
+    pub tilt: f64 = 38.0
+    /// Pixels per block.
+    pub size: f64 = 3.0
+}
+
+@derive(Copy)
+struct Vec3 { x: f32, y: f32, z: f32 }
+
+/// 4x4x4 occupancy flags.
+const M_NORMAL: u8 = 1
+const M_SHADOW: u8 = 2
+const M_CAVE: u8 = 4
+const M_PURE_WATER: u8 = 8
+const M_GLOW: u8 = 16
+
+/// Precomputed acceleration and local emissive glow structures for one Box.
+struct Accel {
+    roof: i64
+    mw: i64
+    mh: i64
+    md: i64
+    macro_grid: Vec<u8>
+    gw: i64
+    gh: i64
+    gd: i64
+    glow: Vec<u32>
+}
+
+@inline(always)
+fn Box.at(b: Box, x: i64, y: i64, z: i64) -> u16 { b.blocks[((y * b.d + z) * b.w + x).to_u64()] }
+
+@inline(always)
+fn Box.at_safe(b: Box, x: i64, y: i64, z: i64) -> u16 {
+    if x < 0 || y < 0 || z < 0 || x >= b.w || y >= 256 || z >= b.d { 0 } else { b.at(x, y, z) }
+}
+
+/// Smoothly blended biome tint at world block coordinate (x, z).
+fn Box.tint(b: Box, x: i64, z: i64) -> (Vec3, Vec3, Vec3) {
+    if b.biomes.len() == 0 {
+        let t = bloodseed.looks.BIOME_TINTS[1]
+        return (rgb(t.grass), rgb(t.foliage), rgb(t.water))
+    }
+    let bw = (b.w + 3) >> 2
+    let bd = (b.d + 3) >> 2
+    // Center of 4x4 biome cells lies at 4*k + 2; blend 2x2 cells smoothly.
+    let fx = (x.to_f32() - 1.5) * 0.25
+    let fz = (z.to_f32() - 1.5) * 0.25
+    let x0 = std.f32.floor(fx).to_i64()
+    let z0 = std.f32.floor(fz).to_i64()
+    let ux = fx - x0.to_f32()
+    let uz = fz - z0.to_f32()
+    let cx0 = std.num.clamp(x0, 0, bw - 1)
+    let cx1 = std.num.clamp(x0 + 1, 0, bw - 1)
+    let cz0 = std.num.clamp(z0, 0, bd - 1)
+    let cz1 = std.num.clamp(z0 + 1, 0, bd - 1)
+    let t00 = bloodseed.looks.BIOME_TINTS[b.biomes[(cz0 * bw + cx0).to_u64()].to_u64()]
+    let t10 = bloodseed.looks.BIOME_TINTS[b.biomes[(cz0 * bw + cx1).to_u64()].to_u64()]
+    let t01 = bloodseed.looks.BIOME_TINTS[b.biomes[(cz1 * bw + cx0).to_u64()].to_u64()]
+    let t11 = bloodseed.looks.BIOME_TINTS[b.biomes[(cz1 * bw + cx1).to_u64()].to_u64()]
+    let w00 = (1.0f32 - ux) * (1.0f32 - uz)
+    let w10 = ux * (1.0f32 - uz)
+    let w01 = (1.0f32 - ux) * uz
+    let w11 = ux * uz
+    (
+        bilerp_col(t00.grass, t10.grass, t01.grass, t11.grass, w00, w10, w01, w11),
+        bilerp_col(t00.foliage, t10.foliage, t01.foliage, t11.foliage, w00, w10, w01, w11),
+        bilerp_col(t00.water, t10.water, t01.water, t11.water, w00, w10, w01, w11)
+    )
+}
+
+@inline(always)
+fn bilerp_col(c00: u32, c10: u32, c01: u32, c11: u32, w00: f32, w10: f32, w01: f32, w11: f32) -> Vec3 {
+    let a = rgb(c00); let b = rgb(c10); let c = rgb(c01); let d = rgb(c11)
+    Vec3 {
+        x: a.x * w00 + b.x * w10 + c.x * w01 + d.x * w11
+        y: a.y * w00 + b.y * w10 + c.y * w01 + d.y * w11
+        z: a.z * w00 + b.z * w10 + c.z * w01 + d.z * w11
+    }
+}
+
+@inline(always)
+fn rgb(c: u32) -> Vec3 {
+    Vec3 { x: ((c >> 16) & 255).to_f32() * 0.003921569f32, y: ((c >> 8) & 255).to_f32() * 0.003921569f32, z: (c & 255).to_f32() * 0.003921569f32 }
+}
+
+@inline(always)
+fn mix3(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    let s = 1.0f32 - t
+    Vec3 { x: a.x * s + b.x * t, y: a.y * s + b.y * t, z: a.z * s + b.z * t }
+}
+
+@inline(always)
+fn mul3(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z } }
+
+@inline(always)
+fn scale3(a: Vec3, s: f32) -> Vec3 { Vec3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+
+@inline(always)
+fn add3(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+@inline(always)
+@overflow(wrap)
+fn hash3(x: i64, y: i64, z: i64) -> u32 {
+    let h = (x.to_u32() * 374761393u32) ^ (y.to_u32() * 668265263u32) ^ (z.to_u32() * 2147483647u32)
+    h = (h ^ (h >> 13)) * 1274126177u32
+    h ^ (h >> 16)
+}
+
+@inline(always)
+@overflow(wrap)
+fn hash2(x: u32, y: u32) -> u32 {
+    let h = (x * 1597334677u32) ^ (y * 3812015801u32)
+    h = (h ^ (h >> 15)) * 2246822519u32
+    h ^ (h >> 13)
+}
+
+/// Whether voxel (x, y, z) is opaque-full (blocks light propagation).
+@inline(always)
+fn is_opaque_full(b: Box, x: i64, y: i64, z: i64) -> bool {
+    if x < 0 || y < 0 || z < 0 || x >= b.w || y >= 256 || z >= b.d { return false }
+    let st = b.at(x, y, z)
+    if st == 0 { return false }
+    (bloodseed.looks.STATES[st.to_u64()] & bloodseed.looks.FAST_OPAQUE_FULL) != 0
+}
+
+/// Whether a common ore (coal/iron) sits on the wall of a cave, mineshaft, dungeon or lava pocket.
+@inline(always)
+fn is_cave_exposed(b: Box, x: i64, y: i64, z: i64) -> bool {
+    for (dx, dy, dz) in [(1i64, 0i64, 0i64), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+        let st = b.at_safe(x + dx, y + dy, z + dz)
+        if st == 0 { continue }
+        let info = bloodseed.looks.STATES[st.to_u64()]
+        if (info & bloodseed.looks.FAST_CAVE_SKIP) == 0 {
+            let fl = bloodseed.looks.block_of(info).flags
+            if (fl & (bloodseed.looks.F_CAVE_AIR | bloodseed.looks.F_LAVA)) != 0 { return true }
+        }
+    }
+    false
+}
+
+/// Whether an emissive block has an open path to target voxel (tx, ty, tz) without passing through solid rock.
+fn glow_visible(b: Box, ex: i64, ey: i64, ez: i64, tx: i64, ty: i64, tz: i64) -> bool {
+    let (dx, dy, dz) = (tx - ex, ty - ey, tz - ez)
+    let steps = std.num.max(std.i64.abs(dx), std.num.max(std.i64.abs(dy), std.i64.abs(dz)))
+    if steps <= 1 { return true }
+    for s in 1..steps {
+        let mx = ex + (dx * s) / steps
+        let my = ey + (dy * s) / steps
+        let mz = ez + (dz * s) / steps
+        if is_opaque_full(b, mx, my, mz) { return false }
+    }
+    true
+}
+
+/// Builds the 4x4x4 occupancy macro-grid and obstacle-aware 2x2x2 local emissive glow field in parallel.
+fn build_accel(b: Box, caves: bool, threads: u64) -> Accel needs { std.tasks.Tasks } {
+    let mw = (b.w + 3) >> 2
+    let md = (b.d + 3) >> 2
+    let slabs = std.tasks.for_n_bounded(64, std.num.max(1u64, threads)) { my =>
+        let y0 = (my * 4).to_i64()
+        let cells: Vec<u8> = Vec.filled((mw * md).to_u64(), 0)
+        let emitters: Vec<(i64, i64, i64, u32)> = []
+        let top_y: i64 = -1
+        for dy in 0..4i64 {
+            let y = y0 + dy
+            let row_base = (y * b.d * b.w).to_u64()
+            for z in 0..b.d {
+                let mz = z >> 2
+                let zb = row_base + (z * b.w).to_u64()
+                for x in 0..b.w {
+                    let st = b.blocks[zb + x.to_u64()]
+                    if st == 0 {
+                        cells[(mz * mw + (x >> 2)).to_u64()] |= 32u8
+                        continue
+                    }
+                    let info = bloodseed.looks.STATES[st.to_u64()]
+                    let bits: u8 = 0
+                    let bl = bloodseed.looks.block_of(info)
+                    if (info & bloodseed.looks.FAST_EMPTY) == 0 { bits |= M_NORMAL; if !caves { top_y = y } }
+                    if (info & bloodseed.looks.FAST_SHADOW_SKIP) == 0 { bits |= M_SHADOW }
+                    // Track non-pure-water voxels in bit 5 (32) so cells with ONLY pure water get M_PURE_WATER.
+                    if (bl.flags & bloodseed.looks.F_WATER) == 0 { bits |= 32u8 }
+                    if (info & bloodseed.looks.FAST_CAVE_SKIP) == 0 {
+                        let show_cave = true
+                        if caves {
+                            if ((bl.flags & bloodseed.looks.F_COMMON_ORE) != 0 || bl.accent == 0xf02222) && !is_cave_exposed(b, x, y, z) { show_cave = false }
+                            // Skip surface houses/cobble above sea level unless adjacent to cave air (keeps mesa mineshafts, hides surface villages).
+                            if show_cave && y > 58 && (bl.flags & (bloodseed.looks.F_CAVE_AIR | bloodseed.looks.F_LAVA)) == 0 && bl.pattern != bloodseed.looks.PAT_ORE && !is_cave_exposed(b, x, y, z) { show_cave = false }
+                        }
+                        if show_cave { bits |= M_CAVE; if top_y < y { top_y = y } }
+                    }
+                    if bits != 0 { cells[(mz * mw + (x >> 2)).to_u64()] |= bits }
+                    if (info & bloodseed.looks.FAST_LIT) != 0 {
+                        // Only collect emitters that touch at least one non-opaque block (or a cut wall) so buried lava never bleeds through rock.
+                        let open = x == 0 || x == b.w - 1 || z == 0 || z == b.d - 1 || !is_opaque_full(b, x + 1, y, z) || !is_opaque_full(b, x - 1, y, z) || !is_opaque_full(b, x, y + 1, z) || !is_opaque_full(b, x, y - 1, z) || !is_opaque_full(b, x, y, z + 1) || !is_opaque_full(b, x, y, z - 1)
+                        if open {
+                            let col: u32 = if (bl.flags & bloodseed.looks.F_SOUL_GLOW) != 0 {
+                                0x38e8e0u32
+                            } else if (bl.flags & bloodseed.looks.F_TRANSLUCENT) != 0 {
+                                0xa848ffu32
+                            } else {
+                                0xff7a1cu32
+                            }
+                            emitters.push((x, y, z, col))
+                        }
+                    }
+                }
+            }
+        }
+        (top_y, cells, emitters)
+    }
+    let roof: i64 = 1
+    for my in 0..64u64 { if slabs[my].0 > roof { roof = slabs[my].0 } }
+    let mh = std.num.min(64i64, (roof + 4) >> 2)
+    let macro_grid: Vec<u8> = Vec.filled((mw * mh * md).to_u64(), 0)
+    for my in 0..mh.to_u64() {
+        let dst = my * (mw * md).to_u64()
+        let src = slabs[my].1
+        for k in 0..src.len() {
+            let v = src[k]
+            // Convert (has normal && no non-water) into M_PURE_WATER, and clear temp bit 32.
+            let pure_w: u8 = if (v & M_NORMAL) != 0 && (v & 32u8) == 0 { M_PURE_WATER } else { 0 }
+            macro_grid[dst + k] = (v & 7u8) | pure_w
+        }
+    }
+    let gw = (b.w + 1) >> 1
+    let gd = (b.d + 1) >> 1
+    let gh = std.num.min(128i64, (roof + 2) >> 1)
+    let glow_r: Vec<u16> = Vec.filled((gw * gh * gd).to_u64(), 0)
+    let glow_g: Vec<u16> = Vec.filled((gw * gh * gd).to_u64(), 0)
+    let glow_b: Vec<u16> = Vec.filled((gw * gh * gd).to_u64(), 0)
+    for my in 0..mh.to_u64() {
+        for (ex, ey, ez, col) in slabs[my].2 {
+            let (gx0, gy0, gz0) = (ex >> 1, ey >> 1, ez >> 1)
+            let cr = (col >> 16) & 255
+            let cg = (col >> 8) & 255
+            let cb = col & 255
+            for dy in -2..=2i64 {
+                let gy = gy0 + dy
+                if gy < 0 || gy >= gh { continue }
+                for dz in -2..=2i64 {
+                    let gz = gz0 + dz
+                    if gz < 0 || gz >= gd { continue }
+                    for dx in -2..=2i64 {
+                        let gx = gx0 + dx
+                        if gx < 0 || gx >= gw { continue }
+                        let d2 = dx * dx + dy * dy + dz * dz
+                        if d2 > 5 { continue }
+                        // Target cell must be reachable without cutting through solid rock.
+                        let (tx, ty, tz) = (std.num.min(b.w - 1, gx * 2), std.num.min(255, gy * 2), std.num.min(b.d - 1, gz * 2))
+                        let has_open = !is_opaque_full(b, tx, ty, tz) || !is_opaque_full(b, tx + 1, ty, tz) || !is_opaque_full(b, tx, ty + 1, tz) || !is_opaque_full(b, tx, ty, tz + 1)
+                        if !has_open && d2 > 0 { continue }
+                        if d2 > 0 && !glow_visible(b, ex, ey, ez, tx + (if dx > 0 { 0 } else { 1 }), ty + (if dy > 0 { 0 } else { 1 }), tz + (if dz > 0 { 0 } else { 1 })) { continue }
+                        let w_num: u32 = match d2 { 0 => 230, 1 => 128, 2 => 72, 3 => 42, 4 => 24, _ => 14 }
+                        let idx = ((gy * gd + gz) * gw + gx).to_u64()
+                        let nr = glow_r[idx].to_u32() + ((cr * w_num) >> 8)
+                        let ng = glow_g[idx].to_u32() + ((cg * w_num) >> 8)
+                        let nb = glow_b[idx].to_u32() + ((cb * w_num) >> 8)
+                        glow_r[idx] = std.num.min(480u32, nr).to_u16()
+                        glow_g[idx] = std.num.min(480u32, ng).to_u16()
+                        glow_b[idx] = std.num.min(480u32, nb).to_u16()
+                    }
+                }
+            }
+        }
+    }
+    let glow: Vec<u32> = Vec.filled((gw * gh * gd).to_u64(), 0)
+    for gy in 0..gh {
+        for gz in 0..gd {
+            let row = (gy * gd + gz) * gw
+            for gx in 0..gw {
+                let k = (row + gx).to_u64()
+                let r = std.num.min(255u32, (glow_r[k].to_u32() * 3) >> 2)
+                let g = std.num.min(255u32, (glow_g[k].to_u32() * 3) >> 2)
+                let bl = std.num.min(255u32, (glow_b[k].to_u32() * 3) >> 2)
+                let packed = r | (g << 8) | (bl << 16)
+                glow[k] = packed
+                if packed != 0 {
+                    // Mark this macro cell and its immediate neighbors so sample_glow skips dark regions in O(1).
+                    let (mx0, my0, mz0) = (gx >> 1, gy >> 1, gz >> 1)
+                    for oy in -1..=1i64 {
+                        let my = my0 + oy
+                        if my < 0 || my >= mh { continue }
+                        for oz in -1..=1i64 {
+                            let mz = mz0 + oz
+                            if mz < 0 || mz >= md { continue }
+                            for ox in -1..=1i64 {
+                                let mx = mx0 + ox
+                                if mx < 0 || mx >= mw { continue }
+                                macro_grid[((my * md + mz) * mw + mx).to_u64()] |= M_GLOW
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Accel { roof, mw, mh, md, macro_grid, gw, gh, gd, glow }
+}
+
+/// Samples the smooth local emissive glow field at a world position (fast O(1) skip in unlit regions).
+fn sample_glow(ac: Accel, px: f32, py: f32, pz: f32) -> Vec3 {
+    let mx = std.num.clamp(std.f32.floor(px).to_i64() >> 2, 0, ac.mw - 1)
+    let my = std.num.clamp(std.f32.floor(py).to_i64() >> 2, 0, ac.mh - 1)
+    let mz = std.num.clamp(std.f32.floor(pz).to_i64() >> 2, 0, ac.md - 1)
+    if (ac.macro_grid[((my * ac.md + mz) * ac.mw + mx).to_u64()] & M_GLOW) == 0 {
+        return Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+    }
+    let fx = px * 0.5f32 - 0.25f32
+    let fy = py * 0.5f32 - 0.25f32
+    let fz = pz * 0.5f32 - 0.25f32
+    let x0 = std.num.clamp(std.f32.floor(fx).to_i64(), 0, ac.gw - 1)
+    let y0 = std.num.clamp(std.f32.floor(fy).to_i64(), 0, ac.gh - 1)
+    let z0 = std.num.clamp(std.f32.floor(fz).to_i64(), 0, ac.gd - 1)
+    let x1 = std.num.min(x0 + 1, ac.gw - 1)
+    let y1 = std.num.min(y0 + 1, ac.gh - 1)
+    let z1 = std.num.min(z0 + 1, ac.gd - 1)
+    let ux = std.f32.clamp(fx - x0.to_f32(), 0.0f32, 1.0f32)
+    let uy = std.f32.clamp(fy - y0.to_f32(), 0.0f32, 1.0f32)
+    let uz = std.f32.clamp(fz - z0.to_f32(), 0.0f32, 1.0f32)
+    let (r, g, b): (f32, f32, f32) = (0.0f32, 0.0f32, 0.0f32)
+    for ky in 0..2i64 {
+        let wy = if ky == 0 { 1.0f32 - uy } else { uy }
+        let yy = if ky == 0 { y0 } else { y1 }
+        let y_off = yy * ac.gd
+        for kz in 0..2i64 {
+            let wz = wy * (if kz == 0 { 1.0f32 - uz } else { uz })
+            let zz = if kz == 0 { z0 } else { z1 }
+            let row = (y_off + zz) * ac.gw
+            let c0 = ac.glow[(row + x0).to_u64()]
+            let c1 = ac.glow[(row + x1).to_u64()]
+            let w0 = wz * (1.0f32 - ux)
+            let w1 = wz * ux
+            r += ((c0 & 255).to_f32() * w0 + (c1 & 255).to_f32() * w1)
+            g += (((c0 >> 8) & 255).to_f32() * w0 + ((c1 >> 8) & 255).to_f32() * w1)
+            b += (((c0 >> 16) & 255).to_f32() * w0 + ((c1 >> 16) & 255).to_f32() * w1)
+        }
+    }
+    Vec3 { x: r * 0.0025f32, y: g * 0.0025f32, z: b * 0.0025f32 }
+}
+
+/// Face directions: 0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=-Z.
+@inline(always)
+fn face_normal(face: u8) -> (i64, i64, i64) {
+    match face { 0 => (1, 0, 0), 1 => (-1, 0, 0), 2 => (0, 1, 0), 3 => (0, -1, 0), 4 => (0, 0, 1), _ => (0, 0, -1) }
+}
+
+@inline(always)
+fn face_uv(face: u8, lx: f32, ly: f32, lz: f32) -> (f32, f32) {
+    match face {
+        0 => (1.0f32 - lz, ly)
+        1 => (lz, ly)
+        2 => (lx, lz)
+        3 => (lx, 1.0f32 - lz)
+        4 => (lx, ly)
+        _ => (1.0f32 - lx, ly)
+    }
+}
+
+/// Whether a voxel blocks ambient occlusion on neighboring solid faces.
+@inline(always)
+fn occludes_ao(b: Box, x: i64, y: i64, z: i64) -> bool {
+    if x < 0 || y < 0 || z < 0 || x >= b.w || y >= 256 || z >= b.d { return false }
+    let st = b.at(x, y, z)
+    if st == 0 { return false }
+    let info = bloodseed.looks.STATES[st.to_u64()]
+    if (info & bloodseed.looks.FAST_OPAQUE_FULL) != 0 { return true }
+    if (info & (bloodseed.looks.FAST_EMPTY | bloodseed.looks.FAST_WATER | bloodseed.looks.FAST_TRANSLUCENT)) != 0 { return false }
+    (bloodseed.looks.block_of(info).flags & bloodseed.looks.F_NO_AO) == 0
+}
+
+@inline(always)
+fn corner_ao(s1: bool, s2: bool, c: bool) -> f32 {
+    if s1 && s2 { return 0.44f32 }
+    let occ: u32 = (if s1 { 1u32 } else { 0u32 }) + (if s2 { 1u32 } else { 0u32 }) + (if c { 1u32 } else { 0u32 })
+    match occ { 0 => 1.0f32, 1 => 0.80f32, 2 => 0.62f32, _ => 0.44f32 }
+}
+
+/// Smooth bilinear 4-corner voxel ambient occlusion on a block face.
+fn face_ao(b: Box, bx: i64, by: i64, bz: i64, face: u8, lx: f32, ly: f32, lz: f32) -> f32 {
+    let (nx, ny, nz) = face_normal(face)
+    let (ox, oy, oz) = (bx + nx, by + ny, bz + nz)
+    // Tangent axes (t1, t2) spanning the face and coordinates (u, v) in [0, 1].
+    let (t1x, t1y, t1z, t2x, t2y, t2z, u, v): (i64, i64, i64, i64, i64, i64, f32, f32) = match face {
+        0 | 1 => (0, 1, 0, 0, 0, 1, ly, lz)
+        2 | 3 => (1, 0, 0, 0, 0, 1, lx, lz)
+        _ => (1, 0, 0, 0, 1, 0, lx, ly)
+    }
+    let m1 = occludes_ao(b, ox - t1x, oy - t1y, oz - t1z)
+    let p1 = occludes_ao(b, ox + t1x, oy + t1y, oz + t1z)
+    let m2 = occludes_ao(b, ox - t2x, oy - t2y, oz - t2z)
+    let p2 = occludes_ao(b, ox + t2x, oy + t2y, oz + t2z)
+    let mm = occludes_ao(b, ox - t1x - t2x, oy - t1y - t2y, oz - t1z - t2z)
+    let pm = occludes_ao(b, ox + t1x - t2x, oy + t1y - t2y, oz + t1z - t2z)
+    let mp = occludes_ao(b, ox - t1x + t2x, oy - t1y + t2y, oz - t1z + t2z)
+    let pp = occludes_ao(b, ox + t1x + t2x, oy + t1y + t2y, oz + t1z + t2z)
+    let a00 = corner_ao(m1, m2, mm)
+    let a10 = corner_ao(p1, m2, pm)
+    let a01 = corner_ao(m1, p2, mp)
+    let a11 = corner_ao(p1, p2, pp)
+    let au0 = a00 * (1.0f32 - u) + a10 * u
+    let au1 = a01 * (1.0f32 - u) + a11 * u
+    au0 * (1.0f32 - v) + au1 * v
+}
+
+/// Evaluates the procedural 16x16 face pattern. Returns (colour, alpha, emit_boost).
+/// alpha == 0.0 means a cutout gap (transparent).
+fn eval_pattern(
+    bl: bloodseed.looks.Block, info: u32, face: u8,
+    bx: i64, by: i64, bz: i64, u: f32, v: f32,
+    grass_tint: Vec3, foliage_tint: Vec3
+) -> (Vec3, f32, f32) {
+    let axis = bloodseed.looks.axis_of(info)
+    let sub = bloodseed.looks.sub_of(info)
+    let is_lit = (info & bloodseed.looks.FAST_LIT) != 0
+    // Determine whether this face is top, bottom or side (accounting for log/pillar axis).
+    let is_end = match axis {
+        1 => face == 0 || face == 1
+        2 => face == 4 || face == 5
+        _ => face == 2 || face == 3
+    }
+    let raw_col: u32 = if bl.pattern == bloodseed.looks.PAT_LOG || bl.pattern == bloodseed.looks.PAT_BIRCH_LOG || bl.pattern == bloodseed.looks.PAT_PILLAR {
+        if is_end { bl.top } else { bl.side }
+    } else if face == 2 {
+        bl.top
+    } else if face == 3 {
+        bl.bottom
+    } else {
+        bl.side
+    }
+    let base = rgb(raw_col)
+    let acc = rgb(bl.accent)
+    // Apply biome tints where applicable.
+    let snowy = axis == 3
+    if (bl.flags & bloodseed.looks.F_TINT_GRASS) != 0 {
+        if snowy {
+            if face == 2 { base = Vec3 { x: 0.95f32, y: 0.97f32, z: 0.98f32 } }
+            acc = Vec3 { x: 0.93f32, y: 0.96f32, z: 0.98f32 }
+        } else {
+            if face == 2 { base = grass_tint }
+            acc = grass_tint
+        }
+    } else if (bl.flags & bloodseed.looks.F_TINT_FOLIAGE) != 0 {
+        base = foliage_tint
+        acc = scale3(foliage_tint, 0.56f32)
+    } else if snowy && bl.pattern == bloodseed.looks.PAT_GRASS_SIDE {
+        if face == 2 { base = Vec3 { x: 0.95f32, y: 0.97f32, z: 0.98f32 } }
+        acc = Vec3 { x: 0.93f32, y: 0.96f32, z: 0.98f32 }
+    }
+
+    let iu = std.num.clamp(std.f32.floor(u * 16.0f32).to_i64(), 0, 15).to_u32()
+    let iv = std.num.clamp(std.f32.floor(v * 16.0f32).to_i64(), 0, 15).to_u32()
+    // Subtle per-block shade jitter keeps large flat surfaces natural.
+    let bhash = hash3(bx, by, bz)
+    let bvar = 0.95f32 + ((bhash & 15).to_f32() * 0.0066f32)
+    let thash = hash2(iu + (bhash & 3) * 16, iv + ((bhash >> 2) & 3) * 16)
+    let pat = bl.pattern
+
+    if pat == bloodseed.looks.PAT_PLAIN {
+        let t = ((thash & 7).to_f32() - 3.5f32) * 0.012f32
+        return (scale3(base, bvar + t), 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_SPECKLE {
+        let m = (thash & 15).to_f32() / 15.0f32
+        let col = if m < 0.28f32 { mix3(base, acc, 0.65f32) } else if m > 0.85f32 { scale3(base, 1.09f32) } else { base }
+        return (scale3(col, bvar), 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_ORE {
+        // Chunky crisp 2x2 / 3x2 ore crystal clusters so ore veins read cleanly even at 3-5 px/block.
+        let gx = iu >> 1
+        let gy = iv >> 1
+        let oh = hash2(gx + (bhash & 7) * 11, gy + ((bhash >> 3) & 7) * 13)
+        let is_ore = (oh & 7) <= 1 || ((oh & 7) == 2 && ((iu ^ iv) & 1) == 0)
+        if is_ore {
+            let bright = if ((iu + iv) & 1) == 0 { 1.16f32 } else { 0.90f32 }
+            let em = if is_lit { 0.65f32 } else if (bl.flags & bloodseed.looks.F_COMMON_ORE) == 0 { 0.22f32 } else { 0.0f32 }
+            return (scale3(acc, bright), 1.0f32, em)
+        }
+        let m = (thash & 7).to_f32() / 7.0f32
+        let col = scale3(base, bvar * (0.90f32 + m * 0.16f32))
+        return (col, 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_GRASS_SIDE {
+        if face == 2 {
+            let m = (thash & 7).to_f32() / 7.0f32
+            return (scale3(base, bvar * (0.90f32 + m * 0.18f32)), 1.0f32, 0.0f32)
+        }
+        if face == 3 {
+            return (scale3(base, bvar * (0.92f32 + (thash & 7).to_f32() * 0.02f32)), 1.0f32, 0.0f32)
+        }
+        let drop = 11u32 - (hash2(iu, (bx ^ bz).to_u32()) % 4)
+        if iv >= drop {
+            let m = (thash & 7).to_f32() / 7.0f32
+            return (scale3(acc, bvar * (0.90f32 + m * 0.18f32)), 1.0f32, 0.0f32)
+        }
+        let m = (thash & 7).to_f32() / 7.0f32
+        let dirt = if m < 0.3f32 { scale3(base, 0.84f32) } else { scale3(base, 0.96f32 + m * 0.10f32) }
+        return (scale3(dirt, bvar), 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_PLANKS {
+        let board = iv >> 2
+        let seam_h = (iv & 3) == 0
+        let joint = (iu == ((board * 5 + 3) & 15))
+        if seam_h || joint { return (scale3(acc, 0.92f32), 1.0f32, 0.0f32) }
+        let grain = 0.94f32 + ((hash2(iu >> 1, iv) & 7).to_f32() * 0.018f32)
+        let shade = 0.95f32 + (board.to_f32() * 0.03f32)
+        return (scale3(base, bvar * grain * shade), 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_LOG || pat == bloodseed.looks.PAT_BIRCH_LOG {
+        if is_end && bl.top != bl.side {
+            if iu == 0 || iu == 15 || iv == 0 || iv == 15 { return (rgb(bl.side), 1.0f32, 0.0f32) }
+            let dx = if iu >= 8 { iu - 8 } else { 7 - iu }
+            let dy = if iv >= 8 { iv - 8 } else { 7 - iv }
+            let ring = std.num.max(dx, dy)
+            let col = if (ring & 1) == 1 { mix3(base, acc, 0.35f32) } else { base }
+            return (scale3(col, bvar), 1.0f32, 0.0f32)
+        }
+        // Align bark grain along the log axis.
+        let (along, across) = if axis == 1 || (axis == 2 && (face == 0 || face == 1)) { (iu, iv) } else { (iv, iu) }
+        if pat == bloodseed.looks.PAT_BIRCH_LOG {
+            let knot = (hash2(across >> 1, along >> 1) & 15) == 0 || (hash2(across >> 2, along) & 31) == 7
+            let col = if knot { acc } else { scale3(base, 0.95f32 + (thash & 3).to_f32() * 0.02f32) }
+            return (col, 1.0f32, 0.0f32)
+        }
+        let ridge = (hash2(across, along >> 2) & 3) == 0
+        let col = if ridge { mix3(base, acc, 0.72f32) } else { scale3(base, 0.94f32 + ((hash2(across, along >> 1) & 3).to_f32() * 0.04f32)) }
+        return (scale3(col, bvar), 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_BRICKS {
+        let row = iv >> 2
+        let mortar = (iv & 3) == 0 || ((iu + (row & 1) * 4) & 7) == 0
+        if mortar { return (acc, 1.0f32, 0.0f32) }
+        let brick_id = hash2((iu + (row & 1) * 4) >> 3, row + (bhash & 7) * 4)
+        let shade = 0.91f32 + ((brick_id & 7).to_f32() * 0.026f32)
+        return (scale3(base, bvar * shade), 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_COBBLE {
+        let cx = (iu + ((iv >> 2) & 1) * 2) >> 2
+        let cy = iv >> 2
+        let ch = hash2(cx + (bhash & 3) * 5, cy + ((bhash >> 2) & 3) * 7)
+        let lx4 = (iu + ((iv >> 2) & 1) * 2) & 3
+        let ly4 = iv & 3
+        let crack = lx4 == 0 || ly4 == 0 || (lx4 == 3 && ly4 == 3 && (ch & 1) == 0)
+        if crack { return (scale3(acc, 0.95f32), 1.0f32, 0.0f32) }
+        let shade = 0.88f32 + ((ch & 7).to_f32() * 0.036f32)
+        return (scale3(base, bvar * shade), 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_LEAVES {
+        let lh = hash2((iu >> 1) + (bhash & 7) * 9, (iv >> 1) + ((bhash >> 3) & 7) * 9)
+        let sub_h = hash2(iu + (bhash & 3) * 16, iv + ((bhash >> 2) & 3) * 16)
+        let col = if (lh & 7) < 2 || (sub_h & 7) == 0 {
+            acc
+        } else if (lh & 7) == 7 {
+            scale3(base, 1.15f32)
+        } else {
+            scale3(base, 0.94f32 + ((sub_h & 3).to_f32() * 0.04f32))
+        }
+        return (scale3(col, bvar), 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_GLASS {
+        let border = iu == 0 || iu == 15 || iv == 0 || iv == 15
+        let glint = (iu + iv == 19 || iu + iv == 20) && iu >= 10 && iu <= 13
+        let glint2 = (iu + iv == 8) && iu >= 2 && iu <= 4
+        if border { return (acc, 0.72f32, 0.0f32) }
+        if glint || glint2 { return (mix3(base, acc, 0.75f32), 0.55f32, 0.0f32) }
+        let a = if raw_col == 0xdbe8f0 { 0.14f32 } else { 0.42f32 }
+        return (base, a, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_ICE {
+        let streak = ((iu + iv) % 9 == 0) && ((iu ^ iv) & 3) != 0
+        let col = if streak { acc } else { scale3(base, 0.96f32 + ((thash & 3).to_f32() * 0.02f32)) }
+        let a = if (bl.flags & bloodseed.looks.F_TRANSLUCENT) != 0 { (if streak { 0.68f32 } else { 0.46f32 }) } else { 1.0f32 }
+        return (col, a, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_BOOKSHELF {
+        if face == 2 || face == 3 {
+            let seam = (iv & 3) == 0
+            return (scale3(if seam { scale3(base, 0.78f32) } else { base }, bvar), 1.0f32, 0.0f32)
+        }
+        if iv == 0 || iv == 7 || iv == 8 || iv == 15 { return (scale3(base, 0.90f32), 1.0f32, 0.0f32) }
+        if iv == 6 || iv == 14 { return (scale3(base, 0.45f32), 1.0f32, 0.0f32) }
+        let bk = hash2(iu >> 1, iv >> 3) % 5
+        let spine: u32 = match bk { 0 => 0x9c2c24, 1 => 0x2c4a8c, 2 => 0x2f7538, 3 => 0xc49a38, _ => 0x6e472c }
+        let stripe = if (iu & 1) == 0 { 1.0f32 } else { 0.80f32 }
+        return (scale3(rgb(spine), stripe), 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_SANDSTONE {
+        if face == 2 { return (scale3(base, bvar * (0.96f32 + (thash & 3).to_f32() * 0.02f32)), 1.0f32, 0.0f32) }
+        if iv >= 13 { return (scale3(rgb(bl.top), bvar), 1.0f32, 0.0f32) }
+        let band = if iv == 12 || iv == 7 || iv == 3 { acc } else { mix3(base, acc, ((thash & 3).to_f32()) * 0.14f32) }
+        return (scale3(band, bvar), 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_CHISELED {
+        let rim = iu == 0 || iu == 15 || iv == 0 || iv == 15
+        let inner = (iu == 3 || iu == 12) && iv >= 3 && iv <= 12 || (iv == 3 || iv == 12) && iu >= 3 && iu <= 12
+        let col = if rim || inner { acc } else { scale3(base, 0.96f32 + (thash & 3).to_f32() * 0.02f32) }
+        return (scale3(col, bvar), 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_RIBBED {
+        // Hay block has red twine bands; melon/pumpkin/cactus have vertical grooves.
+        if bl.accent == 0xb53224 && face != 2 && face != 3 && (iv == 4 || iv == 11) {
+            return (acc, 1.0f32, 0.0f32)
+        }
+        // TNT white center band.
+        if bl.accent == 0xf2eee8 && face != 2 && face != 3 && iv >= 5 && iv <= 10 {
+            return (acc, 1.0f32, 0.0f32)
+        }
+        let rib = (iu & 3) == 0
+        let col = if rib { acc } else { scale3(base, 0.95f32 + (thash & 3).to_f32() * 0.025f32) }
+        return (scale3(col, bvar), 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_LAVA {
+        let cell = hash2((iu >> 1) + (bx.to_u32() & 3) * 8, (iv >> 1) + (bz.to_u32() & 3) * 8) & 7
+        let col = if cell <= 2 { acc } else if cell >= 6 { scale3(base, 0.78f32) } else { base }
+        return (col, 1.0f32, 1.15f32)
+    }
+    if pat == bloodseed.looks.PAT_MAGMA {
+        let crack = ((iu + iv) % 5 == 0 && (thash & 3) != 0) || (thash & 7) == 0
+        if crack { return (acc, 1.0f32, 0.95f32) }
+        return (scale3(base, 0.90f32 + (thash & 3).to_f32() * 0.05f32), 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_MUSHROOM_CAP {
+        let spot = (iu >= 3 && iu <= 5 && iv >= 10 && iv <= 12) || (iu >= 10 && iu <= 12 && iv >= 4 && iv <= 6) || (iu >= 9 && iu <= 11 && iv >= 11 && iv <= 13)
+        let col = if spot && face != 3 { acc } else { scale3(base, bvar * (0.94f32 + (thash & 3).to_f32() * 0.03f32)) }
+        return (col, 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_WOOL {
+        // Beds have a crisp white pillow on the head part (sub >= 4).
+        if sub >= 4 && face == 2 && bl.accent == 0xedeff2 && (iu >= 10 || iv <= 5) {
+            return (acc, 1.0f32, 0.0f32)
+        }
+        let weave = ((iu ^ iv) & 1) == 0
+        let col = if weave { base } else { mix3(base, acc, 0.35f32) }
+        return (scale3(col, bvar), 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_METAL {
+        let edge = iu == 0 || iu == 15 || iv == 0 || iv == 15
+        let hi = (iu == 1 && iv >= 1 && iv <= 14) || (iv == 14 && iu >= 1 && iu <= 14)
+        let col = if edge { acc } else if hi { scale3(base, 1.12f32) } else { base }
+        return (col, 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_LADDER {
+        let rail = (iu >= 2 && iu <= 3) || (iu >= 12 && iu <= 13)
+        let rung = (iv == 2 || iv == 6 || iv == 10 || iv == 14) && iu >= 1 && iu <= 14
+        if !rail && !rung { return (base, 0.0f32, 0.0f32) }
+        return (if rung { acc } else { base }, 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_RAIL {
+        let track = (iu >= 2 && iu <= 3) || (iu >= 12 && iu <= 13)
+        let tie = (iv == 1 || iv == 5 || iv == 9 || iv == 13) && iu >= 1 && iu <= 14
+        if !track && !tie { return (base, 0.0f32, 0.0f32) }
+        return (if track { base } else { acc }, 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_BARS {
+        let bar = (iu == 2 || iu == 6 || iu == 10 || iu == 14) || (iv == 1 || iv == 8 || iv == 14)
+        if !bar { return (base, 0.0f32, 0.0f32) }
+        return (if (iu & 2) == 0 { base } else { acc }, 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_VINE {
+        let vh = hash2(iu >> 1, (iv >> 1) + (bhash & 7) * 5)
+        let leaf = (vh & 7) < 4 && (iv > 2 || (vh & 1) == 0)
+        if !leaf { return (base, 0.0f32, 0.0f32) }
+        return (if (vh & 3) == 0 { acc } else { base }, 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_TORCH {
+        // Upper flame/lantern core glows brightly.
+        let flame = if face == 2 { true } else if bl.side == 0x3f4550 { iv >= 2 && iv <= 6 && iu >= 6 && iu <= 9 } else { iv >= 7 }
+        if flame && is_lit { return (acc, 1.0f32, 1.35f32) }
+        return (base, 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_FURNACE {
+        let front_face: u8 = match sub & 3 { 0 => 5, 1 => 4, 2 => 1, _ => 0 }
+        if face == front_face && iu >= 3 && iu <= 12 && (iv >= 2 && iv <= 5 || iv >= 9 && iv <= 12) {
+            if is_lit { return (Vec3 { x: 1.0f32, y: 0.62f32, z: 0.16f32 }, 1.0f32, 1.15f32) }
+            return (acc, 1.0f32, 0.0f32)
+        }
+        return (scale3(base, bvar * (0.94f32 + (thash & 3).to_f32() * 0.03f32)), 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_DOOR {
+        let frame = iu <= 1 || iu >= 14 || iv <= 1 || iv >= 14 || (iv >= 7 && iv <= 8)
+        let panel = (iu >= 4 && iu <= 11) && ((iv >= 3 && iv <= 5) || (iv >= 10 && iv <= 12))
+        let col = if frame { acc } else if panel { scale3(base, 0.88f32) } else { base }
+        return (scale3(col, bvar), 1.0f32, 0.0f32)
+    }
+    if pat == bloodseed.looks.PAT_PILLAR {
+        if is_end {
+            let rim = iu == 0 || iu == 15 || iv == 0 || iv == 15
+            return (if rim { acc } else { base }, 1.0f32, 0.0f32)
+        }
+        let groove = (iu & 3) == 0
+        return (scale3(if groove { acc } else { base }, bvar), 1.0f32, 0.0f32)
+    }
+    (scale3(base, bvar), 1.0f32, 0.0f32)
+}
+
+/// Evaluates a crossed-plant or hash-crop silhouette at local plane coordinates (s, y) in [0, 1]^2.
+/// Returns (hit, colour, alpha, emit).
+fn eval_plant(
+    shape: u32, bl: bloodseed.looks.Block, info: u32,
+    bx: i64, by: i64, bz: i64, s: f32, y: f32,
+    grass_tint: Vec3, foliage_tint: Vec3
+) -> (bool, Vec3, f32, f32) {
+    let sub = bloodseed.looks.sub_of(info)
+    let bhash = hash3(bx, by, bz)
+    let jitter = ((bhash & 15).to_f32() - 7.5f32) * 0.014f32
+    let u = s + jitter
+    let base = if (bl.flags & bloodseed.looks.F_TINT_GRASS) != 0 {
+        grass_tint
+    } else if (bl.flags & bloodseed.looks.F_TINT_FOLIAGE) != 0 {
+        foliage_tint
+    } else {
+        rgb(bl.side)
+    }
+    let acc = rgb(bl.accent)
+    let shade = 0.85f32 + y * 0.25f32
+
+    if shape == bloodseed.looks.SH_CROSS_GRASS {
+        // Five tufted blades tapering cleanly upward.
+        if u < 0.08f32 || u > 0.92f32 || y > 0.78f32 { return (false, base, 0.0f32, 0.0f32) }
+        let idx = std.f32.floor(u * 10.0f32).to_u32()
+        let bh = 0.38f32 + ((hash2(idx, bhash) & 7).to_f32() * 0.052f32)
+        let frac = u * 10.0f32 - idx.to_f32()
+        let half_w = 0.44f32 * (1.0f32 - y / (bh + 0.08f32))
+        if y <= bh && std.f32.abs(frac - 0.5f32) <= half_w {
+            return (true, scale3(base, shade), 1.0f32, 0.0f32)
+        }
+        return (false, base, 0.0f32, 0.0f32)
+    }
+    if shape == bloodseed.looks.SH_CROSS_TALL_LO {
+        if u < 0.10f32 || u > 0.90f32 { return (false, base, 0.0f32, 0.0f32) }
+        let idx = std.f32.floor(u * 8.0f32).to_u32()
+        let frac = u * 8.0f32 - idx.to_f32()
+        let gap = std.f32.abs(frac - 0.5f32) > 0.38f32 && y > 0.25f32
+        if !gap { return (true, scale3(base, 0.82f32 + y * 0.20f32), 1.0f32, 0.0f32) }
+        return (false, base, 0.0f32, 0.0f32)
+    }
+    if shape == bloodseed.looks.SH_CROSS_TALL_HI {
+        if u < 0.10f32 || u > 0.90f32 || y > 0.90f32 { return (false, base, 0.0f32, 0.0f32) }
+        let idx = std.f32.floor(u * 8.0f32).to_u32()
+        let bh = 0.48f32 + ((hash2(idx, bhash) & 7).to_f32() * 0.055f32)
+        let frac = u * 8.0f32 - idx.to_f32()
+        let half_w = 0.45f32 * (1.0f32 - y / (bh + 0.10f32))
+        if y <= bh && std.f32.abs(frac - 0.5f32) <= half_w {
+            return (true, scale3(base, shade), 1.0f32, 0.0f32)
+        }
+        return (false, base, 0.0f32, 0.0f32)
+    }
+    if shape == bloodseed.looks.SH_CROSS_FLOWER {
+        let du = u - 0.5f32
+        let dv = y - 0.56f32
+        let d2 = du * du + dv * dv
+        if d2 < 0.044f32 {
+            // Bright sunny center on white daisies/dandelions.
+            let col = if d2 < 0.005f32 && bl.accent == 0xf2f2ec { Vec3 { x: 0.96f32, y: 0.82f32, z: 0.16f32 } } else { acc }
+            return (true, col, 1.0f32, 0.0f32)
+        }
+        // Green stem and tiny leaf.
+        if (std.f32.abs(du) < 0.055f32 && y < 0.46f32) || (du > -0.20f32 && du < 0.18f32 && y > 0.14f32 && y < 0.27f32 && std.f32.abs(du - (y - 0.18f32)) < 0.08f32) {
+            return (true, scale3(base, shade), 1.0f32, 0.0f32)
+        }
+        return (false, base, 0.0f32, 0.0f32)
+    }
+    if shape == bloodseed.looks.SH_CROSS_DBL_LO {
+        let du = std.f32.abs(u - 0.5f32)
+        if du < 0.24f32 {
+            let h = hash2(std.f32.floor(u * 12.0f32).to_u32(), std.f32.floor(y * 12.0f32).to_u32())
+            if du < 0.08f32 || (h & 3) < 2 {
+                let col = if (h & 7) == 0 && y > 0.45f32 && bl.accent != 0xf7cc1c { acc } else { scale3(base, shade) }
+                return (true, col, 1.0f32, 0.0f32)
+            }
+        }
+        return (false, base, 0.0f32, 0.0f32)
+    }
+    if shape == bloodseed.looks.SH_CROSS_DBL_HI {
+        let du = u - 0.5f32
+        let dv = y - 0.52f32
+        let d2 = du * du + dv * dv
+        if d2 < 0.11f32 {
+            let h = hash2(std.f32.floor(u * 14.0f32).to_u32(), std.f32.floor(y * 14.0f32).to_u32())
+            if d2 < 0.03f32 && bl.accent == 0xf7cc1c { return (true, Vec3 { x: 0.36f32, y: 0.22f32, z: 0.08f32 }, 1.0f32, 0.0f32) }
+            if d2 < 0.065f32 || (h & 3) < 3 {
+                let col = if (h & 7) == 0 && bl.accent != 0xf7cc1c { base } else { acc }
+                return (true, scale3(col, 0.92f32 + y * 0.14f32), 1.0f32, 0.0f32)
+            }
+        }
+        if std.f32.abs(du) < 0.07f32 && y < 0.38f32 { return (true, scale3(base, shade), 1.0f32, 0.0f32) }
+        return (false, base, 0.0f32, 0.0f32)
+    }
+    if shape == bloodseed.looks.SH_CROSS_SAPLING {
+        let du = u - 0.5f32
+        let dv = y - 0.62f32
+        if du * du + dv * dv < 0.082f32 {
+            let h = hash2(std.f32.floor(u * 14.0f32).to_u32(), std.f32.floor(y * 14.0f32).to_u32())
+            if (h & 7) < 6 { return (true, scale3(rgb(bl.top), 0.88f32 + (h & 3).to_f32() * 0.06f32), 1.0f32, 0.0f32) }
+        }
+        if std.f32.abs(du) < 0.065f32 && y < 0.48f32 { return (true, base, 1.0f32, 0.0f32) }
+        return (false, base, 0.0f32, 0.0f32)
+    }
+    if shape == bloodseed.looks.SH_CROSS_MUSHROOM {
+        let du = u - 0.5f32
+        let dv = y - 0.34f32
+        if y >= 0.28f32 && du * du * 0.65f32 + dv * dv < 0.036f32 {
+            let spot = bl.top == 0xd42b26 && std.f32.abs(du - 0.08f32) < 0.045f32 && y > 0.38f32 && y < 0.46f32
+            return (true, if spot { Vec3 { x: 0.94f32, y: 0.91f32, z: 0.84f32 } } else { rgb(bl.top) }, 1.0f32, 0.0f32)
+        }
+        if std.f32.abs(du) < 0.075f32 && y < 0.30f32 { return (true, base, 1.0f32, 0.0f32) }
+        return (false, base, 0.0f32, 0.0f32)
+    }
+    if shape == bloodseed.looks.SH_CROSS_CANE {
+        let hit_stalk = std.f32.abs(u - 0.24f32) < 0.055f32 || std.f32.abs(u - 0.52f32) < 0.055f32 || std.f32.abs(u - 0.78f32) < 0.055f32
+        if hit_stalk {
+            let node = (std.f32.floor(y * 16.0f32).to_u32() & 3) == 0
+            return (true, if node { acc } else { scale3(base, shade) }, 1.0f32, 0.0f32)
+        }
+        return (false, base, 0.0f32, 0.0f32)
+    }
+    if shape == bloodseed.looks.SH_CROSS_BUSH {
+        if u < 0.12f32 || u > 0.88f32 || y > 0.76f32 { return (false, base, 0.0f32, 0.0f32) }
+        let du = u - 0.5f32
+        let dv = y - 0.36f32
+        if du * du + dv * dv < 0.14f32 {
+            let h = hash2(std.f32.floor(u * 14.0f32).to_u32(), std.f32.floor(y * 14.0f32).to_u32())
+            if (h & 7) < 5 {
+                let berry = sub >= 2 && bl.accent == 0xd4222c && (h & 7) == 0
+                return (true, if berry { acc } else { scale3(base, shade) }, 1.0f32, 0.0f32)
+            }
+        }
+        return (false, base, 0.0f32, 0.0f32)
+    }
+    if shape == bloodseed.looks.SH_CROSS_WEB {
+        let on_line = std.f32.abs(s - y) < 0.055f32 || std.f32.abs(s + y - 1.0f32) < 0.055f32 || std.f32.abs(s - 0.5f32) < 0.04f32 || std.f32.abs(y - 0.5f32) < 0.04f32
+        let ring = std.f32.abs(std.f32.sqrt((s - 0.5f32) * (s - 0.5f32) + (y - 0.5f32) * (y - 0.5f32)) - 0.28f32) < 0.035f32
+        if on_line || ring { return (true, base, 0.62f32, 0.0f32) }
+        return (false, base, 0.0f32, 0.0f32)
+    }
+    if shape == bloodseed.looks.SH_CROSS_FIRE {
+        let du = std.f32.abs(s - 0.5f32)
+        let tip = 0.86f32 - du * 1.45f32 + ((hash2(std.f32.floor(s * 12.0f32).to_u32(), bhash) & 3).to_f32() * 0.05f32)
+        if y < tip && du < 0.44f32 {
+            let core = y < 0.35f32 && du < 0.22f32
+            return (true, if core { acc } else { base }, 0.92f32, 1.4f32)
+        }
+        return (false, base, 0.0f32, 0.0f32)
+    }
+    if shape == bloodseed.looks.SH_CROP_HASH {
+        let h_max = 0.16f32 + sub.to_f32() * 0.115f32
+        if y > h_max { return (false, base, 0.0f32, 0.0f32) }
+        let idx = std.f32.floor(s * 10.0f32).to_u32()
+        let gap = y > h_max - 0.16f32 && (idx & 1) == 0
+        if gap { return (false, base, 0.0f32, 0.0f32) }
+        let ripe = sub.to_f32() / 7.0f32
+        let col = if bl.accent == 0xdfb842 { mix3(base, acc, ripe) } else if y < 0.20f32 && ripe > 0.6f32 { acc } else { base }
+        return (true, scale3(col, shade), 1.0f32, 0.0f32)
+    }
+    (false, base, 0.0f32, 0.0f32)
+}
+
+/// Advances a DDA ray cleanly to the exit of the current 4x4x4 macro-cell, preserving exact voxel crossing distances.
+@inline(always)
+fn macro_step(
+    mut x: i64, mut y: i64, mut z: i64,
+    sx: i64, sy: i64, sz: i64,
+    mut tx: f32, mut ty: f32, mut tz: f32,
+    dx: f32, dy: f32, dz: f32
+) -> (f32, u8) {
+    let step_x = if sx > 0 { 3 - (x & 3) } else { x & 3 }
+    let step_y = if sy > 0 { 3 - (y & 3) } else { y & 3 }
+    let step_z = if sz > 0 { 3 - (z & 3) } else { z & 3 }
+    let mtx = tx + step_x.to_f32() * dx
+    let mty = ty + step_y.to_f32() * dy
+    let mtz = tz + step_z.to_f32() * dz
+    if mtx <= mty && mtx <= mtz {
+        x += sx * (step_x + 1); tx = mtx + dx
+        while ty <= mtx { y += sy; ty += dy }
+        while tz <= mtx { z += sz; tz += dz }
+        return (mtx, if sx > 0 { 1 } else { 0 })
+    }
+    if mty <= mtz {
+        y += sy * (step_y + 1); ty = mty + dy
+        while tx <= mty { x += sx; tx += dx }
+        while tz <= mty { z += sz; tz += dz }
+        return (mty, if sy > 0 { 3 } else { 2 })
+    }
+    z += sz * (step_z + 1); tz = mtz + dz
+    while tx <= mtz { x += sx; tx += dx }
+    while ty <= mtz { y += sy; ty += dy }
+    (mtz, if sz > 0 { 5 } else { 4 })
+}
+
+/// Shadow ray transmission in [0.0, 1.0] toward `sun_dir` from world point `from`.
+/// Leaves transmit soft dappled light; translucent blocks soften slightly; air/water/small plants pass through.
+fn trace_shadow(b: Box, ac: Accel, from: Vec3, dir: Vec3, inv_x: f32, inv_y: f32, inv_z: f32, top_y: i64) -> f32 {
+    let px = from.x
+    let py = from.y
+    let pz = from.z
+    let x = std.f32.floor(px).to_i64()
+    let y = std.f32.floor(py).to_i64()
+    let z = std.f32.floor(pz).to_i64()
+    if x < 0 || y < 0 || z < 0 || x >= b.w || y >= top_y || z >= b.d { return 1.0f32 }
+    let (sx, sy, sz): (i64, i64, i64) = (if dir.x >= 0.0f32 { 1 } else { -1 }, if dir.y >= 0.0f32 { 1 } else { -1 }, if dir.z >= 0.0f32 { 1 } else { -1 })
+    let dx = std.f32.abs(inv_x)
+    let dy = std.f32.abs(inv_y)
+    let dz = std.f32.abs(inv_z)
+    let tx = if std.f32.abs(dir.x) > 1.0e-6f32 { (if sx > 0 { x.to_f32() + 1.0f32 - px } else { px - x.to_f32() }) * dx } else { 1.0e9f32 }
+    let ty = if std.f32.abs(dir.y) > 1.0e-6f32 { (if sy > 0 { y.to_f32() + 1.0f32 - py } else { py - y.to_f32() }) * dy } else { 1.0e9f32 }
+    let tz = if std.f32.abs(dir.z) > 1.0e-6f32 { (if sz > 0 { z.to_f32() + 1.0f32 - pz } else { pz - z.to_f32() }) * dz } else { 1.0e9f32 }
+    let vis = 1.0f32
+    let t = 0.0f32
+    while x >= 0 && y >= 0 && z >= 0 && x < b.w && y < top_y && z < b.d {
+        // 4x4x4 macro-skip for empty shadow cells.
+        let m = ac.macro_grid[(((y >> 2) * ac.md + (z >> 2)) * ac.mw + (x >> 2)).to_u64()]
+        if (m & M_SHADOW) == 0 {
+            let (nt, _) = macro_step(mut x, mut y, mut z, sx, sy, sz, mut tx, mut ty, mut tz, dx, dy, dz)
+            t = nt
+            continue
+        }
+        let st = b.at(x, y, z)
+        if st != 0 {
+            let info = bloodseed.looks.STATES[st.to_u64()]
+            if (info & bloodseed.looks.FAST_SHADOW_SKIP) == 0 {
+                if (info & bloodseed.looks.FAST_OPAQUE_FULL) != 0 {
+                    let bl = bloodseed.looks.block_of(info)
+                    if (bl.flags & bloodseed.looks.F_LEAVES) != 0 {
+                        vis *= 0.48f32
+                        if vis < 0.16f32 { return vis }
+                    } else {
+                        return 0.0f32
+                    }
+                } else {
+                    let shape = bloodseed.looks.shape_of(info)
+                    if shape >= 16 {
+                        let t_exit = std.f32.min(tx, std.f32.min(ty, tz))
+                        let (hit, _, _) = hit_boxes(shape, px - x.to_f32(), py - y.to_f32(), pz - z.to_f32(), inv_x, inv_y, inv_z, t, t_exit, 0)
+                        if hit { return 0.0f32 }
+                    }
+                }
+            }
+        }
+        if tx < ty && tx < tz { t = tx; tx += dx; x += sx } else if ty < tz { t = ty; ty += dy; y += sy } else { t = tz; tz += dz; z += sz }
+    }
+    vis
+}
+
+/// Tests ray against all packed boxes of a shape (>= 16). Returns (hit, best_t, hit_face).
+fn hit_boxes(
+    shape: u32, ox: f32, oy: f32, oz: f32,
+    inv_x: f32, inv_y: f32, inv_z: f32,
+    t_enter: f32, t_exit: f32, entry_face: u8
+) -> (bool, f32, u8) {
+    let sp = bloodseed.looks.SHAPES[(shape - 16).to_u64()]
+    let start = (sp >> 8).to_u64()
+    let count = (sp & 255).to_u64()
+    let (found, best_t, best_face) = (false, t_exit + 1.0f32, entry_face)
+    for k in start..start + count {
+        let bx = bloodseed.looks.BOXES[k]
+        let x0 = (bx & 31).to_f32() * 0.0625f32
+        let y0 = ((bx >> 5) & 31).to_f32() * 0.0625f32
+        let z0 = ((bx >> 10) & 31).to_f32() * 0.0625f32
+        let x1 = ((bx >> 15) & 31).to_f32() * 0.0625f32
+        let y1 = ((bx >> 20) & 31).to_f32() * 0.0625f32
+        let z1 = ((bx >> 25) & 31).to_f32() * 0.0625f32
+        let (hit, ht, hface) = hit_single_box(x0, y0, z0, x1, y1, z1, ox, oy, oz, inv_x, inv_y, inv_z, t_enter, t_exit, entry_face)
+        if hit && ht < best_t { found = true; best_t = ht; best_face = hface }
+    }
+    (found, best_t, best_face)
+}
+
+/// Shades an opaque or translucent solid hit with warm sun, cool sky hemisphere, AO, soft shadows and local glow.
+fn shade_surface(
+    b: Box, ac: Accel, albedo: Vec3, emit: f32, face: u8,
+    bx: i64, by: i64, bz: i64, lx: f32, ly: f32, lz: f32,
+    sun: Vec3, sun_inv: Vec3, top_y: i64, caves: bool, do_ao: bool
+) -> Vec3 {
+    let (nx, ny, nz) = face_normal(face)
+    let ndotl = std.f32.max(0.0f32, nx.to_f32() * sun.x + ny.to_f32() * sun.y + nz.to_f32() * sun.z)
+    let ao = if do_ao && !caves { face_ao(b, bx, by, bz, face, lx, ly, lz) } else { 1.0f32 }
+    if caves {
+        // Cave mode: crisp depth gradient + side shading + warm local torch/lava glow.
+        let face_k: f32 = match face { 2 => 1.0f32, 0 | 1 => 0.78f32, 4 | 5 => 0.65f32, _ => 0.48f32 }
+        let depth_k = 0.55f32 + 0.45f32 * std.f32.min(1.0f32, by.to_f32() / 68.0f32)
+        let wx = bx.to_f32() + lx + nx.to_f32() * 0.35f32
+        let wy = by.to_f32() + ly + ny.to_f32() * 0.35f32
+        let wz = bz.to_f32() + lz + nz.to_f32() * 0.35f32
+        let glow = sample_glow(ac, wx, wy, wz)
+        let light = add3(scale3(Vec3 { x: 0.96f32, y: 0.98f32, z: 1.05f32 }, face_k * depth_k), scale3(glow, 1.15f32))
+        let lit = mul3(albedo, light)
+        if emit > 0.0f32 { return add3(scale3(lit, 0.35f32), scale3(albedo, emit * 1.15f32)) }
+        return lit
+    }
+    // Shadow ray offset slightly outside the hit point.
+    let wx = bx.to_f32() + lx + nx.to_f32() * 0.015f32
+    let wy = by.to_f32() + ly + ny.to_f32() * 0.015f32
+    let wz = bz.to_f32() + lz + nz.to_f32() * 0.015f32
+    let shadow = if ndotl > 0.001f32 && emit < 0.8f32 {
+        trace_shadow(b, ac, Vec3 { x: wx, y: wy, z: wz }, sun, sun_inv.x, sun_inv.y, sun_inv.z, top_y)
+    } else {
+        0.0f32
+    }
+    // Warm sunlit key + cool atmospheric sky hemisphere fill (balanced so sunlit tops stay true colour).
+    let sky_k: f32 = match face { 2 => 1.0f32, 3 => 0.42f32, _ => 0.72f32 }
+    let sky = scale3(Vec3 { x: 0.24f32, y: 0.31f32, z: 0.42f32 }, sky_k * ao)
+    let sun_ao = 0.65f32 + 0.35f32 * ao
+    let direct = scale3(Vec3 { x: 1.08f32, y: 0.99f32, z: 0.85f32 }, ndotl * shadow * sun_ao * 0.96f32)
+    // Sample glow strictly on the open air/water side of the hit face so buried lava never bleeds through rock.
+    let (sx_g, sy_g, sz_g) = (wx + nx.to_f32() * 0.65f32, wy + ny.to_f32() * 0.65f32, wz + nz.to_f32() * 0.65f32)
+    let glow = if sx_g >= 0.0f32 && sx_g < b.w.to_f32() && sz_g >= 0.0f32 && sz_g < b.d.to_f32() {
+        sample_glow(ac, sx_g, sy_g, sz_g)
+    } else if (ac.macro_grid[(((by >> 2) * ac.md + (bz >> 2)) * ac.mw + (bx >> 2)).to_u64()] & M_GLOW) != 0 {
+        let near_lit = (bloodseed.looks.STATES[b.at_safe(bx + 1, by, bz).to_u64()] | bloodseed.looks.STATES[b.at_safe(bx - 1, by, bz).to_u64()] | bloodseed.looks.STATES[b.at_safe(bx, by + 1, bz).to_u64()] | bloodseed.looks.STATES[b.at_safe(bx, by - 1, bz).to_u64()] | bloodseed.looks.STATES[b.at_safe(bx, by, bz + 1).to_u64()] | bloodseed.looks.STATES[b.at_safe(bx, by, bz - 1).to_u64()]) & bloodseed.looks.FAST_LIT
+        if near_lit != 0 { sample_glow(ac, wx, wy, wz) } else { Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 } }
+    } else {
+        Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+    }
+    let total_light = add3(add3(sky, direct), scale3(glow, 0.85f32))
+    let lit = mul3(albedo, total_light)
+    if emit > 0.0f32 {
+        return add3(scale3(lit, std.f32.max(0.15f32, 1.0f32 - emit * 0.7f32)), scale3(albedo, emit * 1.02f32))
+    }
+    lit
+}
+
+/// Applies Beer-Lambert underwater absorption & scattering over travel distance `dist`.
+fn apply_water(
+    dist: f32, water_col: Vec3, sun_lit: f32,
+    mut acc: Vec3, mut trans: Vec3
+) -> (Vec3, Vec3) {
+    if dist <= 0.001f32 { return (acc, trans) }
+    // Clear physical spectral attenuation: shallow rivers read clearly wet blue while deep monuments shine through.
+    let ar = std.f32.exp(-dist * 0.125f32)
+    let ag = std.f32.exp(-dist * 0.048f32)
+    let ab = std.f32.exp(-dist * 0.026f32)
+    let scat = scale3(water_col, 0.55f32 + 0.42f32 * sun_lit)
+    acc.x += trans.x * scat.x * (1.0f32 - ar)
+    acc.y += trans.y * scat.y * (1.0f32 - ag)
+    acc.z += trans.z * scat.z * (1.0f32 - ab)
+    trans.x *= ar
+    trans.y *= ag
+    trans.z *= ab
+    (acc, trans)
+}
+
+/// Traces one primary ray through the voxel box, compositing translucent water, ice, glass, plants and solids.
+fn trace_ray(
+    b: Box, ac: Accel, from: Vec3, dir: Vec3, inv_x: f32, inv_y: f32, inv_z: f32,
+    sun: Vec3, sun_inv: Vec3, bg: Vec3, top_y: i64, caves: bool
+) -> Vec3 {
+    // Ray-box entry/exit against [0..w, 0..top_y, 0..d].
+    let (near, far): (f32, f32) = (0.0f32, 1.0e9f32)
+    let entry_face: u8 = 2
+    let (ax, bx_t) = ((0.0f32 - from.x) * inv_x, (b.w.to_f32() - from.x) * inv_x)
+    let (t0x, t1x) = (std.f32.min(ax, bx_t), std.f32.max(ax, bx_t))
+    let (ay, by_t) = ((0.0f32 - from.y) * inv_y, (top_y.to_f32() - from.y) * inv_y)
+    let (t0y, t1y) = (std.f32.min(ay, by_t), std.f32.max(ay, by_t))
+    let (az, bz_t) = ((0.0f32 - from.z) * inv_z, (b.d.to_f32() - from.z) * inv_z)
+    let (t0z, t1z) = (std.f32.min(az, bz_t), std.f32.max(az, bz_t))
+    near = std.f32.max(near, std.f32.max(t0x, std.f32.max(t0y, t0z)))
+    far = std.f32.min(far, std.f32.min(t1x, std.f32.min(t1y, t1z)))
+    if near >= far { return bg }
+    if t0x >= t0y && t0x >= t0z { entry_face = if dir.x > 0.0f32 { 1 } else { 0 } }
+    else if t0y >= t0z { entry_face = if dir.y > 0.0f32 { 3 } else { 2 } }
+    else { entry_face = if dir.z > 0.0f32 { 5 } else { 4 } }
+
+    let t = near + 1.0e-4f32
+    let px = from.x + dir.x * t
+    let py = from.y + dir.y * t
+    let pz = from.z + dir.z * t
+    let x = std.num.clamp(std.f32.floor(px).to_i64(), 0, b.w - 1)
+    let y = std.num.clamp(std.f32.floor(py).to_i64(), 0, top_y - 1)
+    let z = std.num.clamp(std.f32.floor(pz).to_i64(), 0, b.d - 1)
+    let (sx, sy, sz): (i64, i64, i64) = (if dir.x >= 0.0f32 { 1 } else { -1 }, if dir.y >= 0.0f32 { 1 } else { -1 }, if dir.z >= 0.0f32 { 1 } else { -1 })
+    let dx = std.f32.abs(inv_x)
+    let dy = std.f32.abs(inv_y)
+    let dz = std.f32.abs(inv_z)
+    let tx = if std.f32.abs(dir.x) > 1.0e-6f32 { t + (if sx > 0 { x.to_f32() + 1.0f32 - px } else { px - x.to_f32() }) * dx } else { 1.0e9f32 }
+    let ty = if std.f32.abs(dir.y) > 1.0e-6f32 { t + (if sy > 0 { y.to_f32() + 1.0f32 - py } else { py - y.to_f32() }) * dy } else { 1.0e9f32 }
+    let tz = if std.f32.abs(dir.z) > 1.0e-6f32 { t + (if sz > 0 { z.to_f32() + 1.0f32 - pz } else { pz - z.to_f32() }) * dz } else { 1.0e9f32 }
+
+    let acc = Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+    let trans = Vec3 { x: 1.0f32, y: 1.0f32, z: 1.0f32 }
+    let in_water = false
+    let water_t = 0.0f32
+    let water_col = Vec3 { x: 0.18f32, y: 0.43f32, z: 0.84f32 }
+    let water_lit = 1.0f32
+    let prev_trans_block: u32 = 1024
+    let in_cave_air = false
+    let face = entry_face
+    let macro_mask: u8 = if caves { M_CAVE } else { M_NORMAL }
+
+    while x >= 0 && y >= 0 && z >= 0 && x < b.w && y < top_y && z < b.d {
+        // 4x4x4 macro-cell skip: empty cells OR pure-water interior cells while already underwater!
+        let m = ac.macro_grid[(((y >> 2) * ac.md + (z >> 2)) * ac.mw + (x >> 2)).to_u64()]
+        let skip_empty = (m & macro_mask) == 0
+        let skip_water = !caves && in_water && (m & M_PURE_WATER) != 0
+        if skip_empty || skip_water {
+            if skip_empty {
+                if in_water {
+                    let (na, nt) = apply_water(t - water_t, water_col, water_lit, mut acc, mut trans)
+                    acc = na; trans = nt; in_water = false
+                }
+                prev_trans_block = 1024
+                in_cave_air = false
+            }
+            let (nt, nface) = macro_step(mut x, mut y, mut z, sx, sy, sz, mut tx, mut ty, mut tz, dx, dy, dz)
+            t = nt; face = nface
+            continue
+        }
+
+        let t_exit = std.f32.min(tx, std.f32.min(ty, tz))
+        let st = b.at(x, y, z)
+        let info = bloodseed.looks.STATES[st.to_u64()]
+
+        // CAVE MODE path
+        if caves {
+            if (info & bloodseed.looks.FAST_CAVE_SKIP) != 0 {
+                in_cave_air = false
+                prev_trans_block = 1024
+            } else {
+                let bl = bloodseed.looks.block_of(info)
+                if (bl.flags & bloodseed.looks.F_CAVE_AIR) != 0 {
+                    // Cool translucent slate-blue glass tunnel shell so warm oak mineshafts, lava & ores pop with contrast!
+                    if !in_cave_air {
+                        let depth_k = 0.48f32 + 0.52f32 * std.f32.min(1.0f32, y.to_f32() / 68.0f32)
+                        let fk: f32 = match face { 2 => 1.0f32, 0 | 1 => 0.80f32, 4 | 5 => 0.65f32, _ => 0.50f32 }
+                        let c = scale3(Vec3 { x: 0.46f32, y: 0.56f32, z: 0.72f32 }, fk * depth_k)
+                        let a = 0.22f32
+                        acc = add3(acc, scale3(mul3(trans, c), a))
+                        trans = scale3(trans, 1.0f32 - a)
+                        in_cave_air = true
+                        if trans.x < 0.03f32 && trans.y < 0.03f32 && trans.z < 0.03f32 { return acc }
+                    }
+                } else if (bl.flags & bloodseed.looks.F_COMMON_ORE) != 0 && !is_cave_exposed(b, x, y, z) {
+                    in_cave_air = false
+                } else if y > 58 && (bl.flags & bloodseed.looks.F_LAVA) == 0 && bl.pattern != bloodseed.looks.PAT_ORE && !is_cave_exposed(b, x, y, z) {
+                    in_cave_air = false
+                } else if bl.accent == 0xf02222 && !is_cave_exposed(b, x, y, z) {
+                    // Show redstone ore when exposed on cave walls so deep levels stay clean and diamond/gold/lapis stand out.
+                    in_cave_air = false
+                } else {
+                    in_cave_air = false
+                    let shape = bloodseed.looks.shape_of(info)
+                    let (hit, ht, hface) = if (info & bloodseed.looks.FAST_OPAQUE_FULL) != 0 || shape == bloodseed.looks.SH_FULL {
+                        (true, t, face)
+                    } else if shape >= 16 {
+                        hit_boxes(shape, from.x - x.to_f32(), from.y - y.to_f32(), from.z - z.to_f32(), inv_x, inv_y, inv_z, t, t_exit, face)
+                    } else {
+                        (false, t, face)
+                    }
+                    if hit {
+                        let lx = std.f32.clamp(from.x + dir.x * ht - x.to_f32(), 0.0f32, 1.0f32)
+                        let ly = std.f32.clamp(from.y + dir.y * ht - y.to_f32(), 0.0f32, 1.0f32)
+                        let lz = std.f32.clamp(from.z + dir.z * ht - z.to_f32(), 0.0f32, 1.0f32)
+                        let (u, v) = face_uv(hface, lx, ly, lz)
+                        let (col, alpha, emit_b) = eval_pattern(bl, info, hface, x, y, z, u, v, Vec3 { x: 0.5f32, y: 0.7f32, z: 0.3f32 }, Vec3 { x: 0.4f32, y: 0.6f32, z: 0.2f32 })
+                        // Subtle gem accent boost on precious ores so diamond, gold, emerald & lapis read as real ore veins.
+                        if bl.pattern == bloodseed.looks.PAT_ORE && (bl.flags & bloodseed.looks.F_COMMON_ORE) == 0 {
+                            col = mix3(col, rgb(bl.accent), 0.22f32)
+                            emit_b = std.f32.max(emit_b, 0.28f32)
+                        }
+                        if alpha > 0.01f32 {
+                            let emit = std.f32.max(emit_b, if (info & bloodseed.looks.FAST_LIT) != 0 { 0.90f32 } else { 0.0f32 })
+                            let shaded = shade_surface(b, ac, col, emit, hface, x, y, z, lx, ly, lz, sun, sun_inv, top_y, true, false)
+                            if alpha >= 0.98f32 {
+                                return add3(acc, mul3(trans, shaded))
+                            }
+                            acc = add3(acc, scale3(mul3(trans, shaded), alpha))
+                            trans = scale3(trans, 1.0f32 - alpha)
+                            if trans.x < 0.03f32 && trans.y < 0.03f32 && trans.z < 0.03f32 { return acc }
+                        }
+                    } else if shape == bloodseed.looks.SH_CROSS_WEB {
+                        let (pl_hit, pl_col, pl_a, _) = trace_cross_plant(shape, bl, info, x, y, z, from, dir, t, t_exit, Vec3 { x: 0.5f32, y: 0.7f32, z: 0.3f32 }, Vec3 { x: 0.4f32, y: 0.6f32, z: 0.2f32 })
+                        if pl_hit {
+                            acc = add3(acc, scale3(mul3(trans, pl_col), pl_a))
+                            trans = scale3(trans, 1.0f32 - pl_a)
+                        }
+                    }
+                }
+            }
+            if tx < ty && tx < tz { t = tx; tx += dx; x += sx; face = if sx > 0 { 1 } else { 0 } }
+            else if ty < tz { t = ty; ty += dy; y += sy; face = if sy > 0 { 3 } else { 2 } }
+            else { t = tz; tz += dz; z += sz; face = if sz > 0 { 5 } else { 4 } }
+            continue
+        }
+
+        // NORMAL MODE path
+        // Fast path: 95% of solid hits are opaque full cubes!
+        if (info & bloodseed.looks.FAST_OPAQUE_FULL) != 0 {
+            if in_water {
+                let (na, nt) = apply_water(t - water_t, water_col, water_lit, mut acc, mut trans)
+                acc = na; trans = nt
+            }
+            let bl = bloodseed.looks.block_of(info)
+            let lx = std.f32.clamp(from.x + dir.x * t - x.to_f32(), 0.0f32, 1.0f32)
+            let ly = std.f32.clamp(from.y + dir.y * t - y.to_f32(), 0.0f32, 1.0f32)
+            let lz = std.f32.clamp(from.z + dir.z * t - z.to_f32(), 0.0f32, 1.0f32)
+            let (u, v) = face_uv(face, lx, ly, lz)
+            let (gt, ft) = if (bl.flags & (bloodseed.looks.F_TINT_GRASS | bloodseed.looks.F_TINT_FOLIAGE)) != 0 {
+                let (g, f, _) = b.tint(x, z)
+                (g, f)
+            } else {
+                (Vec3 { x: 0.47f32, y: 0.75f32, z: 0.35f32 }, Vec3 { x: 0.35f32, y: 0.68f32, z: 0.19f32 })
+            }
+            let (col, _, emit_b) = eval_pattern(bl, info, face, x, y, z, u, v, gt, ft)
+            let emit = std.f32.max(emit_b, if (info & bloodseed.looks.FAST_LIT) != 0 && bl.pattern != bloodseed.looks.PAT_MAGMA && bl.pattern != bloodseed.looks.PAT_FURNACE { 0.88f32 } else { 0.0f32 })
+            let shaded = shade_surface(b, ac, col, emit, face, x, y, z, lx, ly, lz, sun, sun_inv, top_y, false, true)
+            return add3(acc, mul3(trans, shaded))
+        }
+
+        // Handle water entry/exit (including waterlogged blocks).
+        let is_wet = (info & bloodseed.looks.FAST_WATER) != 0
+        if in_water && !is_wet {
+            let (na, nt) = apply_water(t - water_t, water_col, water_lit, mut acc, mut trans)
+            acc = na; trans = nt; in_water = false
+        }
+        if (info & bloodseed.looks.FAST_EMPTY) == 0 {
+            let bl = bloodseed.looks.block_of(info)
+            let pure_water = (bl.flags & bloodseed.looks.F_WATER) != 0
+            if is_wet && !in_water {
+                let (_, _, wt) = b.tint(x, z)
+                // Open water surface sits slightly recessed at 14/16 when air is above.
+                let enter_t = t
+                let enter_face = face
+                let hit_surf = true
+                if pure_water && face == 2 {
+                    let above = b.at_safe(x, y + 1, z)
+                    if (bloodseed.looks.STATES[above.to_u64()] & bloodseed.looks.FAST_WATER) == 0 {
+                        let lvl = bloodseed.looks.sub_of(info)
+                        let wh = std.f32.max(0.15f32, (14.0f32 - lvl.to_f32() * 1.6f32) * 0.0625f32)
+                        let tw = (y.to_f32() + wh - from.y) * inv_y
+                        if tw >= t && tw <= t_exit { enter_t = tw } else { hit_surf = false }
+                    }
+                }
+                if hit_surf {
+                    let wx = from.x + dir.x * enter_t
+                    let wy = from.y + dir.y * enter_t
+                    let wz = from.z + dir.z * enter_t
+                    let shadow = trace_shadow(b, ac, Vec3 { x: wx, y: wy + 0.03f32, z: wz }, sun, sun_inv.x, sun_inv.y, sun_inv.z, top_y)
+                    water_col = wt
+                    water_lit = 0.45f32 + 0.55f32 * shadow
+                    // Subtle glossy ripples on top water surface; crisp translucent tint on cut sides.
+                    let (surf_a, surf_col) = if enter_face == 2 {
+                        let ripple = std.f32.sin(wx * 2.1f32 + wz * 1.4f32) * 0.055f32 + std.f32.cos(wx * 0.9f32 - wz * 2.3f32) * 0.040f32
+                        let sheen = mix3(wt, Vec3 { x: 0.72f32, y: 0.86f32, z: 1.0f32 }, 0.18f32 + ripple)
+                        (0.17f32, scale3(sheen, 0.72f32 + 0.38f32 * shadow))
+                    } else {
+                        let side_k: f32 = if enter_face == 0 || enter_face == 1 { 0.76f32 } else { 0.64f32 }
+                        (0.18f32, scale3(wt, side_k))
+                    }
+                    acc = add3(acc, scale3(mul3(trans, surf_col), surf_a))
+                    trans = scale3(trans, 1.0f32 - surf_a)
+                    in_water = true
+                    water_t = enter_t
+                }
+            }
+            if !pure_water {
+                let b_id = info & 1023
+                let is_trans = (info & bloodseed.looks.FAST_TRANSLUCENT) != 0
+                let shape = bloodseed.looks.shape_of(info)
+                let (gt, ft) = if (bl.flags & (bloodseed.looks.F_TINT_GRASS | bloodseed.looks.F_TINT_FOLIAGE)) != 0 {
+                    let (g, f, _) = b.tint(x, z)
+                    (g, f)
+                } else {
+                    (Vec3 { x: 0.47f32, y: 0.75f32, z: 0.35f32 }, Vec3 { x: 0.35f32, y: 0.68f32, z: 0.19f32 })
+                }
+
+                if shape >= 2 && shape <= 14 {
+                    // Crossed plants, flowers, saplings, mushrooms, cobweb, fire, hash crops.
+                    let (phit, pcol, pa, pemit) = if shape == bloodseed.looks.SH_CROP_HASH {
+                        trace_crop_hash(bl, info, x, y, z, from, dir, inv_x, inv_z, t, t_exit, gt, ft)
+                    } else {
+                        trace_cross_plant(shape, bl, info, x, y, z, from, dir, t, t_exit, gt, ft)
+                    }
+                    if phit {
+                        if in_water {
+                            let (na, nt) = apply_water(t - water_t, water_col, water_lit, mut acc, mut trans)
+                            acc = na; trans = nt; water_t = t
+                        }
+                        let shaded = if pemit > 0.5f32 {
+                            scale3(pcol, pemit)
+                        } else {
+                            let shadow = trace_shadow(b, ac, Vec3 { x: x.to_f32() + 0.5f32, y: y.to_f32() + 0.6f32, z: z.to_f32() + 0.5f32 }, sun, sun_inv.x, sun_inv.y, sun_inv.z, top_y)
+                            let glow = sample_glow(ac, x.to_f32() + 0.5f32, y.to_f32() + 0.5f32, z.to_f32() + 0.5f32)
+                            let l = add3(add3(Vec3 { x: 0.34f32, y: 0.42f32, z: 0.52f32 }, scale3(Vec3 { x: 0.96f32, y: 0.92f32, z: 0.80f32 }, 0.32f32 + 0.68f32 * shadow)), glow)
+                            mul3(pcol, l)
+                        }
+                        if pa >= 0.98f32 { return add3(acc, mul3(trans, shaded)) }
+                        acc = add3(acc, scale3(mul3(trans, shaded), pa))
+                        trans = scale3(trans, 1.0f32 - pa)
+                        if trans.x < 0.03f32 && trans.y < 0.03f32 && trans.z < 0.03f32 { return acc }
+                    }
+                } else if shape == bloodseed.looks.SH_BAMBOO {
+                    // Slender bamboo stalk + optional crossed leaf blades.
+                    let (bhit, bt, bface) = hit_single_box(0.375f32, 0.0f32, 0.375f32, 0.625f32, 1.0f32, 0.625f32, from.x - x.to_f32(), from.y - y.to_f32(), from.z - z.to_f32(), inv_x, inv_y, inv_z, t, t_exit, face)
+                    if bhit {
+                        let lx = std.f32.clamp(from.x + dir.x * bt - x.to_f32(), 0.0f32, 1.0f32)
+                        let ly = std.f32.clamp(from.y + dir.y * bt - y.to_f32(), 0.0f32, 1.0f32)
+                        let lz = std.f32.clamp(from.z + dir.z * bt - z.to_f32(), 0.0f32, 1.0f32)
+                        let node = (std.f32.floor(ly * 16.0f32).to_u32() & 7) == 0
+                        let col = if node { rgb(bl.accent) } else { rgb(bl.side) }
+                        let shaded = shade_surface(b, ac, col, 0.0f32, bface, x, y, z, lx, ly, lz, sun, sun_inv, top_y, false, false)
+                        return add3(acc, mul3(trans, shaded))
+                    }
+                    if bloodseed.looks.sub_of(info) > 0 {
+                        let (lhit, lcol, _, _) = trace_cross_plant(bloodseed.looks.SH_CROSS_GRASS, bl, info, x, y, z, from, dir, t, t_exit, gt, ft)
+                        if lhit {
+                            let shaded = shade_surface(b, ac, lcol, 0.0f32, 2, x, y, z, 0.5f32, 0.5f32, 0.5f32, sun, sun_inv, top_y, false, false)
+                            return add3(acc, mul3(trans, shaded))
+                        }
+                    }
+                } else {
+                    // Full translucent block (ice, glass, slime) or real multi-box voxel shape (stairs, slabs, fences, walls, doors, lanterns, snow layers...).
+                    let skip_internal = is_trans && b_id == prev_trans_block && shape == bloodseed.looks.SH_FULL
+                    if !skip_internal {
+                        let (hit, ht, hface) = if shape == bloodseed.looks.SH_FULL {
+                            (true, t, face)
+                        } else if shape >= 16 {
+                            hit_boxes(shape, from.x - x.to_f32(), from.y - y.to_f32(), from.z - z.to_f32(), inv_x, inv_y, inv_z, t, t_exit, face)
+                        } else {
+                            (false, t, face)
+                        }
+                        if hit {
+                            let lx = std.f32.clamp(from.x + dir.x * ht - x.to_f32(), 0.0f32, 1.0f32)
+                            let ly = std.f32.clamp(from.y + dir.y * ht - y.to_f32(), 0.0f32, 1.0f32)
+                            let lz = std.f32.clamp(from.z + dir.z * ht - z.to_f32(), 0.0f32, 1.0f32)
+                            let (u, v) = face_uv(hface, lx, ly, lz)
+                            let (col, alpha, emit_b) = eval_pattern(bl, info, hface, x, y, z, u, v, gt, ft)
+                            if alpha > 0.01f32 {
+                                if in_water {
+                                    let (na, nt) = apply_water(ht - water_t, water_col, water_lit, mut acc, mut trans)
+                                    acc = na; trans = nt; water_t = ht
+                                }
+                                let emit = std.f32.max(emit_b, if (info & bloodseed.looks.FAST_LIT) != 0 && bl.pattern != bloodseed.looks.PAT_TORCH { 0.85f32 } else { 0.0f32 })
+                                let do_ao = !is_trans && (bl.flags & bloodseed.looks.F_NO_AO) == 0
+                                let shaded = shade_surface(b, ac, col, emit, hface, x, y, z, lx, ly, lz, sun, sun_inv, top_y, false, do_ao)
+                                if !is_trans && alpha >= 0.98f32 {
+                                    return add3(acc, mul3(trans, shaded))
+                                }
+                                let a = if is_trans { std.f32.min(0.88f32, alpha) } else { alpha }
+                                acc = add3(acc, scale3(mul3(trans, shaded), a))
+                                // Tinted transmission through stained glass / ice.
+                                let tint = mix3(Vec3 { x: 1.0f32, y: 1.0f32, z: 1.0f32 }, col, a * 0.45f32)
+                                trans = mul3(scale3(trans, 1.0f32 - a), tint)
+                                if trans.x < 0.03f32 && trans.y < 0.03f32 && trans.z < 0.03f32 { return acc }
+                            }
+                        }
+                    }
+                    prev_trans_block = if is_trans { b_id } else { 1024 }
+                }
+            }
+        } else {
+            prev_trans_block = 1024
+        }
+
+        if tx < ty && tx < tz { t = tx; tx += dx; x += sx; face = if sx > 0 { 1 } else { 0 } }
+        else if ty < tz { t = ty; ty += dy; y += sy; face = if sy > 0 { 3 } else { 2 } }
+        else { t = tz; tz += dz; z += sz; face = if sz > 0 { 5 } else { 4 } }
+    }
+
+    if in_water {
+        let (na, nt) = apply_water(far - water_t, water_col, water_lit, mut acc, mut trans)
+        acc = na; trans = nt
+    }
+    add3(acc, mul3(trans, bg))
+}
+
+@inline(always)
+fn hit_single_box(
+    x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32,
+    ox: f32, oy: f32, oz: f32, inv_x: f32, inv_y: f32, inv_z: f32,
+    t_enter: f32, t_exit: f32, entry_face: u8
+) -> (bool, f32, u8) {
+    let (ax, bx) = ((x0 - ox) * inv_x, (x1 - ox) * inv_x)
+    let (t0x, t1x) = (std.f32.min(ax, bx), std.f32.max(ax, bx))
+    let (ay, by) = ((y0 - oy) * inv_y, (y1 - oy) * inv_y)
+    let (t0y, t1y) = (std.f32.min(ay, by), std.f32.max(ay, by))
+    let (az, bz) = ((z0 - oz) * inv_z, (z1 - oz) * inv_z)
+    let (t0z, t1z) = (std.f32.min(az, bz), std.f32.max(az, bz))
+    let tmin = std.f32.max(std.f32.max(t0x, t0y), t0z)
+    let tmax = std.f32.min(std.f32.min(t1x, t1y), t1z)
+    if tmax >= std.f32.max(tmin, t_enter - 1.0e-4f32) && tmin <= t_exit + 1.0e-4f32 {
+        let ht = std.f32.max(tmin, t_enter)
+        let face: u8 = if tmin < t_enter - 1.0e-4f32 { entry_face }
+        else if t0x >= t0y && t0x >= t0z { if inv_x > 0.0f32 { 1 } else { 0 } }
+        else if t0y >= t0z { if inv_y > 0.0f32 { 3 } else { 2 } }
+        else { if inv_z > 0.0f32 { 5 } else { 4 } }
+        return (true, ht, face)
+    }
+    (false, t_exit, entry_face)
+}
+
+/// Intersects the two diagonal crossed quads (x = z and x + z = 1) in front-to-back order.
+fn trace_cross_plant(
+    shape: u32, bl: bloodseed.looks.Block, info: u32,
+    bx: i64, by: i64, bz: i64, from: Vec3, dir: Vec3,
+    t_enter: f32, t_exit: f32, gt: Vec3, ft: Vec3
+) -> (bool, Vec3, f32, f32) {
+    let ox = from.x - bx.to_f32()
+    let oy = from.y - by.to_f32()
+    let oz = from.z - bz.to_f32()
+    let d1 = dir.x - dir.z
+    let t1 = if std.f32.abs(d1) > 1.0e-5f32 { (oz - ox) / d1 } else { -1.0f32 }
+    let d2 = dir.x + dir.z
+    let t2 = if std.f32.abs(d2) > 1.0e-5f32 { (1.0f32 - ox - oz) / d2 } else { -1.0f32 }
+    let (ta, tb) = if t1 <= t2 { (t1, t2) } else { (t2, t1) }
+    for tt in [ta, tb] {
+        if tt >= t_enter && tt <= t_exit {
+            let s = ox + dir.x * tt
+            let ly = oy + dir.y * tt
+            if s >= 0.0f32 && s <= 1.0f32 && ly >= 0.0f32 && ly <= 1.0f32 {
+                let (hit, col, a, em) = eval_plant(shape, bl, info, bx, by, bz, s, ly, gt, ft)
+                if hit { return (true, col, a, em) }
+            }
+        }
+    }
+    (false, Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }, 0.0f32, 0.0f32)
+}
+
+/// Intersects the 4 hash-arranged crop rows (x=0.25, x=0.75, z=0.25, z=0.75) in front-to-back order.
+fn trace_crop_hash(
+    bl: bloodseed.looks.Block, info: u32,
+    bx: i64, by: i64, bz: i64, from: Vec3, dir: Vec3, inv_x: f32, inv_z: f32,
+    t_enter: f32, t_exit: f32, gt: Vec3, ft: Vec3
+) -> (bool, Vec3, f32, f32) {
+    let ox = from.x - bx.to_f32()
+    let oy = from.y - by.to_f32()
+    let oz = from.z - bz.to_f32()
+    let (best_t, found, best_col) = (t_exit + 1.0f32, false, Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 })
+    for px in [0.25f32, 0.75f32] {
+        let tt = (px - ox) * inv_x
+        if tt >= t_enter && tt < best_t && tt <= t_exit {
+            let s = oz + dir.z * tt
+            let ly = oy + dir.y * tt
+            if s >= 0.0f32 && s <= 1.0f32 && ly >= 0.0f32 && ly <= 1.0f32 {
+                let (h, col, _, _) = eval_plant(bloodseed.looks.SH_CROP_HASH, bl, info, bx, by, bz, s, ly, gt, ft)
+                if h { found = true; best_t = tt; best_col = col }
+            }
+        }
+    }
+    for pz in [0.25f32, 0.75f32] {
+        let tt = (pz - oz) * inv_z
+        if tt >= t_enter && tt < best_t && tt <= t_exit {
+            let s = ox + dir.x * tt
+            let ly = oy + dir.y * tt
+            if s >= 0.0f32 && s <= 1.0f32 && ly >= 0.0f32 && ly <= 1.0f32 {
+                let (h, col, _, _) = eval_plant(bloodseed.looks.SH_CROP_HASH, bl, info, bx, by, bz, s, ly, gt, ft)
+                if h { found = true; best_t = tt; best_col = col }
+            }
+        }
+    }
+    (found, best_col, 1.0f32, 0.0f32)
+}
+
+/// Stratified 3x3 sun-disk offsets for free soft shadows across the 9 supersamples.
+const SUN_JITTER_U: [f32; 9] = [-0.66f32, 0.0f32, 0.66f32, -0.66f32, 0.0f32, 0.66f32, -0.66f32, 0.0f32, 0.66f32]
+const SUN_JITTER_V: [f32; 9] = [-0.66f32, -0.66f32, -0.66f32, 0.0f32, 0.0f32, 0.0f32, 0.66f32, 0.66f32, 0.66f32]
+
+/// Calm studio backdrop colour for pixel (i, j) in image of size (w, h).
+@inline(always)
+fn backdrop(i: u64, j: u64, w: u64, h: u64, caves: bool) -> Vec3 {
+    let fy = j.to_f32() / std.num.max(1u64, h).to_f32()
+    let fx = i.to_f32() / std.num.max(1u64, w).to_f32() - 0.5f32
+    let dy = fy - 0.52f32
+    let glow = std.f32.max(0.0f32, 1.0f32 - (fx * fx * 1.4f32 + dy * dy * 1.8f32))
+    if caves {
+        return Vec3 {
+            x: 0.032f32 + 0.028f32 * fy + 0.022f32 * glow
+            y: 0.044f32 + 0.038f32 * fy + 0.028f32 * glow
+            z: 0.070f32 + 0.055f32 * fy + 0.042f32 * glow
+        }
+    }
+    // Calm soft slate-blue atmosphere with subtle warm horizon lift.
+    Vec3 {
+        x: 0.105f32 + 0.085f32 * fy + 0.035f32 * glow
+        y: 0.145f32 + 0.100f32 * fy + 0.042f32 * glow
+        z: 0.215f32 + 0.115f32 * fy + 0.048f32 * glow
+    }
+}
+
+/// Hue-preserving soft-shoulder tonemap so glowing lava/lanterns keep rich saturation and bright snow stays crisp.
+@inline(always)
+fn tonemap_rgb(r: f32, g: f32, b: f32) -> (u8, u8, u8) {
+    let cr = std.f32.max(0.0f32, r)
+    let cg = std.f32.max(0.0f32, g)
+    let cb = std.f32.max(0.0f32, b)
+    let peak = std.f32.max(cr, std.f32.max(cg, cb))
+    if peak > 0.84f32 {
+        let mapped = 0.84f32 + (peak - 0.84f32) / (1.0f32 + (peak - 0.84f32) * 3.2f32)
+        let k = mapped / peak
+        cr *= k; cg *= k; cb *= k
+    }
+    (
+        std.num.clamp((cr * 255.0f32 + 0.5f32).to_i64(), 0, 255).to_u8(),
+        std.num.clamp((cg * 255.0f32 + 0.5f32).to_i64(), 0, 255).to_u8(),
+        std.num.clamp((cb * 255.0f32 + 0.5f32).to_i64(), 0, 255).to_u8()
+    )
+}
+
+@inline(always)
+fn safe_inv(v: f32) -> f32 { if std.f32.abs(v) < 1.0e-7f32 { 1.0e9f32 } else { 1.0f32 / v } }
+
+/// Draws the box as PNG with 3x3 supersampling, soft shadows, AO, translucent water/ice/glass and local glow.
 pub fn Box.draw(b: Box, s: Style, threads: u64) -> Vec<u8> needs { std.tasks.Tasks } fails { image.Error } {
+    let n_threads = std.num.max(1u64, threads)
+    let ac = build_accel(b, s.caves, n_threads)
+    let top_y = std.num.min(256i64, ac.roof + 1)
+
     let (a, e) = (s.turn * 0.017453292519943295, s.tilt * 0.017453292519943295)
-    let dir = Ray { x: std.f64.sin(a) * std.f64.cos(e), y: -std.f64.sin(e), z: -std.f64.cos(a) * std.f64.cos(e) }
-    let right = Ray { x: std.f64.cos(a), y: 0.0, z: std.f64.sin(a) }
-    let up = Ray { x: std.f64.sin(a) * std.f64.sin(e), y: std.f64.cos(e), z: -std.f64.cos(a) * std.f64.sin(e) }
-    let sun = Ray { x: -0.55, y: 0.72, z: 0.42 }
-    let air = bits([bloodseed.blocks.AIR, bloodseed.blocks.CAVE_AIR])
-    let glass = if s.caves { ~bits([bloodseed.blocks.CAVE_AIR, bloodseed.blocks.LAVA, bloodseed.blocks.OBSIDIAN, bloodseed.blocks.MAGMA_BLOCK]) } else { air | bits([bloodseed.blocks.WATER]) }
-    // The corners of the box say how large the picture is. Nothing but air is above `roof`.
-    let roof: i64 = 255
-    while roof > 64 && b.blocks[(roof * b.w * b.d).to_u64()..((roof + 1) * b.w * b.d).to_u64()].all({ v => v == bloodseed.blocks.AIR }) { roof -= 1 }
+    let dir = Vec3 { x: (std.f64.sin(a) * std.f64.cos(e)).to_f32(), y: (-std.f64.sin(e)).to_f32(), z: (-std.f64.cos(a) * std.f64.cos(e)).to_f32() }
+    let right = Vec3 { x: std.f64.cos(a).to_f32(), y: 0.0f32, z: std.f64.sin(a).to_f32() }
+    let up = Vec3 { x: (std.f64.sin(a) * std.f64.sin(e)).to_f32(), y: std.f64.cos(e).to_f32(), z: (-std.f64.cos(a) * std.f64.sin(e)).to_f32() }
+    let (inv_x, inv_y, inv_z) = (safe_inv(dir.x), safe_inv(dir.y), safe_inv(dir.z))
+
+    // Camera-relative raking warm sun (38 deg left of camera, 52 deg elevation) so any turn angle has dramatic 3D contrast.
+    let sa = a + 0.6632251157578453
+    let se = 0.9075712110370514
+    let sun_base = Vec3 { x: (-std.f64.sin(sa) * std.f64.cos(se)).to_f32(), y: std.f64.sin(se).to_f32(), z: (std.f64.cos(sa) * std.f64.cos(se)).to_f32() }
+    // Orthonormal tangent basis around `sun_base` for soft-shadow disk jitter.
+    let sun_t1 = Vec3 { x: std.f64.cos(sa).to_f32(), y: 0.0f32, z: std.f64.sin(sa).to_f32() }
+    let sun_t2 = Vec3 { x: (-std.f64.sin(sa) * std.f64.sin(se)).to_f32(), y: (-std.f64.cos(se)).to_f32(), z: (std.f64.cos(sa) * std.f64.sin(se)).to_f32() }
+
+    // Project 8 corners of the active bounding box + gentle 3% tabletop framing margin.
     let (l, r, lo, hi): (f64, f64, f64, f64) = (1.0e9, -1.0e9, 1.0e9, -1.0e9)
     for k in 0..8u64 {
-        let p = Ray { x: if k & 1 == 1 { b.w.to_f64() } else { 0.0 }, y: if k & 2 == 2 { roof.to_f64() + 1.0 } else { 0.0 }, z: if k & 4 == 4 { b.d.to_f64() } else { 0.0 } }
-        let (u, v) = (p.x * right.x + p.z * right.z, p.x * up.x + p.y * up.y + p.z * up.z)
+        let px = if k & 1 == 1 { b.w.to_f64() } else { 0.0 }
+        let py = if k & 2 == 2 { top_y.to_f64() } else { 0.0 }
+        let pz = if k & 4 == 4 { b.d.to_f64() } else { 0.0 }
+        let u = px * right.x.to_f64() + pz * right.z.to_f64()
+        let v = px * up.x.to_f64() + py * up.y.to_f64() + pz * up.z.to_f64()
         l = std.num.min(l, u); r = std.num.max(r, u); lo = std.num.min(lo, v); hi = std.num.max(hi, v)
     }
-    let (w, h) = (((r - l) * s.size).to_u64(), ((hi - lo) * s.size).to_u64())
-    let rows = std.tasks.for_n_bounded(h, threads) { j =>
-        let out: Vec<u8> = []
-        let v = hi - (j.to_f64() + 0.5) / s.size
-        for i in 0..w {
-            let u = l + (i.to_f64() + 0.5) / s.size
-            let from = Ray { x: right.x * u + up.x * v - dir.x * 2000.0, y: up.y * v - dir.y * 2000.0, z: right.z * u + up.z * v - dir.z * 2000.0 }
-            let back = 0.35 + 0.65 * j.to_f64() / h.to_f64()
-            let (red, green, blue) = (13.0 * back, 20.0 * back, 34.0 * back)
-            let found = b.hit(from, dir, glass)
-            if found is .Some(q) {
-                let c = COLOURS[q.block.to_u64()]
-                let light: f64 = match q.side { 1 => 1.0, 0 => 0.74, _ => 0.6 }
-                let p = Ray { x: from.x + dir.x * q.far + sun.x * 0.02, y: from.y + dir.y * q.far + 0.02, z: from.z + dir.z * q.far + sun.z * 0.02 }
-                if !s.caves && b.hit(p, sun, air | bits([bloodseed.blocks.WATER])) is .Some(_) { light *= 0.62 }
-                // Caves are darker further down.
-                if s.caves { light *= 0.45 + 0.55 * std.num.min(1.0, q.y.to_f64() / 70.0) }
-                if q.block == bloodseed.blocks.LAVA { light = 1.15 }
-                let grain = 0.94 + 0.12 * (((q.x * 73856093) ^ (q.y * 19349663) ^ (q.z * 83492791)) & 15).to_f64() / 15.0
-                red = part(c, 16) * light * grain; green = part(c, 8) * light * grain; blue = part(c, 0) * light * grain
+    let pad = std.num.max(2.0, (r - l) * 0.025)
+    l -= pad; r += pad; lo -= pad; hi += pad
+    let w = std.num.max(1u64, ((r - l) * s.size).to_u64())
+    let h = std.num.max(1u64, ((hi - lo) * s.size).to_u64())
+    let inv_size = (1.0 / s.size).to_f32()
+    let (lf, hif) = (l.to_f32(), hi.to_f32())
+
+    // Precompute the 9 rotated sun directions for 4 pixel-hash orientations (zero per-ray sin/cos!).
+    let sun_dirs: [Vec3; 36] = [sun_base; 36]
+    let sun_invs: [Vec3; 36] = [sun_base; 36]
+    let sun_rad = 0.058f32
+    for rot in 0..4u64 {
+        let ang = rot.to_f64() * 0.39269908169872414
+        let ca = std.f64.cos(ang).to_f32()
+        let sa_r = std.f64.sin(ang).to_f32()
+        for k in 0..9u64 {
+            let ju = (SUN_JITTER_U[k] * ca - SUN_JITTER_V[k] * sa_r) * sun_rad
+            let jv = (SUN_JITTER_U[k] * sa_r + SUN_JITTER_V[k] * ca) * sun_rad
+            let sx = sun_base.x + sun_t1.x * ju + sun_t2.x * jv
+            let sy = sun_base.y + sun_t1.y * ju + sun_t2.y * jv
+            let sz = sun_base.z + sun_t1.z * ju + sun_t2.z * jv
+            let len = std.f32.sqrt(sx * sx + sy * sy + sz * sz)
+            let sd = Vec3 { x: sx / len, y: sy / len, z: sz / len }
+            sun_dirs[rot * 9 + k] = sd
+            sun_invs[rot * 9 + k] = Vec3 { x: safe_inv(sd.x), y: safe_inv(sd.y), z: safe_inv(sd.z) }
+        }
+    }
+
+    // Render in horizontal bands so work balances evenly across all threads with minimal allocation.
+    let bands = std.num.min(h, std.num.max(n_threads * 4, 64))
+    let parts = std.tasks.for_n_bounded(bands, n_threads) { bi =>
+        let y0 = bi * h / bands
+        let y1 = (bi + 1) * h / bands
+        let out: Vec<u8> = Vec.filled((y1 - y0) * w * 4, 255u8)
+        let sub_off: [f32; 3] = [0.16666667f32, 0.5f32, 0.83333333f32]
+        for j in y0..y1 {
+            let row_at = (j - y0) * w * 4
+            for i in 0..w {
+                let bg = backdrop(i, j, w, h, s.caves)
+                // Quick bounding-box reject for empty backdrop corners (test pixel center + margin).
+                let cu = lf + (i.to_f32() + 0.5f32) * inv_size
+                let cv = hif - (j.to_f32() + 0.5f32) * inv_size
+                let cfrom = Vec3 { x: right.x * cu + up.x * cv - dir.x * 2000.0f32, y: up.y * cv - dir.y * 2000.0f32, z: right.z * cu + up.z * cv - dir.z * 2000.0f32 }
+                let (ax, bx_t) = ((-1.5f32 - cfrom.x) * inv_x, (b.w.to_f32() + 1.5f32 - cfrom.x) * inv_x)
+                let (ay, by_t) = ((-1.5f32 - cfrom.y) * inv_y, (top_y.to_f32() + 1.5f32 - cfrom.y) * inv_y)
+                let (az, bz_t) = ((-1.5f32 - cfrom.z) * inv_z, (b.d.to_f32() + 1.5f32 - cfrom.z) * inv_z)
+                let mn = std.f32.max(std.f32.min(ax, bx_t), std.f32.max(std.f32.min(ay, by_t), std.f32.min(az, bz_t)))
+                let mx = std.f32.min(std.f32.max(ax, bx_t), std.f32.min(std.f32.max(ay, by_t), std.f32.max(az, bz_t)))
+                let at = row_at + i * 4
+                if mn >= mx {
+                    let (br, bgc, bb) = tonemap_rgb(bg.x, bg.y, bg.z)
+                    out[at] = br
+                    out[at + 1] = bgc
+                    out[at + 2] = bb
+                    continue
+                }
+                let rot = (hash2(i.to_u32(), j.to_u32()) & 3).to_u64() * 9
+                let (sr, sg, sb): (f32, f32, f32) = (0.0f32, 0.0f32, 0.0f32)
+                for sy in 0..3u64 {
+                    let v = hif - (j.to_f32() + sub_off[sy]) * inv_size
+                    for sx in 0..3u64 {
+                        let u = lf + (i.to_f32() + sub_off[sx]) * inv_size
+                        let from = Vec3 { x: right.x * u + up.x * v - dir.x * 2000.0f32, y: up.y * v - dir.y * 2000.0f32, z: right.z * u + up.z * v - dir.z * 2000.0f32 }
+                        let k = rot + sy * 3 + sx
+                        let col = trace_ray(b, ac, from, dir, inv_x, inv_y, inv_z, sun_dirs[k], sun_invs[k], bg, top_y, s.caves)
+                        sr += col.x; sg += col.y; sb += col.z
+                    }
+                }
+                let (pr, pg, pb) = tonemap_rgb(sr * 0.11111111f32, sg * 0.11111111f32, sb * 0.11111111f32)
+                out[at] = pr
+                out[at + 1] = pg
+                out[at + 2] = pb
             }
-            if !s.caves && b.hit(from, dir, air) is .Some(q) && q.block == bloodseed.blocks.WATER {
-                let deep: f64 = if found is .Some(g) { g.far - q.far } else { 40.0 }
-                let (k, shine): (f64, f64) = (std.num.min(0.94, 0.5 + deep * 0.03), if q.side == 1 { 1.0 } else { 0.7 })
-                red = red * (1.0 - k) + 34.0 * k * shine; green = green * (1.0 - k) + 92.0 * k * shine; blue = blue * (1.0 - k) + 190.0 * k * shine
-            }
-            for c in [red, green, blue] { out.push(std.num.clamp(c, 0.0, 255.0).to_u8()) }
-            out.push(255)
         }
         out
     }
-    let pixels: Vec<u8> = []
-    for row in rows { for p in row { pixels.push(p) } }
+    let pixels: Vec<u8> = Vec.filled(w * h * 4, 255u8)
+    let dst: u64 = 0
+    for part in parts {
+        std.Vec.copy_from_slice(mut pixels, dst, part, 0, part.len())
+        dst += part.len()
+    }
     image.png_encode(image.Image { w: w.to_u32(), h: h.to_u32(), pixels })?
 }
