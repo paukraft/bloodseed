@@ -1,6 +1,6 @@
 ---
 name: bloodseed
-description: Find Minecraft Java seeds (Beta 1.8 to 1.17) by their biome map, score worlds with own Blood code, draw maps, or search land in the shape of a country, a logo, a face or Earth. Use when someone wants a seed with certain continents, snow, mushroom islands, biomes or shapes.
+description: Find Minecraft Java seeds (Beta 1.8 to 1.17) by their biome map or by their blocks, score worlds with own Blood code, draw maps and 3D pictures of whole 1.16.5 worlds, or search land in the shape of a country, a logo, a face or Earth. Use when someone wants a seed with certain continents, snow, mushroom islands, biomes or shapes.
 ---
 
 # bloodseed
@@ -9,7 +9,7 @@ Build once in the repository: `BLOOD_CPU=x86-64-v4 blood build -o build/bloodsee
 CPUs leave `BLOOD_CPU` out. Needs Blood 0.0.28 and Clang 16 or later.
 
 The manual is in the program. Read the topic you need, not all of them:
-`bloodseed guide` lists overview, sdk, draws, pictures, shapes, shards and speed.
+`bloodseed guide` lists overview, sdk, blocks, draws, pictures, shapes, shards and speed.
 
 ## Which way
 
@@ -20,6 +20,8 @@ The manual is in the program. Read the topic you need, not all of them:
    enough. A logo or face that fits on the screen in the game:
    `bloodseed picture FILE.png --ink islets`. Earth: `bloodseed earth --anywhere`.
 4. A close look: `bloodseed render SEED -o map.png --layer full:4`, with rivers and beaches.
+5. Anything made of blocks (caves, ores, villages, terrain) in 1.16.5: `bloodseed guide blocks`, and start from
+   `examples/diamonds.blood`.
 
 ## Rules
 
@@ -33,8 +35,8 @@ The manual is in the program. Read the topic you need, not all of them:
 - Look at a result before you hand it over: `--draw found.png`, or `bloodseed render SEED -o map.png`.
 - Many machines: the same command with `--shards N --shard 0` to `N-1`. `picture` takes only `--shard`.
 - On a shared machine set `--threads`.
-- Name the Minecraft version with every seed you report. Say that structures, terrain and the spawn
-  point were not looked at.
+- Name the Minecraft version with every seed you report. Say what was looked at: biomes only, or
+  blocks. The spawn point is never known.
 
 ## When nothing is found
 

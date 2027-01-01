@@ -3,7 +3,7 @@ namespace bloodseed.cli
 
 struct Topic { name: str, about: str, text: str }
 
-const TOPICS: [Topic; 7] = [
+const TOPICS: [Topic; 8] = [
     Topic { name: "overview", about: "what it does, first steps, limits", text: r#"bloodseed finds Minecraft Java seeds by their biome map, for Beta 1.8 to 1.17.
 
 It does not try seeds one by one. Biomes come from random draws, and the solver computes which seeds
@@ -22,7 +22,8 @@ write to stdout, 2 wrong input or a file that cannot be read or written. No seed
 
 Limits:
 - 1.18 and later place biomes with noise. They are not supported.
-- Only biomes, down to cells of 4 blocks: no structures, terrain or spawn point, no large biomes worlds.
+- find, shape and picture look at biomes only, down to cells of 4 blocks. Blocks exist for 1.16.5: see `bloodseed guide blocks`.
+- No spawn point, no large biomes worlds.
   Wishes look at the layers down to 1:256. Rivers, beaches and hills are on the map of the layer full:4.
 - Every biome map has two seeds, see `bloodseed twin`. Searches print the even one. Terrain and
   structures differ between the two, and from 1.13 on also which oceans are warm or cold.
@@ -66,6 +67,33 @@ No score at all? Pass `bloodseed.search.Any {}` and set `first: true` in the Sea
 - Working examples: examples/mushroom.blood, snow.blood, island.blood. Pieces to build on: gen
   (exact maps down to 1:64), fine (the same down to 1:4, with fine.Maker), land (fast coasts for 1.0 to
   1.6), solve (the solver itself), render (PNG).
+"# },
+    Topic { name: "blocks", about: "whole worlds of 1.16.5, block by block", text: r#"bloodseed makes every block of a 1.16.5 world: ground, caves, ores, trees, plants and all structures.
+
+  bloodseed blocks SEED --x 0 --z 0 --chunks 16 -o a.png     a piece of the world in 3D
+  bloodseed blocks SEED --caves -o b.png                     caves, mines and ores, the ground is glass
+  bloodseed blocks SEED --only ground,ores -o c.png          only these parts
+
+Villages, outposts, mansions, igloos, ships, ruins, portals and fossils need your own 1.16.5 jar of the game:
+--jar FILE, or the variable BLOODSEED_JAR. Never share that file.
+
+In your own code:
+
+  let m = bloodseed.area.Maker.new(seed, .None)?             // or .Some(bloodseed.templates.Jar.open(path)?)
+  let wanted = bloodseed.area.EVERYTHING                     // or GROUND, then switch on what you need
+  m.make(0, 0, 4, 4, wanted, { x, z, blocks => ... })?       // 4 x 4 chunks from chunk 0,0 on
+  m.enter(other_seed)?                                       // the next world, faster than a new Maker
+
+blocks has 65,536 numbers for a chunk: index y << 8 | z << 4 | x. bloodseed.states.of("diamond_ore") is the
+number of a block, bloodseed.states.name(n) its name, bloodseed.states.is(n, bloodseed.states.AIR) asks for a property.
+examples/diamonds.blood searches worlds like this on all threads.
+
+What you do not need, switch off: every part has its own random numbers and stays the same without the others.
+Need even less? These answer without making a chunk:
+- bloodseed.places.Places: where structures start.
+- bloodseed.caves.Caves.paths: the tunnels of caves and ravines as curves.
+- bloodseed.ores.veins_into: veins of ore before they meet the ground.
+Filter with those first, then make the blocks of the few worlds that are left.
 "# },
     Topic { name: "draws", about: "wishes, cells and what they cost", text: r#"Cells count from the origin, west to east and north to south, and may be negative. Cell X,Z of size S
 covers the blocks X*S to X*S+S-1. The origin is not exactly where players spawn.

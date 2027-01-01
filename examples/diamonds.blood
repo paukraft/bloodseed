@@ -1,0 +1,62 @@
+/// Looks at real blocks: in which world do the most diamonds lie open in the caves around the origin? Only ground, caves and ores
+/// are made, 5 x 5 chunks in each world.
+///
+///   blood build bloodseed.examples.diamonds.main -o build/diamonds && build/diamonds [SECONDS]
+namespace bloodseed.examples.diamonds
+
+const SIDE: i64 = 5
+const DIAMOND: u16 = bloodseed.states.of("diamond_ore")
+
+/// How many diamond ores in a chunk touch air, and one of them.
+fn open_diamonds(blocks: [u16]) -> (u64, u64) {
+    let (n, last): (u64, u64) = (0, 0)
+    // Diamonds end at layer 16. The outermost blocks of a chunk are skipped, their neighbours are in the next one.
+    for y in 1..17u64 { for z in 1..15u64 { for x in 1..15u64 {
+        let i = y << 8 | z << 4 | x
+        if blocks[i] != DIAMOND { continue }
+        for k in [i - 1, i + 1, i - 16, i + 16, i - 256, i + 256] { if bloodseed.states.is(blocks[k], bloodseed.states.AIR) { n += 1; last = i; break } }
+    } } }
+    (n, last)
+}
+
+/// The best world that one thread finds: diamonds, seed, and the place of one. Also how many worlds it looked at.
+fn look(thread: u64, threads: u64, seconds: u64) -> (u64, u64, (i64, i64, i64), u64) {
+    let wanted = bloodseed.area.GROUND
+    wanted.things[0] = true
+    let best: (u64, u64, (i64, i64, i64)) = (0, 0, (0, 0, 0))
+    let m = bloodseed.area.Maker.new(thread, .None) catch { _ => return (0, 0, (0, 0, 0), 0) }
+    let (seed, worlds, start) = (thread, 0u64, std.perf.now_ns())
+    while std.perf.now_ns() - start < seconds * 1_000_000_000 {
+        let (n, at): (u64, (i64, i64, i64)) = (0, (0, 0, 0))
+        try {
+            m.enter(seed)?
+            m.make(-(SIDE / 2), -(SIDE / 2), SIDE, SIDE, wanted, { x, z, blocks =>
+                let (here, i) = open_diamonds(blocks)
+                n += here
+                if here > 0 { at = (x * 16 + (i & 15).to_i64(), (i >> 8).to_i64(), z * 16 + (i >> 4 & 15).to_i64()) }
+            })?
+        } catch { _ => break }
+        if n > best.0 { best = (n, seed, at) }
+        worlds += 1
+        seed += threads
+    }
+    (best.0, best.1, best.2, worlds)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let a = std.os.args()
+        let seconds = if a.len() > 0 { std.num.parse_u64(a[0]) catch { _ => 10 } } else { 10 }
+        let threads = std.tasks.Tasks.width()
+        let (best, worlds): ((u64, u64, (i64, i64, i64)), u64) = ((0, 0, (0, 0, 0)), 0)
+        let found = std.tasks.for_n_bounded(threads, threads) { t => look(t, threads, seconds) }
+        for (n, seed, at, seen) in found {
+            worlds += seen
+            if n > best.0 { best = (n, seed, at) }
+        }
+        let (x, y, z) = best.2
+        std.sys.Stdio.eprintln("looked at $worlds worlds")
+        std.sys.Stdio.write_out("seed ${best.1}: ${best.0} open diamonds, one at $x $y $z\n") catch { _ => return 1 }
+        0
+    }
+}

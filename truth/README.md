@@ -9,8 +9,7 @@ checked against the seed state the game stored, so a wrong name stops the progra
 
     blood run --release bloodseed.prove.main -- verify
 
-Compares bloodseed with every case here: 15 versions, 180,180 maps, 529 million cells (plus any
-`terrain-*.txt` golden file), in a few seconds. Needs Blood only. The cases of `voronoi:1` are
+Compares bloodseed with every case here: 15 versions, 180,180 maps, 529 million cells, in a few seconds. Needs Blood only. The cases of `voronoi:1` are
 skipped, because bloodseed stops at cells of 4 blocks. Versions with the same rules have the same
 maps. Beta 1.8.1 and 1.17.1 have no golden file here. We compared them once with the game's classes,
 1,500 maps of `full:4` and 120 of every other layer each: none differ.
@@ -29,7 +28,13 @@ To download official jars alone (SHA-1 checked):
 
     blood run --release bloodseed.prove.main -- fetch server|client FOLDER VERSION...
 
-To build and check 1.16.5 world generation (terrain, features, structures and full areas) against
+## Whole worlds
+
+`terrain-`, `features-` and `structures-1.16.5.txt` were made by the game's own code: ground after each step, every tree, ore and
+plant alone, and structures with all their pieces. `verify` checks them too. Without the jar it leaves out the structures that
+follow Mojang's plans.
+
+To build more and check 1.16.5 world generation (terrain, features, structures and full areas) against
 Mojang's classes (`Terrain.java`, `Features.java`, `Structures.java`, `Area.java`):
 
     blood run --release bloodseed.prove.main -- worldgen [terrain|features|structures|area...]
