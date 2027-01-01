@@ -9,6 +9,7 @@ import java.util.*;
  *   Features golden JAR MAP OUT WORLDS PLACES SEED   a line for each feature: SEED CX CZ STEP PLACE CHANGED HASH
  *   Features diff   JAR MAP SEED CX CZ STEP PLACE    every block that one feature changed
  *   Features blocks JAR MAP          the game's numbers of all block states, their names and what the game knows about them
+ *   Features bench  JAR MAP [CHUNKS]   nanoseconds for everything that is placed in a chunk, and for the ores alone, one thread, best round after the warm up
  *   Features states JAR MAP WORLDS PLACES SEED       every block state that occurs when all features are placed
  *
  * PLACE is the number in the biome's list, or `all` for all features of all steps in the order of the game. Blocks are
@@ -203,6 +204,28 @@ public class Features extends Terrain {
             Ground g = w.new Ground(cx, cz);
             g.place(a.length < 8 || a[7].equals("all") ? null : new int[] { Integer.parseInt(a[6]), Integer.parseInt(a[7]) });
             out.print(changes(before, g.read(), new int[1]));
+            return;
+        }
+        if (a[0].equals("bench")) {
+            int n = a.length > 3 ? Integer.parseInt(a[3]) : 60;
+            long[] best = { Long.MAX_VALUE, Long.MAX_VALUE };
+            for (int r = 0; r < 8; r++) {
+                Features w = new Features(r % 4 * 977);
+                long[] sum = new long[2];
+                for (long k = 0; k < n; k++) {
+                    Ground g = w.new Ground((int) (k * 7919 % 100003) - 50000, (int) (k * 104729 % 100019) - 50000);
+                    long t = System.nanoTime();
+                    // Step 6 has the ores. What was placed before stays, like in a real world.
+                    for (int[] f : g.list()) if (f[0] == 6) g.place(f);
+                    long u = System.nanoTime();
+                    for (int[] f : g.list()) if (f[0] != 6) g.place(f);
+                    sum[0] += u - t;
+                    sum[1] += System.nanoTime() - t;
+                }
+                // The first rounds only warm up the compiler.
+                if (r >= 4) for (int k = 0; k < 2; k++) best[k] = Math.min(best[k], sum[k] / n);
+            }
+            out.println("ores: " + best[0] + " ns for a chunk, everything that is placed: " + best[1] + " ns");
             return;
         }
         if (a[0].equals("blocks")) { printBlocks(out); return; }

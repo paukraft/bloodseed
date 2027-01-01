@@ -89,14 +89,35 @@ fn diff(a: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malfor
     std.sys.Stdio.write_out(text)?
 }
 
+fn bench(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError, bloodseed.version.UnknownLayer } {
+    let (s, c, p) = (bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new(), bloodseed.place.Placer.new())
+    let (ores, all): (u64, u64) = (std.u64.MAX, std.u64.MAX)
+    for round in 0..5u64 {
+        let world = bloodseed.terrain.World.new(round % 4 * 977)?
+        let (a, b): (u64, u64) = (0, 0)
+        for k in 0..n {
+            s.prepare(mut world, (k * 7919 % 100003).to_i64() - 50000, (k * 104729 % 100019).to_i64() - 50000, mut c)
+            let t = std.perf.now_ns()
+            p.all(mut s, { e => e.step == 6 })
+            a += std.perf.now_ns() - t
+            p.all(mut s, { e => e.step != 6 })
+            b += std.perf.now_ns() - t
+        }
+        ores = std.num.min(ores, a / n)
+        all = std.num.min(all, b / n)
+    }
+    std.sys.Stdio.write_out("ores: $ores ns for a chunk, everything that is placed: $all ns\n")?
+}
+
 /// features FILE [KIND]: compares every tree, ore and plant with what Mojang's own code places, each alone on fresh ground. Shows
 /// for each kind of `bloodseed.plans.Make` how many cases there are. Exit code 1 if one differs.
+/// features bench [CHUNKS]: nanoseconds for everything that is placed in a chunk, and for the ores alone, one thread, best of five rounds.
 /// features diff SEED X Z STEP PLACE: prints every block that one feature changes, like `Features.java diff`.
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let a = std.os.args()
         try {
-            if a[0] == "diff" { diff(a)?; 0 } else if compare(a[0], if a.len() > 1 { a[1].clone() } else { "" })? > 0 { 1 } else { 0 }
+            if a[0] == "bench" { bench(if a.len() > 1 { std.num.parse_u64(a[1])? } else { 200 })?; 0 } else if a[0] == "diff" { diff(a)?; 0 } else if compare(a[0], if a.len() > 1 { a[1].clone() } else { "" })? > 0 { 1 } else { 0 }
         } catch { _ => { std.sys.Stdio.eprintln("cannot read or compare ${a[0]}"); 2 } }
     }
 }
