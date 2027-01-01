@@ -93,7 +93,7 @@ fn eval_group4(
     b00: u32, b01: u32, b10: u32, b11: u32,
     ox: [f64; 72], fy2: [f64; 72], oz: [f64; 72],
     mut biomes: [u8]
-) {
+) requires i0 <= 12 && j0 + jlen <= 16 && c00 < 71 && c01 < 71 && c10 < 71 && c11 < 71 && biomes.len() >= 256 {
     let dx0 = std.simd.f64x4.from_array([0.0, 0.25, 0.5, 0.75])
     let dx1 = std.simd.f64x4.from_array([-1.0, -0.75, -0.5, -0.25])
     let fx = dx0 + std.simd.f64x4.splat(ox[c00]); let fx2_0 = fx * fx
@@ -160,7 +160,7 @@ fn eval_group2(
     b00: u64, b01: u64, b10: u64, b11: u64,
     ox: [f64; 72], fy2: [f64; 72], oz: [f64; 72],
     mut biomes: [u8]
-) {
+) requires i0 <= 14 && j0 + jlen <= 16 && c00 < 71 && c01 < 71 && c10 < 71 && c11 < 71 && biomes.len() >= 256 {
     let dx0 = std.simd.f64x2.from_array([dx_a, dx_b])
     let dx1 = std.simd.f64x2.from_array([dx_a - 1.0, dx_b - 1.0])
     let fx = dx0 + std.simd.f64x2.splat(ox[c00]); let fx2_0 = fx * fx
@@ -220,7 +220,7 @@ fn eval_group2(
 /// Fills the 256 block-column biomes of chunk (`cx`, `cz`) from the surrounding 1:4 biome `grid`
 /// (starting at `(cx * 4 - 2, cz * 4 - 2)`). Returns `true` if the whole chunk has one biome.
 @overflow(wrap)
-pub fn chunk(salt: u64, cx: i64, cz: i64, grid: bloodseed.gen.Grid, mut biomes: [u8]) -> bool requires biomes.len() >= 256 {
+pub fn chunk(salt: u64, cx: i64, cz: i64, grid: bloodseed.gen.Grid, mut biomes: [u8]) -> bool requires biomes.len() >= 256 && grid.w >= 7 && grid.cells.len() >= 6 * grid.w + 7 {
     let gw = grid.w
     let cells = grid.cells
     let b0_16 = cells[gw + 1]
@@ -244,7 +244,7 @@ pub fn chunk(salt: u64, cx: i64, cz: i64, grid: bloodseed.gen.Grid, mut biomes: 
 
 /// Border path when the 6 x 6 biome cells around the chunk are not all equal.
 @inline(never) @overflow(wrap)
-fn chunk_border(salt: u64, cx: i64, cz: i64, cells: [u16], gw: u64, mut biomes: [u8]) requires biomes.len() >= 256 {
+fn chunk_border(salt: u64, cx: i64, cz: i64, cells: [u16], gw: u64, mut biomes: [u8]) requires biomes.len() >= 256 && gw >= 7 && cells.len() >= 6 * gw + 7 {
     let sub: [u8; 36] = [0; 36]
     for r in 0..6u64 {
         let row = (r + 1) * gw + 1
@@ -268,8 +268,8 @@ fn chunk_border(salt: u64, cx: i64, cz: i64, cells: [u16], gw: u64, mut biomes: 
                 let i0 = I_START[gi]
                 let ilen = I_LEN[gi]
                 for dj in 0..jlen {
-                    let base = (j0 + dj) << 4 | i0
-                    for di in 0..ilen { biomes[base + di] = b00 }
+                    let yrow = ((j0 + dj) & 15) << 4
+                    for di in 0..ilen { biomes[yrow | ((i0 + di) & 15)] = b00 }
                 }
             } else {
                 mixed_groups |= 1u32 << (gj * 5 + gi).to_u32()

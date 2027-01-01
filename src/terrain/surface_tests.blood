@@ -422,3 +422,25 @@ test "negative thickness (thick <= 0 and thick == -1) matches reference" {
         check_same("4-oct biome=$b_id", mut fast, rs, noise, biomes, base)
     }
 }
+
+test "fill_256_thicks matches scalar thickness across edge mantissas and noises" {
+    let st: u64 = 0xdeadbeef01234567
+    for trial in 0..32u64 {
+        let noises: [f64; 256] = [0.0; 256]
+        for i in 0..256u64 {
+            let u = rng_u64(mut st)
+            // Cover [-15, 15], including near-integer values and values that yield thick == -1 and 0.
+            noises[i] = ((u % 300001).to_f64() / 10000.0) - 15.0
+        }
+        let r0 = bloodseed.java_random.Random.new(rng_u64(mut st))
+        let r_fast = r0
+        let r_ref = r0
+        let got: [i32; 256] = [0; 256]
+        fill_256_thicks(noises, mut r_fast, mut got)
+        for i in 0..256u64 {
+            let want = ref_thickness(noises[i], mut r_ref)
+            std.test.assert_eq("thick trial=$trial idx=$i", got[i], want)
+        }
+        assert r_fast.state == r_ref.state
+    }
+}

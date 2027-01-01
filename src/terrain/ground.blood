@@ -2,18 +2,14 @@
 /// `bloodseed.density` the ground is mixed, and stone is where it is above zero.
 namespace bloodseed.ground
 
-/// Vertical levels per density column, columns along one chunk side, and biomes with two-cell margin.
+/// Densities in a column, columns along one side of a chunk, and biomes, two more on each side.
 const LEVELS: u64 = bloodseed.density.LEVELS
 const SIDE: u64 = 5
 const BIOMES: u64 = 9
 
-/// Size of the biome tile cached when chunks are requested next to one another.
+/// Chunks whose biomes are made at once when chunks are asked for side by side.
 const TILE_LONG: u64 = 32
 const TILE_SHORT: u64 = 8
-
-/// Slots in the direct-mapped edge column cache for row-by-row scans (up to 63 chunks wide).
-const EDGE_SLOTS: u64 = 256
-const EDGE_MASK: u64 = EDGE_SLOTS - 1
 
 /// Packed 4-byte rows for every 4-bit stone mask, above and below sea level.
 const LUT_AIR: [u32; 16] = make_lut(bloodseed.blocks.STONE, bloodseed.blocks.AIR)
@@ -45,62 +41,21 @@ pub struct Ground {
     seed: u64
     /// The biomes around the chunk, `BIOMES` by `BIOMES` cells of 4 blocks from two cells outside on.
     pub grid: bloodseed.gen.Grid
-    /// Densities, column by column from the bottom.
+    /// Densities, column by column from the bottom. Where the ground is certain they only have the right sign.
     density: Vec<f64>
-    /// Sign mask of each column in `density`: bit `k` is 1 iff `density[col * LEVELS + k] > 0.0`.
+    /// For each column a bit for every density above zero.
     priv col_pos: [u64; 25]
-    /// Chunk coordinates currently held in `density`.
-    priv has_last: bool
-    priv last_saved_edge: bool
-    priv last_x: i64
-    priv last_z: i64
-    /// Cached biome tile for neighbouring chunks.
+    /// The chunk that all this belongs to.
+    priv last: Option<(i64, i64)>
+    /// Biomes of more chunks, for the next ones.
     priv biome_cache: bloodseed.gen.Grid
-    /// Reusable biome grid for rectangle calls.
-    priv rect_grid: bloodseed.gen.Grid
-    /// Direct-mapped cache of edge density columns for 2D scanlines.
-    priv edge_dens: Vec<f64>
-    priv edge_pos: Vec<u64>
-    priv edge_x: Vec<i64>
-    priv edge_z: Vec<i64>
-    /// Rolling north-edge density row for rectangle calls.
-    priv row_dens: Vec<f64>
-    priv row_pos: Vec<u64>
-    /// Aligned band buffer for mixed slabs.
     priv band: Band
-    /// Last coordinates used by `coarse_heights` for adaptive biome caching.
-    priv has_coarse: bool
-    priv last_cx: i64
-    priv last_cz: i64
-    /// Scratch column for `coarse_heights`.
-    priv scratch_col: [f64; 33]
 }
 
 pub fn Ground.new(seed: u64) -> Ground fails { bloodseed.version.UnknownLayer } {
     Ground {
-        noise: bloodseed.density.Density.new(seed),
-        biomes: bloodseed.fine.Maker.new(.V1_16, "full:4")?,
-        seed,
-        grid: bloodseed.gen.Grid {},
-        density: Vec.filled(SIDE * SIDE * LEVELS, 0.0f64),
-        col_pos: [0; 25],
-        has_last: false,
-        last_saved_edge: false,
-        last_x: 0,
-        last_z: 0,
-        biome_cache: bloodseed.gen.Grid {},
-        rect_grid: bloodseed.gen.Grid {},
-        edge_dens: [],
-        edge_pos: [],
-        edge_x: [],
-        edge_z: [],
-        row_dens: [],
-        row_pos: [],
-        band: Band { data: [0; 128] },
-        has_coarse: false,
-        last_cx: 0,
-        last_cz: 0,
-        scratch_col: [0.0; 33],
+        noise: bloodseed.density.Density.new(seed), biomes: bloodseed.fine.Maker.new(.V1_16, "full:4")?, seed, grid: bloodseed.gen.Grid {}
+        density: Vec.filled(SIDE * SIDE * LEVELS, 0.0f64), col_pos: [0; 25], last: .None, biome_cache: bloodseed.gen.Grid {}, band: Band { data: [0; 128] }
     }
 }
 
@@ -108,303 +63,47 @@ pub fn Ground.new(seed: u64) -> Ground fails { bloodseed.version.UnknownLayer } 
 pub fn Ground.fill(mut g: Ground, x: i64, z: i64, mut c: bloodseed.chunk.Chunk) {
     c.x = x
     c.z = z
-    g.prepare_chunk(x, z)
+    g.prepare(x, z)
     mix_blocks(g.density, g.col_pos, mut g.band, mut c.blocks)
 }
 
 /// The first layer above the stone for all 256 columns (`z * 16 + x`), `0` if a column has no stone.
 pub fn Ground.heights(mut g: Ground, x: i64, z: i64, mut out: [u16]) requires out.len() >= 256 {
-    g.prepare_chunk(x, z)
+    g.prepare(x, z)
     mix_heights(g.density, g.col_pos, mut out)
 }
 
-/// The first layer above the stone for every fourth column (`j * 4 + i`, at blocks `i * 4`, `j * 4`), `0` if none.
+/// The same for every fourth column (`j * 4 + i`, at blocks `i * 4`, `j * 4`).
 pub fn Ground.coarse_heights(mut g: Ground, x: i64, z: i64, mut out: [u16]) requires out.len() >= 16 {
-    if g.has_last && x == g.last_x && z == g.last_z {
-        for j in 0..4u64 { for i in 0..4u64 {
-            let slot = i * SIDE + j
-            let at = slot * LEVELS
-            out[j * 4 + i] = column_height(g.density[at..at + LEVELS], g.col_pos[slot])
-        } }
-        return
-    }
-    let dx = x - g.last_cx
-    let dz = z - g.last_cz
-    let nearby = g.has_coarse && dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1
-    g.prepare_biomes(x, z, nearby, g.has_coarse, g.last_cx, g.last_cz)
-    g.has_coarse = true
-    g.last_cx = x
-    g.last_cz = z
-    for i in 0..4u64 {
-        let wx = x * 4 + i.to_i64()
-        for j in 0..4u64 {
-            g.noise.column(g.grid, wx, z * 4 + j.to_i64(), i, j, mut g.scratch_col)
-            out[j * 4 + i] = column_height(g.scratch_col, col_mask(g.scratch_col))
-        }
-    }
+    g.prepare(x, z)
+    for j in 0..4u64 { for i in 0..4u64 {
+        let slot = i * SIDE + j
+        out[j * 4 + i] = column_height(g.density[slot * LEVELS..(slot + 1) * LEVELS], g.col_pos[slot])
+    } }
 }
 
-/// Fills a `w` by `h` rectangle of chunks from `(x, z)`, fetching biomes once and computing every
-/// density column once, and calls `visit(cx, cz, c)` for each chunk.
-pub fn Ground.fill_rect(mut g: Ground, x: i64, z: i64, w: u64, h: u64, mut c: bloodseed.chunk.Chunk, visit: (i64, i64, bloodseed.chunk.Chunk) -> ()) {
-    g.walk_rect(x, z, w, h) { (cx: i64, cz: i64, dens: [f64], pos: [u64], mut band: Band) -> () =>
-        c.x = cx
-        c.z = cz
-        mix_blocks(dens, pos, mut band, mut c.blocks)
-        visit(cx, cz, c)
-    }
+/// Makes the biomes and densities of a chunk, unless they are there.
+priv fn Ground.prepare(mut g: Ground, x: i64, z: i64) {
+    if g.last == .Some((x, z)) { return }
+    g.prepare_biomes(x, z)
+    g.noise.chunk_signs(g.grid, x * 4, z * 4, mut g.density)
+    for c in 0..SIDE * SIDE { g.col_pos[c] = col_mask(g.density[c * LEVELS..(c + 1) * LEVELS]) }
+    g.last = .Some((x, z))
 }
 
-/// Computes the 256 stone heights (`z * 16 + x`) for each chunk in a `w` by `h` rectangle from `(x, z)`,
-/// fetching biomes once and computing every density column once, without writing blocks.
-pub fn Ground.heights_rect(mut g: Ground, x: i64, z: i64, w: u64, h: u64, visit: (i64, i64, [u16]) -> ()) {
-    let out: [u16; 256] = [0; 256]
-    g.walk_rect(x, z, w, h) { (cx: i64, cz: i64, dens: [f64], pos: [u64], mut _band: Band) -> () =>
-        mix_heights(dens, pos, mut out)
-        visit(cx, cz, out)
-    }
-}
-
-/// Computes the 16 coarse stone heights (every fourth column, `j * 4 + i`) for each chunk in a `w` by `h`
-/// rectangle from `(x, z)`, fetching biomes once and computing only 16 density columns per chunk.
-pub fn Ground.coarse_heights_rect(mut g: Ground, x: i64, z: i64, w: u64, h: u64, visit: (i64, i64, [u16]) -> ()) {
-    if w == 0 || h == 0 { return }
-    g.biomes.fill(g.seed, x * 4 - 2, z * 4 - 2, w * 4 + 4, h * 4 + 4, mut g.rect_grid)
-    let out: [u16; 16] = [0; 16]
-    for oz in 0..h {
-        let cz = z + oz.to_i64()
-        let cj0 = oz * 4
-        for ox in 0..w {
-            let cx = x + ox.to_i64()
-            let ci0 = ox * 4
-            for i in 0..4u64 {
-                let ci = ci0 + i
-                let wx = x * 4 + ci.to_i64()
-                for j in 0..4u64 {
-                    g.noise.column(g.rect_grid, wx, cz * 4 + j.to_i64(), ci, cj0 + j, mut g.scratch_col)
-                    out[j * 4 + i] = column_height(g.scratch_col, col_mask(g.scratch_col))
-                }
-            }
-            visit(cx, cz, out)
-        }
-    }
-}
-
-/// Walks a `w` by `h` rectangle of chunks, computing biomes once and every density column once.
-priv fn Ground.walk_rect(mut g: Ground, x: i64, z: i64, w: u64, h: u64, step: (i64, i64, [f64], [u64], mut Band) -> ()) {
-    if w == 0 || h == 0 { return }
-    let cols_w = w * 4 + 1
-    g.biomes.fill(g.seed, x * 4 - 2, z * 4 - 2, w * 4 + 5, h * 4 + 5, mut g.rect_grid)
-    if g.row_pos.len() < cols_w {
-        g.row_dens = Vec.filled(cols_w * LEVELS, 0.0f64)
-        g.row_pos = Vec.filled(cols_w, 0u64)
-    }
-    for ci in 0..cols_w {
-        let at = ci * LEVELS
-        g.noise.column(g.rect_grid, x * 4 + ci.to_i64(), z * 4, ci, 0, mut g.row_dens[at..at + LEVELS])
-        g.row_pos[ci] = col_mask(g.row_dens[at..at + LEVELS])
-    }
-    for oz in 0..h {
-        let cz = z + oz.to_i64()
-        let cj0 = oz * 4
-        copy_f64_col(mut g.density, 0, g.row_dens, 0)
-        g.col_pos[0] = g.row_pos[0]
-        for j in 1..SIDE {
-            let at = j * LEVELS
-            g.noise.column(g.rect_grid, x * 4, cz * 4 + j.to_i64(), 0, cj0 + j, mut g.density[at..at + LEVELS])
-            g.col_pos[j] = col_mask(g.density[at..at + LEVELS])
-        }
-        copy_f64_col(mut g.row_dens, 0, g.density, 4 * LEVELS)
-        g.row_pos[0] = g.col_pos[4]
-        for ox in 0..w {
-            let cx = x + ox.to_i64()
-            let ci0 = ox * 4
-            if ox > 0 {
-                for j in 0..SIDE {
-                    move_f64_col(mut g.density, j * LEVELS, (4 * SIDE + j) * LEVELS)
-                    g.col_pos[j] = g.col_pos[4 * SIDE + j]
-                }
-            }
-            for i in 1..SIDE {
-                let rcol = ci0 + i
-                copy_f64_col(mut g.density, (i * SIDE) * LEVELS, g.row_dens, rcol * LEVELS)
-                g.col_pos[i * SIDE] = g.row_pos[rcol]
-            }
-            for i in 1..SIDE {
-                let ci = ci0 + i
-                let wx = x * 4 + ci.to_i64()
-                for j in 1..SIDE {
-                    let slot = i * SIDE + j
-                    let at = slot * LEVELS
-                    g.noise.column(g.rect_grid, wx, cz * 4 + j.to_i64(), ci, cj0 + j, mut g.density[at..at + LEVELS])
-                    g.col_pos[slot] = col_mask(g.density[at..at + LEVELS])
-                }
-            }
-            for i in 1..SIDE {
-                let rcol = ci0 + i
-                let slot = i * SIDE + 4
-                copy_f64_col(mut g.row_dens, rcol * LEVELS, g.density, slot * LEVELS)
-                g.row_pos[rcol] = g.col_pos[slot]
-            }
-            step(cx, cz, g.density, g.col_pos, mut g.band)
-        }
-    }
-    g.has_last = false
-}
-
-/// Ensures `g.grid`, `g.density` and `g.col_pos` hold chunk `(x, z)`, reusing any shared edge columns
-/// and cached biomes from neighbouring chunks.
+/// Fills `g.grid` with the biomes around a chunk. Beside the last chunk it makes many at once, in the direction of the walk.
 @overflow(wrap)
-priv fn Ground.prepare_chunk(mut g: Ground, x: i64, z: i64) {
-    if g.has_last && x == g.last_x && z == g.last_z { return }
-    let dx = x - g.last_x
-    let dz = z - g.last_z
-    let adj = g.has_last && dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1
-
-    // Check if the north edge hits our row-scan edge cache (e.g. start of next row in a 2D scan).
-    let edge_hit_start = g.edge_pos.len() == EDGE_SLOTS
-        && g.edge_x[(x * 4).to_u64() & EDGE_MASK] == x * 4
-        && g.edge_z[(x * 4).to_u64() & EDGE_MASK] == z * 4
-
-    g.prepare_biomes(x, z, adj || edge_hit_start, g.has_last, g.last_x, g.last_z)
-
-    // Before overwriting `g.density`, save the previous chunk's south edge if we just entered a row scan.
-    if g.has_last && !g.last_saved_edge && (adj || edge_hit_start) && dz == 0 {
-        g.save_south_edge(g.last_x, g.last_z)
+priv fn Ground.prepare_biomes(mut g: Ground, x: i64, z: i64) {
+    let (bx, bz) = (x * 4 - 2, z * 4 - 2)
+    let k = g.biome_cache
+    let cached = k.w > 0 && bx >= k.x && bz >= k.z && (bx - k.x).to_u64() + BIOMES <= k.w && (bz - k.z).to_u64() + BIOMES <= k.h
+    if !cached {
+        let (dx, dz): (i64, i64) = if g.last is .Some((lx, lz)) { (x - lx, z - lz) } else { (2, 2) }
+        if dx < -1 || dx > 1 || dz < -1 || dz > 1 { g.biomes.fill(g.seed, bx, bz, BIOMES, BIOMES, mut g.grid); return }
+        let (w, h) = if dx == 0 { (TILE_SHORT, TILE_LONG) } else { (TILE_LONG, TILE_SHORT) }
+        let (tx, tz) = (if dx < 0 { x - w.to_i64() + 1 } else { x }, if dz < 0 { z - h.to_i64() + 1 } else { z })
+        g.biomes.fill(g.seed, tx * 4 - 2, tz * 4 - 2, w * 4 + 5, h * 4 + 5, mut g.biome_cache)
     }
-
-    // Reuse overlapping columns from the previous chunk.
-    let have: u32 = 0
-    if adj {
-        if dx == 1 && dz == 0 {
-            for j in 0..SIDE {
-                move_f64_col(mut g.density, j * LEVELS, (4 * SIDE + j) * LEVELS)
-                g.col_pos[j] = g.col_pos[4 * SIDE + j]
-                have |= 1u32 << j.to_u32()
-            }
-        } else if dx == -1 && dz == 0 {
-            for j in 0..SIDE {
-                move_f64_col(mut g.density, (4 * SIDE + j) * LEVELS, j * LEVELS)
-                g.col_pos[4 * SIDE + j] = g.col_pos[j]
-                have |= 1u32 << (4 * SIDE + j).to_u32()
-            }
-        } else if dx == 0 && dz == 1 {
-            for i in 0..SIDE {
-                let dst = i * SIDE
-                let src = dst + 4
-                move_f64_col(mut g.density, dst * LEVELS, src * LEVELS)
-                g.col_pos[dst] = g.col_pos[src]
-                have |= 1u32 << dst.to_u32()
-            }
-        } else if dx == 0 && dz == -1 {
-            for i in 0..SIDE {
-                let src = i * SIDE
-                let dst = src + 4
-                move_f64_col(mut g.density, dst * LEVELS, src * LEVELS)
-                g.col_pos[dst] = g.col_pos[src]
-                have |= 1u32 << dst.to_u32()
-            }
-        } else {
-            let src_i: u64 = if dx == 1 { 4 } else { 0 }
-            let dst_i: u64 = 4 - src_i
-            let src_j: u64 = if dz == 1 { 4 } else { 0 }
-            let dst_j: u64 = 4 - src_j
-            let src = src_i * SIDE + src_j
-            let dst = dst_i * SIDE + dst_j
-            move_f64_col(mut g.density, dst * LEVELS, src * LEVELS)
-            g.col_pos[dst] = g.col_pos[src]
-            have |= 1u32 << dst.to_u32()
-        }
-    }
-
-    // Reuse any north-edge columns (j == 0) present in the row-scan edge cache.
-    if g.edge_pos.len() == EDGE_SLOTS {
-        let wz0 = z * 4
-        for i in 0..SIDE {
-            let slot = i * SIDE
-            if (have & (1u32 << slot.to_u32())) != 0 { continue }
-            let wx = x * 4 + i.to_i64()
-            let s = wx.to_u64() & EDGE_MASK
-            if g.edge_x[s] == wx && g.edge_z[s] == wz0 {
-                copy_f64_col(mut g.density, slot * LEVELS, g.edge_dens, s * LEVELS)
-                g.col_pos[slot] = g.edge_pos[s]
-                have |= 1u32 << slot.to_u32()
-            }
-        }
-    }
-
-    // Compute all remaining columns.
-    for i in 0..SIDE {
-        let wx = x * 4 + i.to_i64()
-        for j in 0..SIDE {
-            let slot = i * SIDE + j
-            if (have & (1u32 << slot.to_u32())) != 0 { continue }
-            let at = slot * LEVELS
-            g.noise.column(g.grid, wx, z * 4 + j.to_i64(), i, j, mut g.density[at..at + LEVELS])
-            g.col_pos[slot] = col_mask(g.density[at..at + LEVELS])
-        }
-    }
-
-    // Save south edge of this chunk when scanning sequentially so the next row reuses it.
-    let saved_edge = adj || edge_hit_start
-    if saved_edge { g.save_south_edge(x, z) }
-
-    g.has_last = true
-    g.last_saved_edge = saved_edge
-    g.last_x = x
-    g.last_z = z
-}
-
-@overflow(wrap)
-priv fn Ground.save_south_edge(mut g: Ground, x: i64, z: i64) {
-    if g.edge_pos.len() < EDGE_SLOTS {
-        g.edge_dens = Vec.filled(EDGE_SLOTS * LEVELS, 0.0f64)
-        g.edge_pos = Vec.filled(EDGE_SLOTS, 0u64)
-        g.edge_x = Vec.filled(EDGE_SLOTS, 0i64)
-        g.edge_z = Vec.filled(EDGE_SLOTS, std.i64.MIN + 1)
-    }
-    let wz4 = z * 4 + 4
-    for i in 0..SIDE {
-        let wx = x * 4 + i.to_i64()
-        let s = wx.to_u64() & EDGE_MASK
-        let slot = i * SIDE + 4
-        copy_f64_col(mut g.edge_dens, s * LEVELS, g.density, slot * LEVELS)
-        g.edge_pos[s] = g.col_pos[slot]
-        g.edge_x[s] = wx
-        g.edge_z[s] = wz4
-    }
-}
-
-/// Fills `g.grid` with the `BIOMES` by `BIOMES` biome cells around chunk `(x, z)`.
-/// Uses a cached biome tile when chunks arrive next to one another, and plain `9 x 9` on random jumps.
-@overflow(wrap)
-priv fn Ground.prepare_biomes(mut g: Ground, x: i64, z: i64, nearby: bool, has_ref: bool, ref_x: i64, ref_z: i64) {
-    let bx = x * 4 - 2
-    let bz = z * 4 - 2
-    if g.biome_cache.w >= BIOMES && g.biome_cache.h >= BIOMES
-        && bx >= g.biome_cache.x && bz >= g.biome_cache.z
-        && (bx - g.biome_cache.x).to_u64() + BIOMES <= g.biome_cache.w
-        && (bz - g.biome_cache.z).to_u64() + BIOMES <= g.biome_cache.h
-    {
-        copy_biome_subgrid(g.biome_cache, bx, bz, mut g.grid)
-        return
-    }
-    if !nearby {
-        g.biomes.fill(g.seed, bx, bz, BIOMES, BIOMES, mut g.grid)
-        return
-    }
-    let dx = x - ref_x
-    let dz = z - ref_z
-    let (tw, th, tx, tz): (u64, u64, i64, i64) = if has_ref && dx == 0 && (dz == 1 || dz == -1) {
-        let z0 = if dz < 0 { z - (TILE_LONG.to_i64() - 1) } else { ref_z }
-        (TILE_SHORT, TILE_LONG, x, z0)
-    } else if has_ref && dz == 0 && (dx == 1 || dx == -1) {
-        let x0 = if dx < 0 { x - (TILE_LONG.to_i64() - 1) } else { ref_x }
-        (TILE_LONG, TILE_SHORT, x0, z)
-    } else {
-        (TILE_LONG, TILE_SHORT, x, z)
-    }
-    g.biomes.fill(g.seed, tx * 4 - 2, tz * 4 - 2, tw * 4 + 5, th * 4 + 5, mut g.biome_cache)
     copy_biome_subgrid(g.biome_cache, bx, bz, mut g.grid)
 }
 
@@ -425,37 +124,6 @@ priv fn copy_biome_subgrid(src: bloodseed.gen.Grid, bx: i64, bz: i64, mut dst: b
         let drow = j * BIOMES
         for i in 0..BIOMES { dst.cells[drow + i] = src.cells[srow + i] }
     }
-}
-
-/// Copies one density column (`LEVELS` f64s) between distinct buffers using 256-bit SIMD moves.
-@inline(always) @overflow(wrap)
-priv fn copy_f64_col(mut dst: [f64], dst_at: u64, src: [f64], src_at: u64) {
-    if dst_at + LEVELS > dst.len() || src_at + LEVELS > src.len() { return }
-    let s = src[src_at..src_at + LEVELS]
-    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(s, 0), mut dst, dst_at)
-    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(s, 4), mut dst, dst_at + 4)
-    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(s, 8), mut dst, dst_at + 8)
-    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(s, 12), mut dst, dst_at + 12)
-    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(s, 16), mut dst, dst_at + 16)
-    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(s, 20), mut dst, dst_at + 20)
-    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(s, 24), mut dst, dst_at + 24)
-    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(s, 28), mut dst, dst_at + 28)
-    dst[dst_at + 32] = s[32]
-}
-
-/// Copies one disjoint density column within the same buffer using 256-bit SIMD moves.
-@inline(always) @overflow(wrap)
-priv fn move_f64_col(mut buf: [f64], dst_at: u64, src_at: u64) {
-    if dst_at + LEVELS > buf.len() || src_at + LEVELS > buf.len() { return }
-    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(buf, src_at), mut buf, dst_at)
-    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(buf, src_at + 4), mut buf, dst_at + 4)
-    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(buf, src_at + 8), mut buf, dst_at + 8)
-    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(buf, src_at + 12), mut buf, dst_at + 12)
-    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(buf, src_at + 16), mut buf, dst_at + 16)
-    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(buf, src_at + 20), mut buf, dst_at + 20)
-    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(buf, src_at + 24), mut buf, dst_at + 24)
-    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(buf, src_at + 28), mut buf, dst_at + 28)
-    buf[dst_at + 32] = buf[src_at + 32]
 }
 
 /// Bit `k` (`0..32`) is 1 iff `col[k] > 0.0`.

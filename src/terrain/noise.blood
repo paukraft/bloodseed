@@ -98,16 +98,8 @@ fn lcg_jump_c() -> simd<u64, 8> {
 }
 
 /// Precomputed constants for division-free `Random.below(256 - i)` across 32 groups of 8 draws.
-const SHUF_N: [u64; 256] = shuf_n()
 const SHUF_MAGIC: [u64; 256] = shuf_magic()
 const SHUF_SHIFT: [u64; 256] = shuf_shift()
-const SHUF_LIMIT: [u64; 256] = shuf_limit()
-
-fn shuf_n() -> [u64; 256] {
-    let out: [u64; 256] = [0; 256]
-    for i in 0..256u64 { out[i] = 256 - i }
-    out
-}
 
 fn shuf_magic() -> [u64; 256] {
     let out: [u64; 256] = [0; 256]
@@ -134,19 +126,13 @@ fn shuf_shift() -> [u64; 256] {
     out
 }
 
-fn shuf_limit() -> [u64; 256] {
-    let out: [u64; 256] = [0; 256]
-    let bound: u64 = 1 << 31
-    for i in 0..256u64 {
-        let n = 256 - i
-        out[i] = if n & (n - 1) == 0 { bound } else { bound - bound % n }
-    }
-    out
-}
-
 @cold @overflow(wrap)
-fn octave_shuffle_slow(mut r: bloodseed.java_random.Random, mut p: [u8; 256]) {
-    p = IDENTITY
+fn octave_shuffle_slow(mut r: bloodseed.java_random.Random, mut p: [u8]) requires p.len() >= 256 {
+    let k: u64 = 0
+    while k < 256 {
+        std.simd.u8x64.store_slice(std.simd.u8x64.load_slice(IDENTITY, k), mut p, k)
+        k += 64
+    }
     for i in 0..256u64 {
         let j = (i + r.below(256 - i.to_i32()).to_u64()) & 255
         let v = p[i]
@@ -155,30 +141,40 @@ fn octave_shuffle_slow(mut r: bloodseed.java_random.Random, mut p: [u8; 256]) {
     }
 }
 
-/// Fills `p[0..256]` with a Java-identical Fisher-Yates shuffle using 8-lane SIMD LCG and magic division, returning `(x, y, z)`.
+/// Fills `p[0..256]` in place with a Java-identical Fisher-Yates shuffle using 8-lane SIMD LCG and magic division.
 @inline(always) @overflow(wrap)
-fn fill_octave_256(mut r: bloodseed.java_random.Random, mut p: [u8; 256]) -> (f64, f64, f64) {
+fn fill_octave_256(mut r: bloodseed.java_random.Random, mut p: [u8]) -> (f64, f64, f64) requires p.len() >= 256 {
     let (x, y, z) = (r.double() * 256.0, r.double() * 256.0, r.double() * 256.0)
     let saved = r.state
-    p = IDENTITY
+    let k: u64 = 0
+    while k < 256 {
+        std.simd.u8x64.store_slice(std.simd.u8x64.load_slice(IDENTITY, k), mut p, k)
+        k += 64
+    }
     let mask = std.simd.u64x8.splat(LCG_MASK)
     let a8 = std.simd.u64x8.splat(STEP8_A)
     let c8 = std.simd.u64x8.splat(STEP8_C)
     let s17 = std.simd.u64x8.splat(17)
     let one = std.simd.u64x8.splat(1)
+    let eight = std.simd.u64x8.splat(8)
+    let n = std.simd.u64x8.from_array([256, 255, 254, 253, 252, 251, 250, 249])
+    // Any 31-bit draw `< 2^31 - 256` can never trigger rejection for any `n <= 256` (holds 99.997% of octaves).
+    let safe_limit = std.simd.u64x8.splat(0x7fff_ff00)
     let v = (std.simd.u64x8.splat(saved) * JUMP_A + JUMP_C) & mask
     let rejected = std.simd.boolx8.splat(false)
     let g: u64 = 0
     while g < 256 {
         let bits = v >> s17
-        let n = std.simd.u64x8.load_slice(SHUF_N, g)
         let magic = std.simd.u64x8.load_slice(SHUF_MAGIC, g)
         let shift = std.simd.u64x8.load_slice(SHUF_SHIFT, g)
-        let limit = std.simd.u64x8.load_slice(SHUF_LIMIT, g)
-        rejected = rejected | (bits >= limit)
+        rejected = rejected | (bits >= safe_limit)
         let q = (bits * magic) >> shift
         let rem = std.simd.u64x8.select(magic == one, q, bits - q * n)
         let a = rem.to_array()
+        if g < 248 {
+            v = (v * a8 + c8) & mask
+            n = n - eight
+        }
         for m in 0..8u64 {
             let i = g + m
             let j = (i + a[m]) & 255
@@ -186,7 +182,6 @@ fn fill_octave_256(mut r: bloodseed.java_random.Random, mut p: [u8; 256]) -> (f6
             p[i] = p[j]
             p[j] = t
         }
-        if g < 248 { v = (v * a8 + c8) & mask }
         g += 8
     }
     if rejected.any() {
@@ -205,16 +200,19 @@ pub fn Octave.new(mut r: bloodseed.java_random.Random) -> Octave {
     Octave { x, y, z, p }
 }
 
-/// Fills `p[0..512]` with a doubled permutation table directly in place, returning `(x, y, z)`.
+/// Fills `p[0..512]` with a doubled permutation table and `h[0..512]` with `(p[i] & 15) << 1` directly in place, returning `(x, y, z)`.
 @overflow(wrap)
-pub fn fill_octave_doubled(mut r: bloodseed.java_random.Random, mut p: [u8; 512]) -> (f64, f64, f64) {
-    let tmp: [u8; 256] = [0; 256]
-    let (x, y, z) = fill_octave_256(mut r, mut tmp)
+pub fn fill_octave_doubled(mut r: bloodseed.java_random.Random, mut p: [u8], mut h: [u8]) -> (f64, f64, f64) requires p.len() >= 512 requires h.len() >= 512 {
+    let (x, y, z) = fill_octave_256(mut r, mut p)
+    let m15 = std.simd.u8x64.splat(15)
     let k: u64 = 0
     while k < 256 {
-        let v = std.simd.u8x64.load_slice(tmp, k)
-        std.simd.u8x64.store_slice(v, mut p, k)
+        let v = std.simd.u8x64.load_slice(p, k)
+        let lo = v & m15
+        let hv = lo + lo
         std.simd.u8x64.store_slice(v, mut p, k + 256)
+        std.simd.u8x64.store_slice(hv, mut h, k)
+        std.simd.u8x64.store_slice(hv, mut h, k + 256)
         k += 64
     }
     (x, y, z)
@@ -276,7 +274,16 @@ pub fn Octave.simplex(o: Octave, x: f64, y: f64) -> f64 {
 /// Several octaves. The first has the finest waves.
 pub struct Octaves { pub list: Vec<Octave> }
 
-pub fn Octaves.new(mut r: bloodseed.java_random.Random, n: u64) -> Octaves { Octaves { list: [Octave.new(mut r) for _ in 0..n] } }
+pub fn Octaves.new(mut r: bloodseed.java_random.Random, n: u64) -> Octaves {
+    let list = Vec.filled(n, Octave { x: 0.0, y: 0.0, z: 0.0, p: [0; 256] })
+    for k in 0..n {
+        let (x, y, z) = fill_octave_256(mut r, mut list[k].p)
+        list[k].x = x
+        list[k].y = y
+        list[k].z = z
+    }
+    Octaves { list }
+}
 
 @inline(always) @overflow(wrap)
 fn height_4(q0: Octave, q1: Octave, q2: Octave, q3: Octave, xv: simd<f64, 4>, zv: simd<f64, 4>, sv: simd<f64, 4>, wv: simd<f64, 4>) -> [f64; 4] {
@@ -364,6 +371,94 @@ pub fn Octaves.height(o: Octaves, x: f64, z: f64, step: f64, most: f64) -> f64 {
         i += 1
     }
     sum
+}
+
+@inline(always) @overflow(wrap)
+fn height_octave_5x5(q: Octave, xs: [f64; 5], zs: [f64; 5], size: f64, weight: f64, mut out: [f64; 25]) {
+    let one = std.simd.f64x4.splat(1.0)
+    let zero = std.simd.f64x4.splat(0.0)
+    let sv = std.simd.f64x4.splat(size)
+    let wtv = std.simd.f64x4.splat(weight)
+
+    // Precompute the 5 z coordinates (lanes 0..4 in SIMD + lane 4 scalar).
+    let fz4 = wrap4(std.simd.f64x4.load_slice(zs, 0) * sv) + std.simd.f64x4.splat(q.z)
+    let iz4 = floor4(fz4)
+    let dz4 = fz4 - iz4
+    let dz14 = dz4 - one
+    let w4 = fade4(dz4)
+    let iz4a = iz4.to_array()
+    let (k0, k1, k2, k3) = (mod256(iz4a[0]), mod256(iz4a[1]), mod256(iz4a[2]), mod256(iz4a[3]))
+
+    let fz_last = wrap(zs[4] * size) + q.z
+    let iz_last = std.f64.floor(fz_last)
+    let dz_last = fz_last - iz_last
+    let dz1_last = dz_last - 1.0
+    let w_last = fade(dz_last)
+    let k4 = mod256(iz_last)
+
+    // Precompute the 5 x coordinates (lanes 0..4 in SIMD + lane 4 scalar).
+    let fx4 = wrap4(std.simd.f64x4.load_slice(xs, 0) * sv) + std.simd.f64x4.splat(q.x)
+    let ix4 = floor4(fx4)
+    let dx4 = fx4 - ix4
+    let u4 = fade4(dx4)
+    let dx4a = dx4.to_array()
+    let u4a = u4.to_array()
+    let ix4a = ix4.to_array()
+
+    let fx_last = wrap(xs[4] * size) + q.x
+    let ix_last = std.f64.floor(fx_last)
+    let dx_last = fx_last - ix_last
+    let u_last = fade(dx_last)
+
+    let dx_arr: [f64; 5] = [dx4a[0], dx4a[1], dx4a[2], dx4a[3], dx_last]
+    let u_arr: [f64; 5] = [u4a[0], u4a[1], u4a[2], u4a[3], u_last]
+    let ii_arr: [u64; 5] = [mod256(ix4a[0]), mod256(ix4a[1]), mod256(ix4a[2]), mod256(ix4a[3]), mod256(ix_last)]
+
+    for i in 0..5u64 {
+        let dx = dx_arr[i]
+        let dx1 = dx - 1.0
+        let u = u_arr[i]
+        let ii = ii_arr[i]
+        let pi0 = q.p[q.p[ii].to_u64()].to_u64()
+        let pi1 = q.p[q.p[(ii + 1) & 255].to_u64()].to_u64()
+
+        let (aa0, aa1, aa2, aa3) = (pi0 + k0, pi0 + k1, pi0 + k2, pi0 + k3)
+        let (ba0, ba1, ba2, ba3) = (pi1 + k0, pi1 + k1, pi1 + k2, pi1 + k3)
+        let (h00_0, h10_0, h01_0, h11_0) = ((q.p[aa0 & 255] & 15).to_u64(), (q.p[ba0 & 255] & 15).to_u64(), (q.p[(aa0 + 1) & 255] & 15).to_u64(), (q.p[(ba0 + 1) & 255] & 15).to_u64())
+        let (h00_1, h10_1, h01_1, h11_1) = ((q.p[aa1 & 255] & 15).to_u64(), (q.p[ba1 & 255] & 15).to_u64(), (q.p[(aa1 + 1) & 255] & 15).to_u64(), (q.p[(ba1 + 1) & 255] & 15).to_u64())
+        let (h00_2, h10_2, h01_2, h11_2) = ((q.p[aa2 & 255] & 15).to_u64(), (q.p[ba2 & 255] & 15).to_u64(), (q.p[(aa2 + 1) & 255] & 15).to_u64(), (q.p[(ba2 + 1) & 255] & 15).to_u64())
+        let (h00_3, h10_3, h01_3, h11_3) = ((q.p[aa3 & 255] & 15).to_u64(), (q.p[ba3 & 255] & 15).to_u64(), (q.p[(aa3 + 1) & 255] & 15).to_u64(), (q.p[(ba3 + 1) & 255] & 15).to_u64())
+
+        let dxv = std.simd.f64x4.splat(dx)
+        let dx1v = std.simd.f64x4.splat(dx1)
+        let uv = std.simd.f64x4.splat(u)
+        let s00 = std.simd.f64x4.from_array([SLOPES_X[h00_0], SLOPES_X[h00_1], SLOPES_X[h00_2], SLOPES_X[h00_3]]) * dxv + std.simd.f64x4.from_array([SLOPES_Z[h00_0], SLOPES_Z[h00_1], SLOPES_Z[h00_2], SLOPES_Z[h00_3]]) * dz4 + zero
+        let s10 = std.simd.f64x4.from_array([SLOPES_X[h10_0], SLOPES_X[h10_1], SLOPES_X[h10_2], SLOPES_X[h10_3]]) * dx1v + std.simd.f64x4.from_array([SLOPES_Z[h10_0], SLOPES_Z[h10_1], SLOPES_Z[h10_2], SLOPES_Z[h10_3]]) * dz4
+        let s01 = std.simd.f64x4.from_array([SLOPES_X[h01_0], SLOPES_X[h01_1], SLOPES_X[h01_2], SLOPES_X[h01_3]]) * dxv + std.simd.f64x4.from_array([SLOPES_Z[h01_0], SLOPES_Z[h01_1], SLOPES_Z[h01_2], SLOPES_Z[h01_3]]) * dz14
+        let s11 = std.simd.f64x4.from_array([SLOPES_X[h11_0], SLOPES_X[h11_1], SLOPES_X[h11_2], SLOPES_X[h11_3]]) * dx1v + std.simd.f64x4.from_array([SLOPES_Z[h11_0], SLOPES_Z[h11_1], SLOPES_Z[h11_2], SLOPES_Z[h11_3]]) * dz14
+        let base = i * 5
+        let prev = std.simd.f64x4.load_slice(out, base)
+        std.simd.f64x4.store_slice(prev + mix4(w4, mix4(uv, s00, s10), mix4(uv, s01, s11)) * wtv, mut out, base)
+
+        let (aa4, ba4) = (pi0 + k4, pi1 + k4)
+        let (h00, h10, h01, h11) = ((q.p[aa4 & 255] & 15).to_u64(), (q.p[ba4 & 255] & 15).to_u64(), (q.p[(aa4 + 1) & 255] & 15).to_u64(), (q.p[(ba4 + 1) & 255] & 15).to_u64())
+        let low = mix(u, SLOPES_X[h00] * dx + SLOPES_Z[h00] * dz_last + 0.0, SLOPES_X[h10] * dx1 + SLOPES_Z[h10] * dz_last)
+        let high = mix(u, SLOPES_X[h01] * dx + SLOPES_Z[h01] * dz1_last, SLOPES_X[h11] * dx1 + SLOPES_Z[h11] * dz1_last)
+        out[base + 4] += mix(w_last, low, high) * weight
+    }
+}
+
+/// Evaluates `Octaves.height` with `step = 1.0, most = 0.0` at all 25 points `(xs[i], zs[j])` into `out[i * 5 + j]`, bit-exact with `height`.
+@overflow(wrap)
+pub fn Octaves.height_grid_5x5(o: Octaves, xs: [f64; 5], zs: [f64; 5], mut out: [f64; 25]) {
+    let n = o.list.len()
+    out = [0.0; 25]
+    let (size, weight) = (1.0 / (1u64 << (n - 1)).to_f64(), (1u64 << (n - 1)).to_f64() / ((1u64 << n) - 1).to_f64())
+    for i in 0..n {
+        height_octave_5x5(o.list[n - 1 - i], xs, zs, size, weight, mut out)
+        size *= 2.0
+        weight *= 0.5
+    }
 }
 
 /// Simplex octaves. `shifted` adds the shift of each octave.

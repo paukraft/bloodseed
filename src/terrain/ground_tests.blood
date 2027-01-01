@@ -223,10 +223,9 @@ test "long rows and squares of neighbouring chunks match fresh single chunks" {
     }
 }
 
-test "heights, coarse_heights and rectangle entry points match fresh single chunks" {
+test "heights match fresh single chunks" {
     let seed: u64 = 42
     let g = Ground.new(seed)?
-    let c_rect = bloodseed.chunk.Chunk.new()
     let c_ref = bloodseed.chunk.Chunk.new()
     let h_got: [u16; 256] = [0; 256]
     let h_want: [u16; 256] = [0; 256]
@@ -246,7 +245,6 @@ test "heights, coarse_heights and rectangle entry points match fresh single chun
         g.coarse_heights(x, z, mut ch_got)
         assert ch_got == ch_want
     }
-    g.fill(0, 0, mut c_rect)
     for (x, z) in [(1000i64, 0i64), (1001, 0), (1000, 0), (999, 0), (999, 1), (999, 0), (999, -1)] {
         let fresh = Ground.new(seed)?
         fresh.fill(x, z, mut c_ref)
@@ -254,52 +252,6 @@ test "heights, coarse_heights and rectangle entry points match fresh single chun
         g.coarse_heights(x, z, mut ch_got)
         assert ch_got == ch_want
     }
-
-    // Rectangle entry points: 5 x 4 chunks at negative coordinates.
-    let (x0, z0, w, h): (i64, i64, u64, u64) = (-7, -5, 5, 4)
-    let seen: u64 = 0
-    let fresh_rect = Ground.new(seed)?
-    g.fill_rect(x0, z0, w, h, mut c_rect) { (cx: i64, cz: i64, c: bloodseed.chunk.Chunk) -> () =>
-        assert c.x == cx && c.z == cz
-        fresh_rect.has_last = false
-        fresh_rect.biome_cache.w = 0
-        fresh_rect.edge_pos.clear()
-        fresh_rect.fill(cx, cz, mut c_ref)
-        assert c.blocks == c_ref.blocks
-        seen += 1
-    }
-    assert seen == w * h
-
-    // Verify heights_rect and coarse_heights_rect against fill_rect results.
-    let all_h = Vec.filled(w * h * 256, 0u16)
-    let all_ch = Vec.filled(w * h * 16, 0u16)
-    let idx: u64 = 0
-    g.fill_rect(x0, z0, w, h, mut c_rect) { (_cx: i64, _cz: i64, c: bloodseed.chunk.Chunk) -> () =>
-        ref_heights(c.blocks, mut all_h[idx * 256..idx * 256 + 256])
-        ref_coarse_heights(c.blocks, mut all_ch[idx * 16..idx * 16 + 16])
-        idx += 1
-    }
-
-    let hi: u64 = 0
-    g.heights_rect(x0, z0, w, h) { (_cx: i64, _cz: i64, hs: [u16]) -> () =>
-        assert hs == all_h[hi * 256..hi * 256 + 256]
-        hi += 1
-    }
-    assert hi == w * h
-
-    let ci: u64 = 0
-    g.coarse_heights_rect(x0, z0, w, h) { (_cx: i64, _cz: i64, hs: [u16]) -> () =>
-        assert hs == all_ch[ci * 16..ci * 16 + 16]
-        ci += 1
-    }
-    assert ci == w * h
-
-    // Empty rectangles are safe no-ops.
-    let empty_calls: u64 = 0
-    g.fill_rect(0, 0, 0, 4, mut c_rect) { (_cx: i64, _cz: i64, _c: bloodseed.chunk.Chunk) -> () => empty_calls += 1 }
-    g.heights_rect(0, 0, 4, 0) { (_cx: i64, _cz: i64, _hs: [u16]) -> () => empty_calls += 1 }
-    g.coarse_heights_rect(0, 0, 0, 0) { (_cx: i64, _cz: i64, _hs: [u16]) -> () => empty_calls += 1 }
-    assert empty_calls == 0
 }
 
 test "no heap allocations per chunk in steady state" {
@@ -308,12 +260,9 @@ test "no heap allocations per chunk in steady state" {
     let hs: [u16; 256] = [0; 256]
     let chs: [u16; 16] = [0; 16]
 
-    // Warm up single-chunk random, sequential, and rectangle paths.
+    // Warm up single-chunk random and sequential paths.
     g.fill(0, 0, mut c)
     g.fill(1, 0, mut c)
-    g.fill_rect(0, 0, 4, 4, mut c) { (_cx: i64, _cz: i64, _ch: bloodseed.chunk.Chunk) -> () => () }
-    g.heights_rect(0, 0, 4, 4) { (_cx: i64, _cz: i64, _h: [u16]) -> () => () }
-    g.coarse_heights_rect(0, 0, 4, 4) { (_cx: i64, _cz: i64, _h: [u16]) -> () => () }
 
     let before = std.perf.heap_allocs()
     for k in 0..8i64 {
@@ -321,9 +270,6 @@ test "no heap allocations per chunk in steady state" {
         g.heights(10 + k, 21, mut hs)
         g.coarse_heights(500 + k * 13, -400, mut chs)
     }
-    g.fill_rect(100, 100, 4, 4, mut c) { (_cx: i64, _cz: i64, _ch: bloodseed.chunk.Chunk) -> () => () }
-    g.heights_rect(100, 100, 4, 4) { (_cx: i64, _cz: i64, _h: [u16]) -> () => () }
-    g.coarse_heights_rect(100, 100, 4, 4) { (_cx: i64, _cz: i64, _h: [u16]) -> () => () }
     assert std.perf.heap_allocs() == before
 }
 

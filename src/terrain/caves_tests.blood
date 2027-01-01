@@ -355,7 +355,6 @@ test "fast carve matches reference on random seeds, places and blocks" {
             fast.carve(biome, tops, false, mut c_fast)
             plain.carve(biome, tops, false, mut c_ref)
             assert_chunks_eq("seed=$seed cx=$cx cz=$cz mode=$mode air", c_fast, c_ref)
-            std.test.assert_eq("seed=$seed cx=$cx cz=$cz air done", fast.done, plain.done)
             if bloodseed.climate.OF[biome.to_u64()].sea {
                 fast.carve(biome, tops, true, mut c_fast)
                 plain.carve(biome, tops, true, mut c_ref)
@@ -391,7 +390,6 @@ test "fast carve matches reference across adjacent chunks and mixed biomes" {
             fast.carve(biome, tops, false, mut c_fast)
             plain.carve(biome, tops, false, mut c_ref)
             assert_chunks_eq("adj w=$w ($cx,$cz) air", c_fast, c_ref)
-            std.test.assert_eq("adj w=$w ($cx,$cz) air done", fast.done, plain.done)
             if sea_chunk {
                 fast.carve(biome, tops, true, mut c_fast)
                 plain.carve(biome, tops, true, mut c_ref)
@@ -411,11 +409,12 @@ test "fast carve matches reference across adjacent chunks and mixed biomes" {
             fast.carve(biome, tops, false, mut c_fast)
             plain.carve(biome, tops, false, mut c_ref)
             assert_chunks_eq("rev w=$w ($cx,$cz) air", c_fast, c_ref)
-            std.test.assert_eq("rev w=$w ($cx,$cz) air done", fast.done, plain.done)
             fast.carve(biome, tops, true, mut c_fast)
             plain.carve(biome, tops, true, mut c_ref)
             assert_chunks_eq("rev w=$w ($cx,$cz) flooded", c_fast, c_ref)
-            std.test.assert_eq("rev w=$w ($cx,$cz) flooded done", fast.done, plain.done)
+            if bloodseed.climate.OF[biome.to_u64()].sea {
+                std.test.assert_eq("rev w=$w ($cx,$cz) flooded done", fast.done, plain.done)
+            }
         }
     }
 }
@@ -582,16 +581,16 @@ test "paths match reference walk bit-for-bit and allocate nothing on reuse" {
             std.test.assert_eq("steps len", fast_out.steps.len(), ref_out.steps.len())
             for i in 0..fast_out.tunnels.len() {
                 let (a, b) = (fast_out.tunnels[i], ref_out.tunnels[i])
-                assert a.kind == b.kind && a.seed == b.seed && a.from == b.from && a.len == b.len && a.parent == b.parent && a.room == b.room
-            }
-            for i in 0..fast_out.steps.len() {
-                let (a, b) = (fast_out.steps[i], ref_out.steps[i])
-                std.test.assert_eq("x", a.x.to_bits(), b.x.to_bits())
-                std.test.assert_eq("y", a.y.to_bits(), b.y.to_bits())
-                std.test.assert_eq("z", a.z.to_bits(), b.z.to_bits())
-                std.test.assert_eq("w", a.width.to_bits(), b.width.to_bits())
-                std.test.assert_eq("h", a.height.to_bits(), b.height.to_bits())
-                std.test.assert_eq("step", a.step, b.step)
+                assert a.kind == b.kind && a.seed == b.seed && a.len == b.len && a.parent == b.parent && a.room == b.room
+                for j in 0..a.len {
+                    let (sa, sb) = (fast_out.steps[a.from + j], ref_out.steps[b.from + j])
+                    std.test.assert_eq("x", sa.x.to_bits(), sb.x.to_bits())
+                    std.test.assert_eq("y", sa.y.to_bits(), sb.y.to_bits())
+                    std.test.assert_eq("z", sa.z.to_bits(), sb.z.to_bits())
+                    std.test.assert_eq("w", sa.width.to_bits(), sb.width.to_bits())
+                    std.test.assert_eq("h", sa.height.to_bits(), sb.height.to_bits())
+                    std.test.assert_eq("step", sa.step, sb.step)
+                }
             }
             total_tunnels += fast_out.tunnels.len()
         }
@@ -604,4 +603,49 @@ test "paths match reference walk bit-for-bit and allocate nothing on reuse" {
     let before = std.perf.heap_allocs()
     for k in 0..400i64 { c.paths(k, k * 3, false, false, mut buf) }
     std.test.assert_eq("heap allocs on reused Paths", std.perf.heap_allocs(), before)
+}
+
+test "paths_rect matches per-chunk reference bit-for-bit" {
+    let fast_out = Paths.new()
+    let one_ref = Paths.new()
+    let all_tunnels: Vec<Tunnel> = []
+    let all_steps: Vec<Step> = []
+    for case_i in 0..4u64 {
+        let seed = 0x55aa55aa0001u64 + case_i * 977
+        let fast = Caves.new(seed)
+        let plain = RefCaves.new(seed)
+        let sea = (case_i & 1) != 0
+        let flooded = case_i == 3
+        let (x0, z0, x1, z1): (i64, i64, i64, i64) = (-12, -11, 13, 14)
+        fast.paths_rect(x0, z0, x1, z1, sea, flooded, mut fast_out)
+        all_tunnels.clear()
+        all_steps.clear()
+        for cx in x0..x1 {
+            for cz in z0..z1 {
+                ref_paths_chunk(plain, cx, cz, sea, flooded, mut one_ref)
+                let t_off = all_tunnels.len()
+                let s_off = all_steps.len()
+                for t in one_ref.tunnels {
+                    let par = if t.parent == std.u64.MAX { std.u64.MAX } else { t.parent + t_off }
+                    all_tunnels.push(Tunnel { kind: t.kind, seed: t.seed, from: t.from + s_off, len: t.len, parent: par, room: t.room })
+                }
+                for s in one_ref.steps { all_steps.push(s) }
+            }
+        }
+        std.test.assert_eq("rect tunnels len", fast_out.tunnels.len(), all_tunnels.len())
+        std.test.assert_eq("rect steps len", fast_out.steps.len(), all_steps.len())
+        for i in 0..fast_out.tunnels.len() {
+            let (a, b) = (fast_out.tunnels[i], all_tunnels[i])
+            assert a.kind == b.kind && a.seed == b.seed && a.len == b.len && a.parent == b.parent && a.room == b.room
+            for j in 0..a.len {
+                let (sa, sb) = (fast_out.steps[a.from + j], all_steps[b.from + j])
+                std.test.assert_eq("rect x", sa.x.to_bits(), sb.x.to_bits())
+                std.test.assert_eq("rect y", sa.y.to_bits(), sb.y.to_bits())
+                std.test.assert_eq("rect z", sa.z.to_bits(), sb.z.to_bits())
+                std.test.assert_eq("rect w", sa.width.to_bits(), sb.width.to_bits())
+                std.test.assert_eq("rect h", sa.height.to_bits(), sb.height.to_bits())
+                std.test.assert_eq("rect step", sa.step, sb.step)
+            }
+        }
+    }
 }

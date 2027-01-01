@@ -18,19 +18,52 @@ const C: u64 = 11
 const MASK: u64 = (1 << 48) - 1
 const A2: u64 = 0xbb20b4600a69
 const C2: u64 = 0x40942de6ba
+const A3: u64 = 0xd498bd0ac4b5
+const C3: u64 = 0x0aa8544e593d
+const A4: u64 = 0x32eb772c5f11
+const C4: u64 = 0x2d3873c4cd04
+const A5: u64 = 0x6e00fcf9c03d
+const C5: u64 = 0x5d5692ace2bf
+const A6: u64 = 0x45d73749a7f9
+const C6: u64 = 0x17617168255e
+const A7: u64 = 0x37bc7ed23b05
+const C7: u64 = 0x17a0d1925d11
+const A9: u64 = 0xa139e068670d
+const C9: u64 = 0x86d91b38bcb3
+
+// Powers 1..8 of the Java LCG `(A, C)` mod `2^48` for computing up to 8 draws in one AVX-512 multiply-add.
+const LCG_A8: simd<u64, 8> = std.simd.u64x8.from_array([
+    0x0005deece66d, 0xbb20b4600a69, 0xd498bd0ac4b5, 0x32eb772c5f11,
+    0x6e00fcf9c03d, 0x45d73749a7f9, 0x37bc7ed23b05, 0x75489f259f21
+])
+const LCG_C8: simd<u64, 8> = std.simd.u64x8.from_array([
+    0x00000000000b, 0x0040942de6ba, 0x0aa8544e593d, 0x2d3873c4cd04,
+    0x5d5692ace2bf, 0x17617168255e, 0x17a0d1925d11, 0x7cba449ae648
+])
 
 // Exact 48-bit state upper bounds equivalent to `Random.float() <= chance` after one LCG step.
 const LIMIT_LAND: u64 = 0x24924a000000
 const LIMIT_SEA: u64 = 0x111112000000
 const LIMIT_RAVINE: u64 = 0x51eb9000000
 
-// Exact powers of two `2^-47` and `2^-46` used by `swing2` and `swing4`.
+// Exact powers of two `2^-47` and `2^-46` used for `swing(r) * 2` and `swing(r) * 4`.
 const SWING2: f32 = 7.1054274e-15
 const SWING4: f32 = 1.4210855e-14
 
 // For `|dx_chunk|` in `0..=8`, the bitmask of `j = z - (out.z - 8)` in `0..17` from which a cave or ravine can reach the chunk.
 // Excluded corners have minimum chunk-box distance >= 125.67 > 112 * 1.0001 + 13.5.
 const REACH_MASK: [u32; 9] = [0x1ffff, 0x1ffff, 0x1ffff, 0x1ffff, 0x1ffff, 0x0fffe, 0x07ffc, 0x03ff8, 0x01ff0]
+
+// Direct-mapped 64 x 32 source-chunk cache (`((x & 63) << 5) | (z & 31)` -> contiguous in `z`, 32 KiB in L1d).
+const CACHE_SLOTS: u64 = 2048
+const CACHE_MAX_STEPS: u64 = 163840
+const CACHE_GEN_MASK: u32 = 0x07ff_ffff
+const FLAG_AIR_VALID: u32 = 0x0800_0000
+const FLAG_FLD_VALID: u32 = 0x1000_0000
+const FLAG_AIR_SEA_CAVE: u32 = 0x2000_0000
+const FLAG_AIR_NONEMPTY: u32 = 0x4000_0000
+const FLAG_FLD_NONEMPTY: u32 = 0x8000_0000
+const NO_BOX: u32 = 0xffff_ffff
 
 /// What a cave is.
 @derive(Copy, Eq)
@@ -61,25 +94,49 @@ pub struct Tunnel {
     pub room: bool
 }
 
-/// Reusable buffer of tunnels and steps returned by `Caves.paths`. Keeps capacity across calls.
+/// Compact 32-byte per-lane step recorded in the SIMD walk before computing widths on flush.
+@derive(Copy)
+priv struct LaneStep {
+    x: f64
+    y: f64
+    z: f64
+    step: i32
+}
+
+fn zero_lane_step() -> LaneStep { LaneStep { x: 0.0, y: 0.0, z: 0.0, step: 0 } }
+
+/// Reusable buffer of tunnels and steps returned by `Caves.paths` and `Caves.paths_rect`. Keeps capacity across calls.
 pub struct Paths {
     pub tunnels: Vec<Tunnel>
     pub steps: Vec<Step>
+    priv queue: Vec<QueuedPath>
+    priv branches: Vec<BranchOut>
+    priv lane_buf: Vec<LaneStep>
 }
 
-pub fn Paths.new() -> Paths { Paths { tunnels: Vec.with_capacity(64), steps: Vec.with_capacity(4096) } }
+pub fn Paths.new() -> Paths {
+    Paths {
+        tunnels: Vec.with_capacity(64),
+        steps: Vec.with_capacity(4096),
+        queue: Vec.with_capacity(64),
+        branches: Vec.with_capacity(64),
+        lane_buf: Vec.filled(512, zero_lane_step())
+    }
+}
 
 pub fn Paths.clear(mut p: Paths) {
     p.tunnels.clear()
     p.steps.clear()
+    p.queue.clear()
+    p.branches.clear()
 }
 
-// Compile-time sine tables reproducing `Math.sin(i * 2*pi / 65536)` rounded to `f32` bit-for-bit for all 65,536 entries.
-// Splitting `i = (hi << 8) | lo` gives `sin(hi + lo) = SIN_HI[hi] * COS_LO[lo] + SIN_HI[hi + 64] * SIN_LO[lo]` in 6.5 KiB.
+// Compile-time sine table reproducing `Math.sin(i * 2*pi / 65536)` rounded to `f32` bit-for-bit for all 65,536 entries.
 const TAU: f64 = 3.141592653589793 * 2.0
 const SIN_HI: [f64; 320] = make_sin_hi()
 const SIN_LO: [f64; 256] = make_sin_lo()
 const COS_LO: [f64; 256] = make_cos_lo()
+const SINES: [f32; 65536] = make_sines()
 
 fn taylor_sin(x: f64) -> f64 {
     let x2 = x * x
@@ -132,19 +189,81 @@ fn make_cos_lo() -> [f64; 256] {
     out
 }
 
-/// Exact entry `i & 65535` of Minecraft's 65,536-entry sine table.
-@inline(always) @overflow(wrap)
-fn sin_idx(idx: u64) -> f32 {
-    let h = (idx >> 8) & 255
-    let l = idx & 255
-    (SIN_HI[h] * COS_LO[l] + SIN_HI[h + 64] * SIN_LO[l]).to_f32()
+@overflow(wrap)
+fn make_sines() -> [f32; 65536] {
+    let out: [f32; 65536] = [0.0; 65536]
+    for h in 0..256u64 {
+        let sh = SIN_HI[h]
+        let ch = SIN_HI[h + 64]
+        let base = h << 8
+        for l in 0..256u64 {
+            out[base | l] = (sh * COS_LO[l] + ch * SIN_LO[l]).to_f32()
+        }
+    }
+    out
 }
 
 @inline(always) @overflow(wrap)
-fn sin_mc(a: f32) -> f32 { sin_idx(((a * 10430.378).to_i32() & 65535).to_u64()) }
+fn sin_idx(idx: u64) -> f32 { SINES[idx & 65535] }
 
 @inline(always) @overflow(wrap)
-fn cos_mc(a: f32) -> f32 { sin_idx(((a * 10430.378 + 16384.0).to_i32() & 65535).to_u64()) }
+fn sin_mc(a: f32) -> f32 { SINES[((a * 10430.378).to_i32() & 65535).to_u64()] }
+
+// Precomputed `sin_mc(PI * step / to)` for every `to` in `85..=112` and `step` in `0..112`, stride 128 (16 KiB).
+const STEP_SIN: [f32; 4096] = make_step_sin()
+
+@overflow(wrap)
+fn make_step_sin() -> [f32; 4096] {
+    let out: [f32; 4096] = [0.0; 4096]
+    for t in 0..28u64 {
+        let to_f = (85 + t).to_f32()
+        let base = t << 7
+        for s in 0..112u64 {
+            out[base | s] = sin_mc(PI * s.to_f32() / to_f)
+        }
+    }
+    out
+}
+
+// Compile-time reciprocals `ceil(2^64 / n)` and rejection limits `floor(2^31 / n) * n` for `n` in `1..=128`.
+const RECIP: [u64; 129] = make_recip()
+const REJECT: [u64; 129] = make_reject()
+
+@overflow(wrap)
+fn make_recip() -> [u64; 129] {
+    let out: [u64; 129] = [0; 129]
+    for n in 2..=128u64 { out[n] = (std.u64.MAX / n) + 1 }
+    out
+}
+
+@overflow(wrap)
+fn make_reject() -> [u64; 129] {
+    let out: [u64; 129] = [0; 129]
+    for n in 1..=128u64 { out[n] = (0x80000000u64 / n) * n }
+    out
+}
+
+@inline(always) @overflow(wrap)
+fn below_small(mut r: bloodseed.java_random.Random, n: u64) -> i32 {
+    r.state = (r.state * A + C) & MASK
+    let bits = r.state >> 17
+    if (n & (n - 1)) == 0 { return ((n * bits) >> 31).to_i32() }
+    let lim = REJECT[n & 127]
+    while bits >= lim {
+        r.state = (r.state * A + C) & MASK
+        bits = r.state >> 17
+    }
+    let q = std.u64.mul_hi(bits, RECIP[n & 127])
+    (bits - q * n).to_i32()
+}
+
+/// Evaluates `[sin(tilt), cos(tilt), sin(turn), cos(turn)]` using one `f32x4` vector conversion.
+@inline(always) @overflow(wrap)
+fn sincos_pair(tilt: f32, turn: f32) -> (f32, f32, f32, f32) {
+    let ang = std.simd.f32x4.from_array([tilt, tilt, turn, turn]) * std.simd.f32x4.splat(10430.378) + std.simd.f32x4.from_array([0.0, 16384.0, 0.0, 16384.0])
+    let idx = (ang.to_i32() & std.simd.i32x4.splat(65535)).to_array()
+    (SINES[idx[0].to_u64()], SINES[idx[1].to_u64()], SINES[idx[2].to_u64()], SINES[idx[3].to_u64()])
+}
 
 // SIMD lookup tables for `SOFT` blocks: split into ids `0..16` and `16..32`.
 const SOFT_LO: simd<u8, 16> = make_soft_vec(0)
@@ -158,6 +277,97 @@ fn make_soft_vec(base: u64) -> simd<u8, 16> {
     let out: [u8; 16] = [0; 16]
     for i in 0..16u64 { out[i] = if table[base + i] { 1 } else { 0 } }
     std.simd.u8x16.from_array(out)
+}
+
+/// Compact 16-byte tag per source chunk in the 64 x 32 L1-resident cache.
+@derive(Copy)
+priv struct SlotMeta {
+    xz: u64
+    gen_flags: u32
+    box_idx: u32
+}
+
+/// Bounding boxes and tunnel ranges, stored only for the ~10% of source chunks that start a cave or ravine.
+@derive(Copy)
+priv struct ChunkBoxes {
+    air_caves_from: u32
+    air_caves_len: u16
+    air_rav_from: u32
+    air_rav_len: u16
+    fld_from: u32
+    fld_len: u16
+    air_c_min_x: f64
+    air_c_max_x: f64
+    air_c_min_z: f64
+    air_c_max_z: f64
+    air_r_min_x: f64
+    air_r_max_x: f64
+    air_r_min_z: f64
+    air_r_max_z: f64
+    fld_min_x: f64
+    fld_max_x: f64
+    fld_min_z: f64
+    fld_max_z: f64
+}
+
+fn empty_boxes() -> ChunkBoxes {
+    ChunkBoxes {
+        air_caves_from: 0, air_caves_len: 0, air_rav_from: 0, air_rav_len: 0, fld_from: 0, fld_len: 0,
+        air_c_min_x: 1.0e30, air_c_max_x: -1.0e30, air_c_min_z: 1.0e30, air_c_max_z: -1.0e30,
+        air_r_min_x: 1.0e30, air_r_max_x: -1.0e30, air_r_min_z: 1.0e30, air_r_max_z: -1.0e30,
+        fld_min_x: 1.0e30, fld_max_x: -1.0e30, fld_min_z: 1.0e30, fld_max_z: -1.0e30,
+    }
+}
+
+/// Queued cave tunnel waiting for a SIMD lane in `walk_caves_4`.
+@derive(Copy)
+priv struct QueuedPath {
+    order: u32
+    path: Path
+}
+
+/// One touching ball recorded during SIMD walking for exact-order carving.
+@derive(Copy)
+priv struct BallHit {
+    key: u64
+    seed: u64
+    x: f64
+    y: f64
+    z: f64
+    w: f64
+    h: f64
+    kind: Kind
+}
+
+/// One completed tunnel, fork, room or ravine emitted before ordering.
+@derive(Copy)
+priv struct BranchOut {
+    order: u32
+    kind: Kind
+    room: bool
+    has_forks: bool
+    seed: u64
+    wide: f32
+    to: i32
+    from: u64
+    len: u64
+}
+
+/// Cached walked tunnel or room inside the side-by-side chunk cache.
+@derive(Copy)
+priv struct CachedTunnel {
+    kind: Kind
+    room: bool
+    has_forks: bool
+    seed: u64
+    wide: f32
+    to: i32
+    from: u32
+    len: u16
+    min_x: f64
+    max_x: f64
+    min_z: f64
+    max_z: f64
 }
 
 /// State for carving caves and ravines of one world, or walking their paths without blocks.
@@ -174,8 +384,24 @@ pub struct Caves {
     priv dirty_y: [u64; 4]
     priv water_known: [u64; 4]
     priv water_present: [u64; 4]
+    priv layer_empty: [u64; 4]
     priv water_cache_ok: bool
     priv widths: [f32; 256]
+    // Reusable scratch buffers for SIMD tunnel walking (lazily grown on first carve).
+    priv path_q: Vec<QueuedPath>
+    priv hits: Vec<BallHit>
+    priv branch_buf: Vec<BranchOut>
+    priv lane_buf: Vec<LaneStep>
+    // Side-by-side chunk cache (lazily allocated only on adjacent chunk sequences).
+    priv last_x: i64
+    priv last_z: i64
+    priv has_last: bool
+    priv in_adj: bool
+    priv cache_gen: u32
+    priv cache_meta: Vec<SlotMeta>
+    priv cache_boxes: Vec<ChunkBoxes>
+    priv cache_tunnels: Vec<CachedTunnel>
+    priv cache_steps: Vec<Step>
 }
 
 @overflow(wrap)
@@ -188,13 +414,17 @@ pub fn Caves.new(seed: u64) -> Caves {
     Caves {
         seed, a0, b0, s0: seed ^ A, a1, b1, s1: seed1 ^ A,
         done: [], dirty_y: [0; 4],
-        water_known: [0; 4], water_present: [0; 4], water_cache_ok: false,
-        widths: [0.0; 256]
+        water_known: [0; 4], water_present: [0; 4], layer_empty: [0; 4], water_cache_ok: false,
+        widths: [0.0; 256],
+        path_q: [], hits: [], branch_buf: [], lane_buf: [],
+        last_x: 0, last_z: 0, has_last: false, in_adj: false,
+        cache_gen: 1, cache_meta: [], cache_boxes: [], cache_tunnels: [], cache_steps: []
     }
 }
 
-/// The chunk that is carved, and how.
-struct Job { x: i64, z: i64, flooded: bool, kind: Kind, tops: [u8; 256] }
+/// Compact 24-byte carving target descriptor (top blocks live in `Caves.tops`).
+@derive(Copy)
+struct Job { x: i64, z: i64, flooded: bool, kind: Kind }
 
 /// A tunnel on its way.
 @derive(Copy)
@@ -228,7 +458,7 @@ fn clear_dirty_done(mut done: [u64], mut dirty: [u64; 4]) requires done.len() ==
         while bits != 0 {
             let b = bits.trailing_zeros()
             bits &= bits - 1
-            let off = (base_y | b) << 2
+            let off = ((base_y | b) << 2) & 1023
             done[off] = 0
             done[off + 1] = 0
             done[off + 2] = 0
@@ -249,6 +479,398 @@ fn tops_has_water(tops: [u8; 256]) -> bool {
     )
 }
 
+@inline(always) @overflow(wrap)
+fn splat64x4(x: u64) -> simd<u64, 4> { std.simd.u64x4.splat(x) }
+
+@inline(always)
+fn d_box_ok(p: Path, mx: f64, mz: f64) -> bool {
+    let ex = std.f64.max(0.0, std.f64.abs(p.x - mx) - 7.5)
+    let ez = std.f64.max(0.0, std.f64.abs(p.z - mz) - 7.5)
+    let reach = (p.to - p.from).to_f64() * 1.0001 + (1.5 + p.wide.to_f64())
+    ex * ex + ez * ez <= reach * reach
+}
+
+fn sort_hits(mut hits: [BallHit]) {
+    let n = hits.len()
+    if n <= 1 { return }
+    for i in 1..n {
+        let x = hits[i]
+        let j = i
+        while j > 0 && hits[j - 1].key > x.key {
+            hits[j] = hits[j - 1]
+            j -= 1
+        }
+        hits[j] = x
+    }
+}
+
+fn sort_branches(mut bs: [BranchOut]) {
+    let n = bs.len()
+    if n <= 1 { return }
+    for i in 1..n {
+        let x = bs[i]
+        let j = i
+        while j > 0 && bs[j - 1].order > x.order {
+            bs[j] = bs[j - 1]
+            j -= 1
+        }
+        bs[j] = x
+    }
+}
+
+/// Walks queued cave tunnels and their forks 4 at a time in SIMD (`u64x4`, `f32x4`, `f64x4`).
+/// This is the single cave-tunnel walk shared by `Caves.carve`, `Caves.paths`, `Caves.paths_rect` and the chunk cache.
+@inline(always) @overflow(wrap)
+fn walk_caves_4(
+    mut queue: Vec<QueuedPath>,
+    bounded: bool,
+    mx: f64,
+    mz: f64,
+    mut hits: Vec<BallHit>,
+    mut branches: Vec<BranchOut>,
+    mut out_steps: Vec<Step>,
+    mut lane_buf: [LaneStep]
+) {
+    if queue.len() == 0 { return }
+    if !bounded && lane_buf.len() < 512 { return }
+
+    let st_a: [u64; 4] = [0; 4]
+    let x_a: [f64; 4] = [0.0; 4]
+    let y_a: [f64; 4] = [0.0; 4]
+    let z_a: [f64; 4] = [0.0; 4]
+    let tilt_a: [f32; 4] = [0.0; 4]
+    let turn_a: [f32; 4] = [0.0; 4]
+    let lift_a: [f32; 4] = [0.0; 4]
+    let bend_a: [f32; 4] = [0.0; 4]
+    let tmul_a: [f32; 4] = [0.7; 4]
+    let wide_a: [f32; 4] = [0.0; 4]
+    let step_a: [i32; 4] = [0; 4]
+    let to_a: [i32; 4] = [1000000; 4]
+    let fork_a: [i32; 4] = [-1; 4]
+    let wmax_a: [f64; 4] = [0.0; 4]
+    let far2_a: [f64; 4] = [0.0; 4]
+    let touch_a: [f64; 4] = [0.0; 4]
+    let l_seed: [u64; 4] = [0; 4]
+    let l_order: [u32; 4] = [0; 4]
+    let l_sin_base: [u64; 4] = [0; 4]
+    let l_len: [u64; 4] = [0; 4]
+
+    let active: u32 = 0
+    let q_head: u64 = 0
+    while active != 15 && q_head < queue.len() {
+        let l = (~active & 15).to_u64().trailing_zeros()
+        let qp = queue[q_head]
+        q_head += 1
+        let p = qp.path
+        let r = bloodseed.java_random.Random.new(p.seed)
+        let fork = below_small(mut r, (p.to / 2).to_u64()) + p.to / 4
+        let steep = below_small(mut r, 6) == 0
+        st_a[l] = r.state
+        x_a[l] = p.x; y_a[l] = p.y; z_a[l] = p.z
+        tilt_a[l] = p.tilt; turn_a[l] = p.turn; lift_a[l] = 0.0; bend_a[l] = 0.0
+        tmul_a[l] = if steep { 0.92 } else { 0.7 }
+        wide_a[l] = p.wide
+        step_a[l] = p.from; to_a[l] = p.to
+        fork_a[l] = if p.wide > 1.0 { fork } else { -1 }
+        l_seed[l] = p.seed
+        l_order[l] = qp.order
+        l_sin_base[l] = (p.to - 85).to_u64() << 7
+        if bounded {
+            let wm = 1.5 + p.wide.to_f64()
+            let far = (p.wide + 2.0 + 16.0).to_f64()
+            wmax_a[l] = wm
+            far2_a[l] = far * far
+            touch_a[l] = 8.0 + wm
+        } else {
+            l_len[l] = 0
+        }
+        active |= 1u32 << l.to_u32()
+    }
+
+    let st_v = std.simd.u64x4.from_array(st_a)
+    let vx = std.simd.f64x4.from_array(x_a)
+    let vy = std.simd.f64x4.from_array(y_a)
+    let vz = std.simd.f64x4.from_array(z_a)
+    let tilt_v = std.simd.f32x4.from_array(tilt_a)
+    let turn_v = std.simd.f32x4.from_array(turn_a)
+    let lift_v = std.simd.f32x4.from_array(lift_a)
+    let bend_v = std.simd.f32x4.from_array(bend_a)
+    let tmul_v = std.simd.f32x4.from_array(tmul_a)
+    let wide_v = std.simd.f32x4.from_array(wide_a)
+    let step_v = std.simd.i32x4.from_array(step_a)
+    let to_v = std.simd.i32x4.from_array(to_a)
+    let fork_v = std.simd.i32x4.from_array(fork_a)
+    let vw_max = std.simd.f64x4.from_array(wmax_a)
+    let vfar2 = std.simd.f64x4.from_array(far2_a)
+    let vtouch_r = std.simd.f64x4.from_array(touch_a)
+
+    let vA1 = splat64x4(A); let vC1 = splat64x4(C)
+    let vA2 = splat64x4(A2); let vC2 = splat64x4(C2)
+    let vA3 = splat64x4(A3); let vC3 = splat64x4(C3)
+    let vA4 = splat64x4(A4); let vC4 = splat64x4(C4)
+    let vA5 = splat64x4(A5); let vC5 = splat64x4(C5)
+    let vA6 = splat64x4(A6); let vC6 = splat64x4(C6)
+    let vA7 = splat64x4(A7); let vC7 = splat64x4(C7)
+    let vMASK = splat64x4(MASK)
+    let v24 = splat64x4(24)
+    let v46 = splat64x4(46)
+    let vZERO64 = splat64x4(0)
+
+    let c10430 = std.simd.f32x8.splat(10430.378)
+    let c16384 = std.simd.f32x8.splat(16384.0)
+    let mask16 = std.simd.i32x8.splat(65535)
+    let c01 = std.simd.f32x4.splat(0.1)
+    let c09 = std.simd.f32x4.splat(0.9)
+    let c075 = std.simd.f32x4.splat(0.75)
+    let vSW2 = std.simd.f32x4.splat(SWING2)
+    let vSW4 = std.simd.f32x4.splat(SWING4)
+    let vone_i = std.simd.i32x4.splat(1)
+    let v20_i = std.simd.i32x4.splat(20)
+    let vmx = std.simd.f64x4.splat(mx)
+    let vmz = std.simd.f64x4.splat(mz)
+    let vzero_f = std.simd.f64x4.splat(0.0)
+    let vone_f = std.simd.f64x4.splat(1.0)
+    let v75 = std.simd.f64x4.splat(7.5)
+    let v10001 = std.simd.f64x4.splat(1.0001)
+
+    while active != 0 {
+        let ta = tilt_v.to_array()
+        let na = turn_v.to_array()
+        let ang = std.simd.f32x8.from_array([ta[0], ta[1], ta[2], ta[3], na[0], na[1], na[2], na[3]]) * c10430
+        let i_s = (ang.to_i32() & mask16).to_array()
+        let i_c = ((ang + c16384).to_i32() & mask16).to_array()
+        let st = std.simd.f32x4.from_array([SINES[i_s[0].to_u64()], SINES[i_s[1].to_u64()], SINES[i_s[2].to_u64()], SINES[i_s[3].to_u64()]])
+        let ct = std.simd.f32x4.from_array([SINES[i_c[0].to_u64()], SINES[i_c[1].to_u64()], SINES[i_c[2].to_u64()], SINES[i_c[3].to_u64()]])
+        let sn = std.simd.f32x4.from_array([SINES[i_s[4].to_u64()], SINES[i_s[5].to_u64()], SINES[i_s[6].to_u64()], SINES[i_s[7].to_u64()]])
+        let cn = std.simd.f32x4.from_array([SINES[i_c[4].to_u64()], SINES[i_c[5].to_u64()], SINES[i_c[6].to_u64()], SINES[i_c[7].to_u64()]])
+        let dxf = (cn * ct).to_array()
+        let dyf = st.to_array()
+        let dzf = (sn * ct).to_array()
+        vx = vx + std.simd.f64x4.from_array([dxf[0].to_f64(), dxf[1].to_f64(), dxf[2].to_f64(), dxf[3].to_f64()])
+        vy = vy + std.simd.f64x4.from_array([dyf[0].to_f64(), dyf[1].to_f64(), dyf[2].to_f64(), dyf[3].to_f64()])
+        vz = vz + std.simd.f64x4.from_array([dzf[0].to_f64(), dzf[1].to_f64(), dzf[2].to_f64(), dzf[3].to_f64()])
+
+        tilt_v = tilt_v * tmul_v
+        tilt_v = tilt_v + lift_v * c01
+        turn_v = turn_v + bend_v * c01
+        lift_v = lift_v * c09
+        bend_v = bend_v * c075
+
+        let s1 = (st_v * vA1 + vC1) & vMASK
+        let s2 = (st_v * vA2 + vC2) & vMASK
+        let s3 = (st_v * vA3 + vC3) & vMASK
+        let s4 = (st_v * vA4 + vC4) & vMASK
+        let s5 = (st_v * vA5 + vC5) & vMASK
+        let s6 = (st_v * vA6 + vC6) & vMASK
+        let s7 = (st_v * vA7 + vC7) & vMASK
+        let d01 = ((s1 >> v24).wrapping_sub(s2 >> v24)).to_array()
+        let d2 = (s3 >> v24).to_array()
+        let d34 = ((s4 >> v24).wrapping_sub(s5 >> v24)).to_array()
+        let d5 = (s6 >> v24).to_array()
+        let f01 = std.simd.i32x4.from_array([d01[0].to_i32(), d01[1].to_i32(), d01[2].to_i32(), d01[3].to_i32()]).to_f32()
+        let f2 = std.simd.i32x4.from_array([d2[0].to_i32(), d2[1].to_i32(), d2[2].to_i32(), d2[3].to_i32()]).to_f32()
+        let f34 = std.simd.i32x4.from_array([d34[0].to_i32(), d34[1].to_i32(), d34[2].to_i32(), d34[3].to_i32()]).to_f32()
+        let f5 = std.simd.i32x4.from_array([d5[0].to_i32(), d5[1].to_i32(), d5[2].to_i32(), d5[3].to_i32()]).to_f32()
+        lift_v = lift_v + (f01 * f2) * vSW2
+        bend_v = bend_v + (f34 * f5) * vSW4
+        st_v = s7
+
+        let fork_mask = std.simd.boolx4.bitmask(step_v == fork_v) & active
+        let ok_mask = std.simd.boolx4.bitmask((s7 >> v46) != vZERO64) & active & ~fork_mask
+        let done_mask = fork_mask
+
+        if bounded {
+            let dx = vx - vmx
+            let dz = vz - vmz
+            let left_v = to_v - step_v
+            let left_a = left_v.to_array()
+            let left_f = std.simd.f64x4.from_array([left_a[0].to_f64(), left_a[1].to_f64(), left_a[2].to_f64(), left_a[3].to_f64()])
+            let far_fail = std.simd.boolx4.bitmask(((dx * dx + dz * dz) - (left_f * left_f)) > vfar2) & ok_mask
+            done_mask |= far_fail
+            let adx = std.simd.f64x4.abs(dx)
+            let adz = std.simd.f64x4.abs(dz)
+            let touch = std.simd.boolx4.bitmask((adx <= vtouch_r) & (adz <= vtouch_r)) & ok_mask & ~far_fail
+            if touch != 0 {
+                let xa = vx.to_array(); let ya = vy.to_array(); let za = vz.to_array()
+                let sa = step_v.to_array(); let wa = wide_v.to_array()
+                let tm = touch
+                while tm != 0 {
+                    let l = tm.to_u64().trailing_zeros()
+                    tm &= tm - 1
+                    let k = sa[l].to_u64()
+                    let w = 1.5 + (STEP_SIN[(l_sin_base[l] | k) & 4095] * wa[l]).to_f64()
+                    hits.push(BallHit {
+                        key: (l_order[l].to_u64() << 8) | k,
+                        seed: l_seed[l], x: xa[l], y: ya[l], z: za[l], w, h: w, kind: .Cave
+                    })
+                }
+            }
+            if std.simd.boolx4.any(left_v < v20_i) {
+                let ex = std.simd.f64x4.max(vzero_f, adx - v75)
+                let ez = std.simd.f64x4.max(vzero_f, adz - v75)
+                let reach = (left_f - vone_f) * v10001 + vw_max
+                let box_fail = std.simd.boolx4.bitmask((ex * ex + ez * ez) > (reach * reach)) & active & ~touch & ~fork_mask
+                done_mask |= box_fail
+            }
+        } else {
+            let xa = vx.to_array(); let ya = vy.to_array(); let za = vz.to_array()
+            let sa = step_v.to_array()
+            for l in 0..4u64 {
+                let pos = (l << 7) | (l_len[l] & 127)
+                lane_buf[pos] = LaneStep { x: xa[l], y: ya[l], z: za[l], step: sa[l] }
+                l_len[l] += ((ok_mask >> l.to_u32()) & 1).to_u64()
+            }
+        }
+
+        let step_next = step_v + vone_i
+        done_mask |= std.simd.boolx4.bitmask(step_next >= to_v) & active
+        if done_mask != 0 {
+            st_a = st_v.to_array()
+            x_a = vx.to_array(); y_a = vy.to_array(); z_a = vz.to_array()
+            tilt_a = tilt_v.to_array(); turn_a = turn_v.to_array()
+            lift_a = lift_v.to_array(); bend_a = bend_v.to_array()
+            tmul_a = tmul_v.to_array(); wide_a = wide_v.to_array()
+            step_a = step_next.to_array(); to_a = to_v.to_array(); fork_a = fork_v.to_array()
+            let s6_a = s6.to_array()
+            let dm = done_mask
+            while dm != 0 {
+                let l = dm.to_u64().trailing_zeros()
+                dm &= dm - 1
+                let did_fork = ((fork_mask >> l.to_u32()) & 1) != 0
+                if !bounded {
+                    let n = l_len[l]
+                    let s_from = out_steps.len()
+                    out_steps.reserve(n)
+                    let base = l << 7
+                    let sb = l_sin_base[l]
+                    let wl = wide_a[l]
+                    for i in 0..n {
+                        let ls = lane_buf[base | i]
+                        let w = 1.5 + (STEP_SIN[(sb | ls.step.to_u64()) & 4095] * wl).to_f64()
+                        out_steps.push(Step { x: ls.x, y: ls.y, z: ls.z, width: w, height: w, step: ls.step })
+                    }
+                    branches.push(BranchOut {
+                        order: l_order[l], kind: .Cave, room: false, has_forks: did_fork,
+                        seed: l_seed[l], wide: wl, to: to_a[l], from: s_from, len: n
+                    })
+                    l_len[l] = 0
+                }
+                if did_fork {
+                    let fr = bloodseed.java_random.Random { state: s6_a[l] }
+                    let s1 = fr.long()
+                    let w1 = fr.float() * 0.5 + 0.5
+                    let s2 = fr.long()
+                    let w2 = fr.float() * 0.5 + 0.5
+                    let f_step = step_a[l] - 1
+                    let f_tilt = tilt_a[l] / 3.0
+                    let f1 = Path { seed: s1, x: x_a[l], y: y_a[l], z: z_a[l], wide: w1, turn: turn_a[l] - QUARTER, tilt: f_tilt, from: f_step, to: to_a[l], tall: 1.0 }
+                    let f2 = Path { seed: s2, x: x_a[l], y: y_a[l], z: z_a[l], wide: w2, turn: turn_a[l] + QUARTER, tilt: f_tilt, from: f_step, to: to_a[l], tall: 1.0 }
+                    if !bounded || d_box_ok(f1, mx, mz) { queue.push(QueuedPath { order: l_order[l] + 1, path: f1 }) }
+                    if !bounded || d_box_ok(f2, mx, mz) { queue.push(QueuedPath { order: l_order[l] + 2, path: f2 }) }
+                }
+                active &= ~(1u32 << l.to_u32())
+                tilt_a[l] = 0.0; turn_a[l] = 0.0; lift_a[l] = 0.0; bend_a[l] = 0.0
+                step_a[l] = 0; to_a[l] = 1000000; fork_a[l] = -1; l_sin_base[l] = 0
+            }
+            while active != 15 && q_head < queue.len() {
+                let l = (~active & 15).to_u64().trailing_zeros()
+                let qp = queue[q_head]
+                q_head += 1
+                let p = qp.path
+                let r = bloodseed.java_random.Random.new(p.seed)
+                let fork = below_small(mut r, (p.to / 2).to_u64()) + p.to / 4
+                let steep = below_small(mut r, 6) == 0
+                st_a[l] = r.state
+                x_a[l] = p.x; y_a[l] = p.y; z_a[l] = p.z
+                tilt_a[l] = p.tilt; turn_a[l] = p.turn; lift_a[l] = 0.0; bend_a[l] = 0.0
+                tmul_a[l] = if steep { 0.92 } else { 0.7 }
+                wide_a[l] = p.wide
+                step_a[l] = p.from; to_a[l] = p.to
+                fork_a[l] = if p.wide > 1.0 { fork } else { -1 }
+                l_seed[l] = p.seed
+                l_order[l] = qp.order
+                l_sin_base[l] = (p.to - 85).to_u64() << 7
+                if bounded {
+                    let wm = 1.5 + p.wide.to_f64()
+                    let far = (p.wide + 2.0 + 16.0).to_f64()
+                    wmax_a[l] = wm
+                    far2_a[l] = far * far
+                    touch_a[l] = 8.0 + wm
+                } else {
+                    l_len[l] = 0
+                }
+                active |= 1u32 << l.to_u32()
+            }
+            st_v = std.simd.u64x4.from_array(st_a)
+            vx = std.simd.f64x4.from_array(x_a)
+            vy = std.simd.f64x4.from_array(y_a)
+            vz = std.simd.f64x4.from_array(z_a)
+            tilt_v = std.simd.f32x4.from_array(tilt_a)
+            turn_v = std.simd.f32x4.from_array(turn_a)
+            lift_v = std.simd.f32x4.from_array(lift_a)
+            bend_v = std.simd.f32x4.from_array(bend_a)
+            tmul_v = std.simd.f32x4.from_array(tmul_a)
+            wide_v = std.simd.f32x4.from_array(wide_a)
+            step_v = std.simd.i32x4.from_array(step_a)
+            to_v = std.simd.i32x4.from_array(to_a)
+            fork_v = std.simd.i32x4.from_array(fork_a)
+            if bounded {
+                vw_max = std.simd.f64x4.from_array(wmax_a)
+                vfar2 = std.simd.f64x4.from_array(far2_a)
+                vtouch_r = std.simd.f64x4.from_array(touch_a)
+            }
+        } else {
+            step_v = step_next
+        }
+    }
+}
+
+/// Flushes queued cave tunnels and recorded rooms/ravines in exact Mojang tunnel order into `out`.
+@overflow(wrap)
+fn flush_paths_batch(mut out: Paths) {
+    if out.lane_buf.len() < 512 { out.lane_buf = Vec.filled(512, zero_lane_step()) }
+    let dummy_hits: Vec<BallHit> = []
+    walk_caves_4(mut out.queue, false, 0.0, 0.0, mut dummy_hits, mut out.branches, mut out.steps, mut out.lane_buf[0..512])
+    sort_branches(mut out.branches[0..out.branches.len()])
+    let cur_parent: u64 = std.u64.MAX
+    for i in 0..out.branches.len() {
+        let b = out.branches[i]
+        let parent = if (b.order & 3) == 0 { std.u64.MAX } else { cur_parent }
+        if (b.order & 3) == 0 { cur_parent = out.tunnels.len() }
+        out.tunnels.push(Tunnel { kind: b.kind, seed: b.seed, from: b.from, len: b.len, parent, room: b.room })
+    }
+    out.queue.clear()
+    out.branches.clear()
+}
+
+/// Enqueues caves from chunk `(x, z)` into `out`'s batch buffers.
+@overflow(wrap)
+fn enqueue_paths_caves(x: i64, z: i64, mut r: bloodseed.java_random.Random, mut next_order: u32, mut out: Paths) {
+    for_caves_in_chunk(x, z, mut r) { item =>
+        let oid = next_order
+        next_order += 4
+        match item {
+            .Room { seed, x: rx, y: ry, z: rz, w, h } => {
+                let s_from = out.steps.len()
+                out.steps.push(Step { x: rx, y: ry, z: rz, width: w, height: h, step: 0 })
+                out.branches.push(BranchOut { order: oid, kind: .Cave, room: true, has_forks: false, seed, wide: 0.0, to: 0, from: s_from, len: 1 })
+            }
+            .Tunnel(p) => out.queue.push(QueuedPath { order: oid, path: p })
+        }
+    }
+}
+
+/// Walks a ravine from chunk `(x, z)` into `out`'s batch buffers.
+@overflow(wrap)
+fn enqueue_paths_ravine(x: i64, z: i64, mut r: bloodseed.java_random.Random, mut next_order: u32, mut out: Paths) {
+    let oid = next_order
+    next_order += 4
+    let p = ravine_path(x, z, mut r)
+    let s_from = out.steps.len()
+    walk_ravine(p, false, 0.0, 0.0) { step, sx, sy, sz, w, h => out.steps.push(Step { x: sx, y: sy, z: sz, width: w, height: h, step }) }
+    out.branches.push(BranchOut { order: oid, kind: .Ravine, room: false, has_forks: false, seed: p.seed, wide: p.wide, to: p.to, from: s_from, len: out.steps.len() - s_from })
+}
+
 /// Lists every room, tunnel, fork and ravine that starts in chunk (`x`, `z`), writing into `out` without allocating per tunnel.
 @overflow(wrap)
 pub fn Caves.paths(c: Caves, x: i64, z: i64, sea: bool, flooded: bool, mut out: Paths) {
@@ -257,15 +879,80 @@ pub fn Caves.paths(c: Caves, x: i64, z: i64, sea: bool, flooded: bool, mut out: 
     let cave_lim = if sea { LIMIT_SEA } else { LIMIT_LAND }
     let (lim0, lim1) = if flooded { (LIMIT_RAVINE, cave_lim) } else { (cave_lim, LIMIT_RAVINE) }
     let st0 = start_state(c.a0, c.b0, c.s0, x, z)
+    let st1 = start_state(c.a1, c.b1, c.s1, x, z)
+    if st0 >= lim0 && st1 >= lim1 { return }
+    let next_order: u32 = 0
     if st0 < lim0 {
         let r = bloodseed.java_random.Random { state: st0 }
-        if flooded { paths_ravine(x, z, mut r, mut out) } else { paths_caves(x, z, mut r, mut out) }
+        if flooded { enqueue_paths_ravine(x, z, mut r, mut next_order, mut out) } else { enqueue_paths_caves(x, z, mut r, mut next_order, mut out) }
     }
-    let st1 = start_state(c.a1, c.b1, c.s1, x, z)
     if st1 < lim1 {
         let r = bloodseed.java_random.Random { state: st1 }
-        if flooded { paths_caves(x, z, mut r, mut out) } else { paths_ravine(x, z, mut r, mut out) }
+        if flooded { enqueue_paths_caves(x, z, mut r, mut next_order, mut out) } else { enqueue_paths_ravine(x, z, mut r, mut next_order, mut out) }
     }
+    flush_paths_batch(mut out)
+}
+
+/// Lists every room, tunnel, fork and ravine starting in chunks `x0..x1` by `z0..z1` using SIMD screening and 4-wide walking.
+@overflow(wrap)
+pub fn Caves.paths_rect(c: Caves, x0: i64, z0: i64, x1: i64, z1: i64, sea: bool, flooded: bool, mut out: Paths) {
+    out.clear()
+    if (flooded && !sea) || x0 >= x1 || z0 >= z1 { return }
+    let cave_lim = if sea { LIMIT_SEA } else { LIMIT_LAND }
+    let (lim0, lim1) = if flooded { (LIMIT_RAVINE, cave_lim) } else { (cave_lim, LIMIT_RAVINE) }
+    let (vlim0, vlim1) = (splat64(lim0), splat64(lim1))
+    let (vb0, vb1) = (splat64(c.b0), splat64(c.b1))
+    let iota = std.simd.u64x8.from_array([0, 1, 2, 3, 4, 5, 6, 7])
+    let next_order: u32 = 0
+
+    for x in x0..x1 {
+        let xs0 = x.to_u64() * c.a0 ^ c.s0
+        let xs1 = x.to_u64() * c.a1 ^ c.s1
+        let (vxs0, vxs1) = (splat64(xs0), splat64(xs1))
+        let z = z0
+        while z + 8 <= z1 {
+            let zv = splat64(z.to_u64()) + iota
+            let m0 = screen8(vxs0, zv * vb0, vlim0)
+            let m1 = screen8(vxs1, zv * vb1, vlim1)
+            let hits = m0 | m1
+            while hits != 0 {
+                let j = hits.to_u64().trailing_zeros()
+                hits &= hits - 1
+                let cz = z + j.to_i64()
+                if ((m0 >> j.to_u32()) & 1) != 0 {
+                    let r = bloodseed.java_random.Random { state: ((xs0 ^ cz.to_u64() * c.b0) * A + C) & MASK }
+                    if flooded { enqueue_paths_ravine(x, cz, mut r, mut next_order, mut out) } else { enqueue_paths_caves(x, cz, mut r, mut next_order, mut out) }
+                }
+                if ((m1 >> j.to_u32()) & 1) != 0 {
+                    let r = bloodseed.java_random.Random { state: ((xs1 ^ cz.to_u64() * c.b1) * A + C) & MASK }
+                    if flooded { enqueue_paths_caves(x, cz, mut r, mut next_order, mut out) } else { enqueue_paths_ravine(x, cz, mut r, mut next_order, mut out) }
+                }
+                if out.queue.len() >= 64 {
+                    flush_paths_batch(mut out)
+                    next_order = 0
+                }
+            }
+            z += 8
+        }
+        while z < z1 {
+            let st0 = ((xs0 ^ z.to_u64() * c.b0) * A + C) & MASK
+            let st1 = ((xs1 ^ z.to_u64() * c.b1) * A + C) & MASK
+            if st0 < lim0 {
+                let r = bloodseed.java_random.Random { state: st0 }
+                if flooded { enqueue_paths_ravine(x, z, mut r, mut next_order, mut out) } else { enqueue_paths_caves(x, z, mut r, mut next_order, mut out) }
+            }
+            if st1 < lim1 {
+                let r = bloodseed.java_random.Random { state: st1 }
+                if flooded { enqueue_paths_caves(x, z, mut r, mut next_order, mut out) } else { enqueue_paths_ravine(x, z, mut r, mut next_order, mut out) }
+            }
+            if out.queue.len() >= 64 {
+                flush_paths_batch(mut out)
+                next_order = 0
+            }
+            z += 1
+        }
+    }
+    if out.queue.len() > 0 || out.branches.len() > 0 { flush_paths_batch(mut out) }
 }
 
 /// Carves a chunk. `biome` is that of its corner, and `tops` has the top block of the biome in every column, row by row
@@ -284,12 +971,44 @@ pub fn Caves.carve(mut c: Caves, biome: u8, tops: [u8; 256], flooded: bool, mut 
     if !flooded {
         c.water_known = [0; 4]
         c.water_present = [0; 4]
+        c.layer_empty = [0; 4]
         c.water_cache_ok = !tops_has_water(tops)
     }
+
+    // Detect side-by-side chunk sequences (including row wraps of up to 64 chunks) vs random jumps.
+    let use_cache = false
+    if c.has_last && std.i64.abs(out.x) < (1 << 30) && std.i64.abs(out.z) < (1 << 30) {
+        let adx = std.i64.abs(out.x - c.last_x)
+        let adz = std.i64.abs(out.z - c.last_z)
+        if adx == 0 && adz == 0 {
+            use_cache = c.in_adj
+        } else if (adx <= 16 && adz <= 16) || (adx <= 64 && adz <= 2) || (adz <= 64 && adx <= 2) {
+            c.in_adj = true
+            use_cache = true
+        } else {
+            c.in_adj = false
+        }
+    }
+    c.last_x = out.x
+    c.last_z = out.z
+    c.has_last = true
+
+    if use_cache {
+        c.carve_cached(sea, tops, flooded, mut out)
+    } else {
+        c.carve_stream(sea, tops, flooded, mut out)
+    }
+    clear_empty_sections(mut out.blocks[0..65536])
+}
+
+/// Direct SIMD-screened streaming carve with 4-wide SIMD cave walking, used for random/isolated chunks.
+@overflow(wrap)
+fn Caves.carve_stream(mut c: Caves, sea: bool, tops: [u8], flooded: bool, mut out: bloodseed.chunk.Chunk) {
     let cave_lim = if sea { LIMIT_SEA } else { LIMIT_LAND }
     let (lim0, lim1) = if flooded { (LIMIT_RAVINE, cave_lim) } else { (cave_lim, LIMIT_RAVINE) }
     let (k0, k1): (Kind, Kind) = if flooded { (.Ravine, .Cave) } else { (.Cave, .Ravine) }
 
+    let (mx, mz) = ((out.x * 16 + 8).to_f64(), (out.z * 16 + 8).to_f64())
     let z0 = out.z - REACH
     let iota = std.simd.u64x8.from_array([0, 1, 2, 3, 4, 5, 6, 7])
     let z_lo = splat64(z0.to_u64()) + iota
@@ -299,8 +1018,9 @@ pub fn Caves.carve(mut c: Caves, biome: u8, tops: [u8; 256], flooded: bool, mut 
     let (zb1_lo, zb1_hi, zb1_16) = (z_lo * splat64(c.b1), z_hi * splat64(c.b1), z16 * c.b1)
     let (vlim0, vlim1) = (splat64(lim0), splat64(lim1))
 
-    let job0 = Job { x: out.x, z: out.z, flooded, kind: k0, tops }
-    let job1 = Job { x: out.x, z: out.z, flooded, kind: k1, tops }
+    c.path_q.clear()
+    c.hits.clear()
+    let next_order: u32 = 0
 
     for dx_i in 0..17i64 {
         let dx_c = dx_i - REACH
@@ -325,15 +1045,360 @@ pub fn Caves.carve(mut c: Caves, biome: u8, tops: [u8; 256], flooded: bool, mut 
             let z = z0 + j.to_i64()
             if ((m0 >> j.to_u32()) & 1) != 0 {
                 let r = bloodseed.java_random.Random { state: ((xs0 ^ z.to_u64() * c.b0) * A + C) & MASK }
-                if k0 == .Cave { c.carve_caves(job0, x, z, mut r, mut out) } else { c.carve_ravine(job0, x, z, mut r, mut out) }
+                if k0 == .Cave {
+                    for_caves_in_chunk(x, z, mut r) { item =>
+                        let oid = next_order
+                        next_order += 4
+                        match item {
+                            .Room { seed, x: rx, y: ry, z: rz, w, h } => {
+                                if std.f64.abs(rx - mx) <= 16.0 + w * 2.0 && std.f64.abs(rz - mz) <= 16.0 + w * 2.0 {
+                                    c.hits.push(BallHit { key: oid.to_u64() << 8, seed, x: rx, y: ry, z: rz, w, h, kind: .Cave })
+                                }
+                            }
+                            .Tunnel(p) => if d_box_ok(p, mx, mz) { c.path_q.push(QueuedPath { order: oid, path: p }) }
+                        }
+                    }
+                } else {
+                    let oid = next_order
+                    next_order += 4
+                    let p = ravine_path(x, z, mut r)
+                    walk_ravine(p, true, mx, mz) { step, sx, sy, sz, w, h =>
+                        c.hits.push(BallHit { key: (oid.to_u64() << 8) | step.to_u64(), seed: p.seed, x: sx, y: sy, z: sz, w, h, kind: .Ravine })
+                    }
+                }
             }
             if ((m1 >> j.to_u32()) & 1) != 0 {
                 let r = bloodseed.java_random.Random { state: ((xs1 ^ z.to_u64() * c.b1) * A + C) & MASK }
-                if k1 == .Cave { c.carve_caves(job1, x, z, mut r, mut out) } else { c.carve_ravine(job1, x, z, mut r, mut out) }
+                if k1 == .Cave {
+                    for_caves_in_chunk(x, z, mut r) { item =>
+                        let oid = next_order
+                        next_order += 4
+                        match item {
+                            .Room { seed, x: rx, y: ry, z: rz, w, h } => {
+                                if std.f64.abs(rx - mx) <= 16.0 + w * 2.0 && std.f64.abs(rz - mz) <= 16.0 + w * 2.0 {
+                                    c.hits.push(BallHit { key: oid.to_u64() << 8, seed, x: rx, y: ry, z: rz, w, h, kind: .Cave })
+                                }
+                            }
+                            .Tunnel(p) => if d_box_ok(p, mx, mz) { c.path_q.push(QueuedPath { order: oid, path: p }) }
+                        }
+                    }
+                } else {
+                    let oid = next_order
+                    next_order += 4
+                    let p = ravine_path(x, z, mut r)
+                    walk_ravine(p, true, mx, mz) { step, sx, sy, sz, w, h =>
+                        c.hits.push(BallHit { key: (oid.to_u64() << 8) | step.to_u64(), seed: p.seed, x: sx, y: sy, z: sz, w, h, kind: .Ravine })
+                    }
+                }
             }
         }
     }
-    clear_empty_sections(mut out.blocks[0..65536])
+
+    let dummy_steps: Vec<Step> = []
+    let dummy_buf: [LaneStep; 0] = []
+    walk_caves_4(mut c.path_q, true, mx, mz, mut c.hits, mut c.branch_buf, mut dummy_steps, mut dummy_buf)
+    let n_hits = c.hits.len()
+    if n_hits == 0 { return }
+    sort_hits(mut c.hits[0..n_hits])
+    let job_cave = Job { x: out.x, z: out.z, flooded, kind: .Cave }
+    let job_rav = Job { x: out.x, z: out.z, flooded, kind: .Ravine }
+    let widths_valid = false
+    let widths_seed: u64 = 0
+    for i in 0..n_hits {
+        let h = c.hits[i]
+        if h.kind == .Ravine {
+            if !widths_valid || h.seed != widths_seed {
+                fill_ravine_widths(h.seed, mut c.widths)
+                widths_valid = true
+                widths_seed = h.seed
+            }
+            c.ball(job_rav, tops, h.seed, h.x, h.y, h.z, h.w, h.h, mut out)
+        } else {
+            c.ball(job_cave, tops, h.seed, h.x, h.y, h.z, h.w, h.h, mut out)
+        }
+    }
+}
+
+@inline(always) @overflow(wrap)
+fn pack_xz(x: i64, z: i64) -> u64 { ((x.to_u32().to_u64()) << 32) | (z.to_u32().to_u64()) }
+
+@inline(always)
+fn aabb_hits(min_x: f64, max_x: f64, min_z: f64, max_z: f64, bx0: f64, bx1: f64, bz0: f64, bz1: f64) -> bool {
+    max_x >= bx0 && min_x <= bx1 && max_z >= bz0 && min_z <= bz1
+}
+
+/// Appends all caves from one source chunk into the cache arena using `walk_caves_4`, returning `(from, len, min_x, max_x, min_z, max_z)`.
+@overflow(wrap)
+fn Caves.cache_add_caves(mut c: Caves, x: i64, z: i64, mut r: bloodseed.java_random.Random) -> (u32, u16, f64, f64, f64, f64) {
+    if c.lane_buf.len() < 512 { c.lane_buf = Vec.filled(512, zero_lane_step()) }
+    c.path_q.clear()
+    c.branch_buf.clear()
+    let next_order: u32 = 0
+    for_caves_in_chunk(x, z, mut r) { item =>
+        let oid = next_order
+        next_order += 4
+        match item {
+            .Room { seed, x: rx, y: ry, z: rz, w, h } => {
+                let s_from = c.cache_steps.len()
+                c.cache_steps.push(Step { x: rx, y: ry, z: rz, width: w, height: h, step: 0 })
+                c.branch_buf.push(BranchOut { order: oid, kind: .Cave, room: true, has_forks: false, seed, wide: 0.0, to: 0, from: s_from, len: 1 })
+            }
+            .Tunnel(p) => c.path_q.push(QueuedPath { order: oid, path: p })
+        }
+    }
+    let dummy_hits: Vec<BallHit> = []
+    walk_caves_4(mut c.path_q, false, 0.0, 0.0, mut dummy_hits, mut c.branch_buf, mut c.cache_steps, mut c.lane_buf[0..512])
+    let nb = c.branch_buf.len()
+    sort_branches(mut c.branch_buf[0..nb])
+    let t_from = c.cache_tunnels.len().to_u32()
+    let (c_min_x, c_max_x, c_min_z, c_max_z): (f64, f64, f64, f64) = (1.0e30, -1.0e30, 1.0e30, -1.0e30)
+    for bi in 0..nb {
+        let b = c.branch_buf[bi]
+        let (t_min_x, t_max_x, t_min_z, t_max_z): (f64, f64, f64, f64) = (1.0e30, -1.0e30, 1.0e30, -1.0e30)
+        for si in b.from..(b.from + b.len) {
+            let s = c.cache_steps[si]
+            let (nx0, nx1, nz0, nz1) = (s.x - s.width, s.x + s.width, s.z - s.width, s.z + s.width)
+            if nx0 < t_min_x { t_min_x = nx0 }
+            if nx1 > t_max_x { t_max_x = nx1 }
+            if nz0 < t_min_z { t_min_z = nz0 }
+            if nz1 > t_max_z { t_max_z = nz1 }
+        }
+        c.cache_tunnels.push(CachedTunnel {
+            kind: .Cave, room: b.room, has_forks: b.has_forks, seed: b.seed,
+            wide: b.wide, to: b.to, from: b.from.to_u32(), len: b.len.to_u16(),
+            min_x: t_min_x, max_x: t_max_x, min_z: t_min_z, max_z: t_max_z
+        })
+        if t_min_x < c_min_x { c_min_x = t_min_x }
+        if t_max_x > c_max_x { c_max_x = t_max_x }
+        if t_min_z < c_min_z { c_min_z = t_min_z }
+        if t_max_z > c_max_z { c_max_z = t_max_z }
+    }
+    let t_len = (c.cache_tunnels.len().to_u32() - t_from).to_u16()
+    (t_from, t_len, c_min_x, c_max_x, c_min_z, c_max_z)
+}
+
+/// Appends the ravine from one source chunk into the cache arena, returning `(from, len, min_x, max_x, min_z, max_z)`.
+@overflow(wrap)
+fn Caves.cache_add_ravine(mut c: Caves, x: i64, z: i64, mut r: bloodseed.java_random.Random) -> (u32, u16, f64, f64, f64, f64) {
+    let t_from = c.cache_tunnels.len().to_u32()
+    let p = ravine_path(x, z, mut r)
+    let s_from = c.cache_steps.len().to_u32()
+    let (min_x, max_x, min_z, max_z): (f64, f64, f64, f64) = (1.0e30, -1.0e30, 1.0e30, -1.0e30)
+    walk_ravine(p, false, 0.0, 0.0) { step, sx, sy, sz, w, h =>
+        c.cache_steps.push(Step { x: sx, y: sy, z: sz, width: w, height: h, step })
+        let (nx0, nx1, nz0, nz1) = (sx - w, sx + w, sz - w, sz + w)
+        if nx0 < min_x { min_x = nx0 }
+        if nx1 > max_x { max_x = nx1 }
+        if nz0 < min_z { min_z = nz0 }
+        if nz1 > max_z { max_z = nz1 }
+    }
+    let s_len = (c.cache_steps.len().to_u32() - s_from).to_u16()
+    c.cache_tunnels.push(CachedTunnel { kind: .Ravine, room: false, has_forks: false, seed: p.seed, wide: p.wide, to: p.to, from: s_from, len: s_len, min_x, max_x, min_z, max_z })
+    (t_from, 1, min_x, max_x, min_z, max_z)
+}
+
+/// Cold path: populates one cache slot on a miss, keeping `carve_cached` small and spill-free.
+@inline(never) @overflow(wrap)
+fn Caves.populate_slot(mut c: Caves, idx: u64, x: i64, z: i64, flooded: bool) -> SlotMeta {
+    let want_xz = pack_xz(x, z)
+    let meta = c.cache_meta[idx]
+    let same = meta.xz == want_xz && (meta.gen_flags & CACHE_GEN_MASK) == c.cache_gen
+    if !same {
+        meta = SlotMeta { xz: want_xz, gen_flags: c.cache_gen, box_idx: NO_BOX }
+    }
+    if !flooded {
+        let st0 = start_state(c.a0, c.b0, c.s0, x, z)
+        let st1 = start_state(c.a1, c.b1, c.s1, x, z)
+        let (cf, cl, cx0, cx1, cz0, cz1): (u32, u16, f64, f64, f64, f64) = if st0 < LIMIT_LAND {
+            if st0 < LIMIT_SEA { meta.gen_flags |= FLAG_AIR_SEA_CAVE }
+            let r = bloodseed.java_random.Random { state: st0 }
+            c.cache_add_caves(x, z, mut r)
+        } else {
+            (0, 0, 1.0e30, -1.0e30, 1.0e30, -1.0e30)
+        }
+        let (rf, rl, rx0, rx1, rz0, rz1): (u32, u16, f64, f64, f64, f64) = if st1 < LIMIT_RAVINE {
+            let r = bloodseed.java_random.Random { state: st1 }
+            c.cache_add_ravine(x, z, mut r)
+        } else {
+            (0, 0, 1.0e30, -1.0e30, 1.0e30, -1.0e30)
+        }
+        if cl > 0 || rl > 0 {
+            if meta.box_idx == NO_BOX {
+                meta.box_idx = c.cache_boxes.len().to_u32()
+                c.cache_boxes.push(empty_boxes())
+            }
+            let b = c.cache_boxes[meta.box_idx.to_u64()]
+            b.air_caves_from = cf; b.air_caves_len = cl
+            b.air_c_min_x = cx0; b.air_c_max_x = cx1; b.air_c_min_z = cz0; b.air_c_max_z = cz1
+            b.air_rav_from = rf; b.air_rav_len = rl
+            b.air_r_min_x = rx0; b.air_r_max_x = rx1; b.air_r_min_z = rz0; b.air_r_max_z = rz1
+            c.cache_boxes[meta.box_idx.to_u64()] = b
+            meta.gen_flags |= FLAG_AIR_NONEMPTY
+        }
+        meta.gen_flags |= FLAG_AIR_VALID
+    } else {
+        let t_start = c.cache_tunnels.len().to_u32()
+        let (f_min_x, f_max_x, f_min_z, f_max_z): (f64, f64, f64, f64) = (1.0e30, -1.0e30, 1.0e30, -1.0e30)
+        let st0 = start_state(c.a0, c.b0, c.s0, x, z)
+        if st0 < LIMIT_RAVINE {
+            let r = bloodseed.java_random.Random { state: st0 }
+            let (_f, _l, x0, x1, z0, z1) = c.cache_add_ravine(x, z, mut r)
+            if x0 < f_min_x { f_min_x = x0 }
+            if x1 > f_max_x { f_max_x = x1 }
+            if z0 < f_min_z { f_min_z = z0 }
+            if z1 > f_max_z { f_max_z = z1 }
+        }
+        let st1 = start_state(c.a1, c.b1, c.s1, x, z)
+        if st1 < LIMIT_SEA {
+            let r = bloodseed.java_random.Random { state: st1 }
+            let (_f, _l, x0, x1, z0, z1) = c.cache_add_caves(x, z, mut r)
+            if x0 < f_min_x { f_min_x = x0 }
+            if x1 > f_max_x { f_max_x = x1 }
+            if z0 < f_min_z { f_min_z = z0 }
+            if z1 > f_max_z { f_max_z = z1 }
+        }
+        let fl = (c.cache_tunnels.len().to_u32() - t_start).to_u16()
+        if fl > 0 {
+            if meta.box_idx == NO_BOX {
+                meta.box_idx = c.cache_boxes.len().to_u32()
+                c.cache_boxes.push(empty_boxes())
+            }
+            let b = c.cache_boxes[meta.box_idx.to_u64()]
+            b.fld_from = t_start; b.fld_len = fl
+            b.fld_min_x = f_min_x; b.fld_max_x = f_max_x; b.fld_min_z = f_min_z; b.fld_max_z = f_max_z
+            c.cache_boxes[meta.box_idx.to_u64()] = b
+            meta.gen_flags |= FLAG_FLD_NONEMPTY
+        }
+        meta.gen_flags |= FLAG_FLD_VALID
+    }
+    c.cache_meta[idx] = meta
+    meta
+}
+
+/// Replays one cached tunnel against `job`, respecting Minecraft's exact `near` cutoff. Returns true if it completed without `near` stopping it.
+@overflow(wrap)
+fn Caves.replay_tunnel(mut c: Caves, job: Job, tops: [u8], t: CachedTunnel, do_carve: bool, mx: f64, mz: f64, bx0: f64, bx1: f64, bz0: f64, bz1: f64, mut out: bloodseed.chunk.Chunk) -> bool {
+    if t.room {
+        if do_carve {
+            let s = c.cache_steps[t.from.to_u64()]
+            c.ball(job, tops, t.seed, s.x, s.y, s.z, s.width, s.height, mut out)
+        }
+        return true
+    }
+    let far = (t.wide + 2.0 + 16.0).to_f64()
+    let far2 = far * far
+    let s_from = t.from.to_u64()
+    let s_end = s_from + t.len.to_u64()
+    let widths_ready = false
+    for i in s_from..s_end {
+        let s = c.cache_steps[i]
+        let (dx, dz) = (s.x - mx, s.z - mz)
+        let left = (t.to - s.step).to_f64()
+        if dx * dx + dz * dz - left * left > far2 { return false }
+        if do_carve && s.x + s.width >= bx0 && s.x - s.width <= bx1 && s.z + s.width >= bz0 && s.z - s.width <= bz1 {
+            if t.kind == .Ravine && !widths_ready {
+                fill_ravine_widths(t.seed, mut c.widths)
+                widths_ready = true
+            }
+            c.ball(job, tops, t.seed, s.x, s.y, s.z, s.width, s.height, mut out)
+        }
+    }
+    true
+}
+
+/// Replays a range of cached tunnels from one source chunk, skipping any tunnel/fork group whose AABB misses the chunk.
+@overflow(wrap)
+fn Caves.replay_range(mut c: Caves, job_cave: Job, job_rav: Job, tops: [u8], from: u32, len: u16, mx: f64, mz: f64, bx0: f64, bx1: f64, bz0: f64, bz1: f64, mut out: bloodseed.chunk.Chunk) {
+    let i = from.to_u64()
+    let end = i + len.to_u64()
+    while i < end {
+        let t = c.cache_tunnels[i]
+        if t.has_forks {
+            let f1 = c.cache_tunnels[i + 1]
+            let f2 = c.cache_tunnels[i + 2]
+            let p_hit = aabb_hits(t.min_x, t.max_x, t.min_z, t.max_z, bx0, bx1, bz0, bz1)
+            let f1_hit = aabb_hits(f1.min_x, f1.max_x, f1.min_z, f1.max_z, bx0, bx1, bz0, bz1)
+            let f2_hit = aabb_hits(f2.min_x, f2.max_x, f2.min_z, f2.max_z, bx0, bx1, bz0, bz1)
+            if p_hit || f1_hit || f2_hit {
+                let survived = c.replay_tunnel(job_cave, tops, t, p_hit, mx, mz, bx0, bx1, bz0, bz1, mut out)
+                if survived {
+                    if f1_hit { let _ = c.replay_tunnel(job_cave, tops, f1, true, mx, mz, bx0, bx1, bz0, bz1, mut out) }
+                    if f2_hit { let _ = c.replay_tunnel(job_cave, tops, f2, true, mx, mz, bx0, bx1, bz0, bz1, mut out) }
+                }
+            }
+            i += 3
+        } else {
+            if aabb_hits(t.min_x, t.max_x, t.min_z, t.max_z, bx0, bx1, bz0, bz1) {
+                let j = if t.kind == .Cave { job_cave } else { job_rav }
+                let _ = c.replay_tunnel(j, tops, t, true, mx, mz, bx0, bx1, bz0, bz1, mut out)
+            }
+            i += 1
+        }
+    }
+}
+
+/// Cached carve used when chunks are generated side by side: scans compact 16-byte L1-resident tags contiguous in `z`.
+@overflow(wrap)
+fn Caves.carve_cached(mut c: Caves, sea: bool, tops: [u8], flooded: bool, mut out: bloodseed.chunk.Chunk) {
+    if c.cache_meta.len() < CACHE_SLOTS {
+        c.cache_meta = Vec.filled(CACHE_SLOTS, SlotMeta { xz: 0, gen_flags: 0, box_idx: NO_BOX })
+        c.cache_boxes.reserve(512)
+        c.cache_tunnels.reserve(4096)
+        c.cache_steps.reserve(CACHE_MAX_STEPS)
+    } else if c.cache_steps.len() > CACHE_MAX_STEPS {
+        c.cache_boxes.clear()
+        c.cache_tunnels.clear()
+        c.cache_steps.clear()
+        c.cache_gen = (c.cache_gen + 1) & CACHE_GEN_MASK
+        if c.cache_gen == 0 {
+            for s in mut c.cache_meta { s.gen_flags = 0 }
+            c.cache_gen = 1
+        }
+    }
+    let bx0 = (out.x * 16).to_f64()
+    let bx1 = bx0 + 16.0
+    let bz0 = (out.z * 16).to_f64()
+    let bz1 = bz0 + 16.0
+    let (mx, mz) = (bx0 + 8.0, bz0 + 8.0)
+    let job_cave = Job { x: out.x, z: out.z, flooded, kind: .Cave }
+    let job_rav = Job { x: out.x, z: out.z, flooded, kind: .Ravine }
+    let z0 = out.z - REACH
+    let want_valid = if flooded { FLAG_FLD_VALID } else { FLAG_AIR_VALID }
+    let want_nonempty = if flooded { FLAG_FLD_NONEMPTY } else { FLAG_AIR_NONEMPTY }
+    let want_mask = CACHE_GEN_MASK | want_valid
+    let want_val = c.cache_gen | want_valid
+
+    for dx_i in 0..17i64 {
+        let dx_c = dx_i - REACH
+        let x = out.x + dx_c
+        let x_hi = (x.to_u32().to_u64()) << 32
+        let row_base = (x.to_u64() & 63) << 5
+        let rbits = REACH_MASK[std.i64.abs(dx_c).to_u64()]
+        while rbits != 0 {
+            let j = rbits.to_u64().trailing_zeros()
+            rbits &= rbits - 1
+            let z = z0 + j.to_i64()
+            let idx = row_base | (z.to_u64() & 31)
+            let meta = c.cache_meta[idx]
+            if meta.xz != (x_hi | z.to_u32().to_u64()) || (meta.gen_flags & want_mask) != want_val {
+                meta = c.populate_slot(idx, x, z, flooded)
+            }
+            if (meta.gen_flags & want_nonempty) == 0 { continue }
+            let b = c.cache_boxes[meta.box_idx.to_u64()]
+            if !flooded {
+                if b.air_caves_len > 0 && (!sea || (meta.gen_flags & FLAG_AIR_SEA_CAVE) != 0) && aabb_hits(b.air_c_min_x, b.air_c_max_x, b.air_c_min_z, b.air_c_max_z, bx0, bx1, bz0, bz1) {
+                    c.replay_range(job_cave, job_rav, tops, b.air_caves_from, b.air_caves_len, mx, mz, bx0, bx1, bz0, bz1, mut out)
+                }
+                if b.air_rav_len > 0 && aabb_hits(b.air_r_min_x, b.air_r_max_x, b.air_r_min_z, b.air_r_max_z, bx0, bx1, bz0, bz1) {
+                    c.replay_range(job_cave, job_rav, tops, b.air_rav_from, b.air_rav_len, mx, mz, bx0, bx1, bz0, bz1, mut out)
+                }
+            } else {
+                if b.fld_len > 0 && aabb_hits(b.fld_min_x, b.fld_max_x, b.fld_min_z, b.fld_max_z, bx0, bx1, bz0, bz1) {
+                    c.replay_range(job_cave, job_rav, tops, b.fld_from, b.fld_len, mx, mz, bx0, bx1, bz0, bz1, mut out)
+                }
+            }
+        }
+    }
 }
 
 /// The game forgets which air is a cave where 16 whole layers are empty.
@@ -343,22 +1408,21 @@ fn clear_empty_sections(mut blocks: [u8]) requires blocks.len() == 65536 {
     let zero = std.simd.u8x64.splat(bloodseed.blocks.AIR)
     for k in 0..16u64 {
         let base = k << 12
-        let acc = std.simd.u8x64.load_slice(blocks, base)
-            | std.simd.u8x64.load_slice(blocks, base + 64)
-            | std.simd.u8x64.load_slice(blocks, base + 128)
-            | std.simd.u8x64.load_slice(blocks, base + 192)
-        if std.simd.boolx64.any(acc > one) { continue }
+        let a0 = std.simd.u8x64.load_slice(blocks, base)
+        let a1 = std.simd.u8x64.load_slice(blocks, base + 64)
+        let a2 = std.simd.u8x64.load_slice(blocks, base + 128)
+        let a3 = std.simd.u8x64.load_slice(blocks, base + 192)
+        if std.simd.boolx64.any(((a0 | a1) | (a2 | a3)) > one) { continue }
         let off: u64 = 256
         while off < 4096 {
-            acc = acc
-                | std.simd.u8x64.load_slice(blocks, base + off)
-                | std.simd.u8x64.load_slice(blocks, base + off + 64)
-                | std.simd.u8x64.load_slice(blocks, base + off + 128)
-                | std.simd.u8x64.load_slice(blocks, base + off + 192)
-            if std.simd.boolx64.any(acc > one) { break }
+            a0 = a0 | std.simd.u8x64.load_slice(blocks, base + off)
+            a1 = a1 | std.simd.u8x64.load_slice(blocks, base + off + 64)
+            a2 = a2 | std.simd.u8x64.load_slice(blocks, base + off + 128)
+            a3 = a3 | std.simd.u8x64.load_slice(blocks, base + off + 192)
             off += 256
         }
-        if off == 4096 && std.simd.boolx64.any(acc != zero) {
+        let acc = (a0 | a1) | (a2 | a3)
+        if !std.simd.boolx64.any(acc > one) && std.simd.boolx64.any(acc != zero) {
             let i: u64 = 0
             while i < 4096 {
                 zero.store_slice(mut blocks, base + i)
@@ -369,29 +1433,6 @@ fn clear_empty_sections(mut blocks: [u8]) requires blocks.len() == 65536 {
             }
         }
     }
-}
-
-/// Exact `swing(r) * 2.0` and `swing(r) * 4.0`, saving four float multiplies per step.
-@inline(always) @overflow(wrap)
-fn swing2(mut r: bloodseed.java_random.Random) -> f32 {
-    r.state = (r.state * A + C) & MASK
-    let a = (r.state >> 24).to_i32()
-    r.state = (r.state * A + C) & MASK
-    let b = (r.state >> 24).to_i32()
-    r.state = (r.state * A + C) & MASK
-    let c = (r.state >> 24).to_i32()
-    ((a - b).to_f32() * c.to_f32()) * SWING2
-}
-
-@inline(always) @overflow(wrap)
-fn swing4(mut r: bloodseed.java_random.Random) -> f32 {
-    r.state = (r.state * A + C) & MASK
-    let a = (r.state >> 24).to_i32()
-    r.state = (r.state * A + C) & MASK
-    let b = (r.state >> 24).to_i32()
-    r.state = (r.state * A + C) & MASK
-    let c = (r.state >> 24).to_i32()
-    ((a - b).to_f32() * c.to_f32()) * SWING4
 }
 
 /// Advances a ravine's RNG past the 256-entry height-width table without filling the array.
@@ -417,92 +1458,12 @@ fn fill_ravine_widths(seed: u64, mut widths: [f32; 256]) {
     let q = bloodseed.java_random.Random.new(seed)
     let width: f32 = 1.0
     for y in 0..256u64 {
-        if y == 0 || q.below(3) == 0 {
+        if y == 0 || below_small(mut q, 3) == 0 {
             let f = q.float()
             width = 1.0 + f * q.float()
         }
         widths[y] = width * width
     }
-}
-
-/// Walks one cave tunnel branch without recursion, returning the two forks if it splits.
-/// When `bounded` is true, stops as soon as neither Minecraft's `near` nor the provable chunk-box reach bound allows any
-/// remaining step or fork to touch the chunk centered at `(mx, mz)`.
-@inline(always) @overflow(wrap)
-fn walk_cave_branch(
-    path: Path,
-    bounded: bool,
-    mx: f64,
-    mz: f64,
-    visit: (i32, f64, f64, f64, f64, f64) -> ()
-) -> Option<(Path, Path)> {
-    let p = path
-    let w_max = 1.5 + p.wide.to_f64()
-    if bounded {
-        let ex = std.f64.max(0.0, std.f64.abs(p.x - mx) - 7.5)
-        let ez = std.f64.max(0.0, std.f64.abs(p.z - mz) - 7.5)
-        let reach = (p.to - p.from).to_f64() * 1.0001 + w_max
-        if ex * ex + ez * ez > reach * reach { return .None }
-    }
-    let r = bloodseed.java_random.Random.new(p.seed)
-    let fork = r.below(p.to / 2) + p.to / 4
-    let steep = r.below(6) == 0
-    let (bend, lift): (f32, f32) = (0.0, 0.0)
-    let to_f = p.to.to_f32()
-    let far = (p.wide + 2.0 + 16.0).to_f64()
-    let far2 = far * far
-    let touch_r = 8.0 + w_max
-    let tilt_mul: f32 = if steep { 0.92 } else { 0.7 }
-    for k in p.from.to_u64()..p.to.to_u64() {
-        let step = k.to_i32()
-        let flat = cos_mc(p.tilt)
-        p.x += (cos_mc(p.turn) * flat).to_f64()
-        p.y += sin_mc(p.tilt).to_f64()
-        p.z += (sin_mc(p.turn) * flat).to_f64()
-        p.tilt *= tilt_mul
-        p.tilt += lift * 0.1
-        p.turn += bend * 0.1
-        lift *= 0.9
-        bend *= 0.75
-        lift += swing2(mut r)
-        bend += swing4(mut r)
-        if step == fork && p.wide > 1.0 {
-            if bounded {
-                let ex = std.f64.max(0.0, std.f64.abs(p.x - mx) - 7.5)
-                let ez = std.f64.max(0.0, std.f64.abs(p.z - mz) - 7.5)
-                let reach = (p.to - step).to_f64() * 1.0001 + w_max
-                if ex * ex + ez * ez > reach * reach { return .None }
-            }
-            let s1 = r.long()
-            let w1 = r.float() * 0.5 + 0.5
-            let s2 = r.long()
-            let w2 = r.float() * 0.5 + 0.5
-            let p1 = Path { seed: s1, x: p.x, y: p.y, z: p.z, wide: w1, turn: p.turn - QUARTER, tilt: p.tilt / 3.0, from: step, to: p.to, tall: 1.0 }
-            let p2 = Path { seed: s2, x: p.x, y: p.y, z: p.z, wide: w2, turn: p.turn + QUARTER, tilt: p.tilt / 3.0, from: step, to: p.to, tall: 1.0 }
-            return .Some((p1, p2))
-        }
-        r.state = (r.state * A + C) & MASK
-        if (r.state >> 46) == 0 { continue }
-        if bounded {
-            let (dx, dz) = (p.x - mx, p.z - mz)
-            let d2 = dx * dx + dz * dz
-            let left = (p.to - step).to_f64()
-            if d2 - left * left > far2 { return .None }
-            let adx = std.f64.abs(dx)
-            let adz = std.f64.abs(dz)
-            if adx > touch_r || adz > touch_r {
-                let ex = std.f64.max(0.0, adx - 7.5)
-                let ez = std.f64.max(0.0, adz - 7.5)
-                let rem = (p.to - step - 1).to_f64()
-                let reach = rem * 1.0001 + w_max
-                if ex * ex + ez * ez > reach * reach { return .None }
-                continue
-            }
-        }
-        let w = 1.5 + (sin_mc(PI * step.to_f32() / to_f) * p.wide).to_f64()
-        visit(step, p.x, p.y, p.z, w, w * p.tall)
-    }
-    .None
 }
 
 /// Walks one ravine. Shares the exact same movement and RNG progression between `Caves.paths` and `Caves.carve`.
@@ -525,46 +1486,50 @@ fn walk_ravine(
     let q = bloodseed.java_random.Random.new(p.seed)
     advance_ravine_widths(mut q)
     let (bend, lift): (f32, f32) = (0.0, 0.0)
-    let to_f = p.to.to_f32()
+    let sin_base = (p.to - 85).to_u64() << 7
     let far = (p.wide + 2.0 + 16.0).to_f64()
     let far2 = far * far
     let touch_r = 8.0 + w_max
     for k in 0..p.to.to_u64() {
         let step = k.to_i32()
-        q.state = (q.state * A + C) & MASK
-        let wi = (q.state >> 24).to_u32()
-        q.state = (q.state * A + C) & MASK
-        let hi = (q.state >> 24).to_u32()
-        let flat = cos_mc(p.tilt)
-        p.x += (cos_mc(p.turn) * flat).to_f64()
-        p.y += sin_mc(p.tilt).to_f64()
-        p.z += (sin_mc(p.turn) * flat).to_f64()
+        let (st, ct, sn, cn) = sincos_pair(p.tilt, p.turn)
+        p.x += (cn * ct).to_f64()
+        p.y += st.to_f64()
+        p.z += (sn * ct).to_f64()
         p.tilt *= 0.7
         p.tilt += lift * 0.05
         p.turn += bend * 0.05
         lift *= 0.8
         bend *= 0.5
-        lift += swing2(mut q)
-        bend += swing4(mut q)
-        q.state = (q.state * A + C) & MASK
-        if (q.state >> 46) == 0 { continue }
+        let s0 = q.state
+        let v = (splat64(s0) * LCG_A8 + LCG_C8) & splat64(MASK)
+        let d = (v >> splat64(24)).to_array()
+        let wi = d[0].to_u32()
+        let hi = d[1].to_u32()
+        let sw = std.simd.i32x4.from_array([d[2].to_i32() - d[3].to_i32(), d[4].to_i32(), d[5].to_i32() - d[6].to_i32(), d[7].to_i32()]).to_f32().to_array()
+        lift += (sw[0] * sw[1]) * SWING2
+        bend += (sw[2] * sw[3]) * SWING4
+        let s9 = (s0 * A9 + C9) & MASK
+        q.state = s9
+        if (s9 >> 46) == 0 { continue }
         if bounded {
             let (dx, dz) = (p.x - mx, p.z - mz)
-            let d2 = dx * dx + dz * dz
-            let left = (p.to - step).to_f64()
-            if d2 - left * left > far2 { return }
+            let left_i = p.to - step
+            let left = left_i.to_f64()
+            if dx * dx + dz * dz - left * left > far2 { return }
             let adx = std.f64.abs(dx)
             let adz = std.f64.abs(dz)
             if adx > touch_r || adz > touch_r {
-                let ex = std.f64.max(0.0, adx - 7.5)
-                let ez = std.f64.max(0.0, adz - 7.5)
-                let rem = (p.to - step - 1).to_f64()
-                let reach = rem * 1.0001 + w_max
-                if ex * ex + ez * ez > reach * reach { return }
+                if left_i < 20 {
+                    let ex = std.f64.max(0.0, adx - 7.5)
+                    let ez = std.f64.max(0.0, adz - 7.5)
+                    let reach = (left_i - 1).to_f64() * 1.0001 + w_max
+                    if ex * ex + ez * ez > reach * reach { return }
+                }
                 continue
             }
         }
-        let base_w = 1.5 + (sin_mc(step.to_f32() * PI / to_f) * p.wide).to_f64()
+        let base_w = 1.5 + (STEP_SIN[(sin_base | k) & 4095] * p.wide).to_f64()
         let w = base_w * ((wi.to_f32() * 5.9604645e-8).to_f64() * 0.25 + 0.75)
         let h = (base_w * p.tall) * ((hi.to_f32() * 5.9604645e-8).to_f64() * 0.25 + 0.75)
         visit(step, p.x, p.y, p.z, w, h)
@@ -581,31 +1546,31 @@ enum CaveItem {
 /// Draws the parameters of every cave room and tunnel starting in chunk (`x`, `z`).
 @overflow(wrap)
 fn for_caves_in_chunk(x: i64, z: i64, mut r: bloodseed.java_random.Random, on_item: CaveItem -> ()) {
-    let a = r.below(15) + 1
-    let b = r.below(a) + 1
-    for _ in 0..r.below(b) {
-        let px = (x * 16 + r.below(16).to_i64()).to_f64()
-        let deep = r.below(120) + 8
-        let py = r.below(deep).to_f64()
-        let pz = (z * 16 + r.below(16).to_i64()).to_f64()
+    let a = below_small(mut r, 15) + 1
+    let b = below_small(mut r, a.to_u64()) + 1
+    for _ in 0..below_small(mut r, b.to_u64()) {
+        let px = (x * 16 + below_small(mut r, 16).to_i64()).to_f64()
+        let deep = below_small(mut r, 120) + 8
+        let py = below_small(mut r, deep.to_u64()).to_f64()
+        let pz = (z * 16 + below_small(mut r, 16).to_i64()).to_f64()
         let tunnels = 1
-        if r.below(4) == 0 {
+        if below_small(mut r, 4) == 0 {
             let wide = 1.0 + r.float() * 6.0
             let seed = r.long()
             let w = 1.5 + (sin_mc(QUARTER) * wide).to_f64()
             on_item(.Room { seed, x: px + 1.0, y: py, z: pz, w, h: w * 0.5 })
-            tunnels += r.below(4)
+            tunnels += below_small(mut r, 4)
         }
         for _ in 0..tunnels {
             let turn = r.float() * 6.2831855
             let tilt = (r.float() - 0.5) / 4.0
             let first = r.float() * 2.0
             let wide = first + r.float()
-            if r.below(10) == 0 {
+            if below_small(mut r, 10) == 0 {
                 let f = r.float()
                 wide *= f * r.float() * 3.0 + 1.0
             }
-            let to = LENGTH - r.below(LENGTH / 4)
+            let to = LENGTH - below_small(mut r, (LENGTH / 4).to_u64())
             on_item(.Tunnel(Path { seed: r.long(), x: px, y: py, z: pz, wide, turn, tilt, from: 0, to, tall: 1.0 }))
         }
     }
@@ -614,91 +1579,16 @@ fn for_caves_in_chunk(x: i64, z: i64, mut r: bloodseed.java_random.Random, on_it
 /// Draws the parameters of the ravine starting in chunk (`x`, `z`).
 @inline(always) @overflow(wrap)
 fn ravine_path(x: i64, z: i64, mut r: bloodseed.java_random.Random) -> Path {
-    let px = (x * 16 + r.below(16).to_i64()).to_f64()
-    let deep = r.below(40) + 8
-    let py = (r.below(deep) + 20).to_f64()
-    let pz = (z * 16 + r.below(16).to_i64()).to_f64()
+    let px = (x * 16 + below_small(mut r, 16).to_i64()).to_f64()
+    let deep = below_small(mut r, 40) + 8
+    let py = (below_small(mut r, deep.to_u64()) + 20).to_f64()
+    let pz = (z * 16 + below_small(mut r, 16).to_i64()).to_f64()
     let turn = r.float() * 6.2831855
     let tilt = (r.float() - 0.5) * 2.0 / 8.0
     let first = r.float() * 2.0
     let wide = (first + r.float()) * 2.0
-    let to = LENGTH - r.below(LENGTH / 4)
+    let to = LENGTH - below_small(mut r, (LENGTH / 4).to_u64())
     Path { seed: r.long(), x: px, y: py, z: pz, wide, turn, tilt, from: 0, to, tall: 3.0 }
-}
-
-@overflow(wrap)
-fn paths_caves(x: i64, z: i64, mut r: bloodseed.java_random.Random, mut out: Paths) {
-    for_caves_in_chunk(x, z, mut r) { item =>
-        match item {
-            .Room { seed, x: rx, y: ry, z: rz, w, h } => {
-                let from = out.steps.len()
-                out.steps.push(Step { x: rx, y: ry, z: rz, width: w, height: h, step: 0 })
-                out.tunnels.push(Tunnel { kind: .Cave, seed, from, len: 1, parent: std.u64.MAX, room: true })
-            }
-            .Tunnel(p) => {
-                let parent_idx = out.tunnels.len()
-                let from = out.steps.len()
-                out.tunnels.push(Tunnel { kind: .Cave, seed: p.seed, from, len: 0, parent: std.u64.MAX, room: false })
-                let forks = walk_cave_branch(p, false, 0.0, 0.0) { step, sx, sy, sz, w, h =>
-                    out.steps.push(Step { x: sx, y: sy, z: sz, width: w, height: h, step })
-                }
-                out.tunnels[parent_idx].len = out.steps.len() - from
-                if forks is .Some((f1, f2)) {
-                    for fp in [f1, f2] {
-                        let f_from = out.steps.len()
-                        let _ = walk_cave_branch(fp, false, 0.0, 0.0) { step, sx, sy, sz, w, h =>
-                            out.steps.push(Step { x: sx, y: sy, z: sz, width: w, height: h, step })
-                        }
-                        out.tunnels.push(Tunnel { kind: .Cave, seed: fp.seed, from: f_from, len: out.steps.len() - f_from, parent: parent_idx, room: false })
-                    }
-                }
-            }
-        }
-    }
-}
-
-@overflow(wrap)
-fn paths_ravine(x: i64, z: i64, mut r: bloodseed.java_random.Random, mut out: Paths) {
-    let p = ravine_path(x, z, mut r)
-    let from = out.steps.len()
-    walk_ravine(p, false, 0.0, 0.0) { step, sx, sy, sz, w, h => out.steps.push(Step { x: sx, y: sy, z: sz, width: w, height: h, step }) }
-    out.tunnels.push(Tunnel { kind: .Ravine, seed: p.seed, from, len: out.steps.len() - from, parent: std.u64.MAX, room: false })
-}
-
-@overflow(wrap)
-fn Caves.carve_caves(mut c: Caves, job: Job, x: i64, z: i64, mut r: bloodseed.java_random.Random, mut out: bloodseed.chunk.Chunk) {
-    let (mx, mz) = ((job.x * 16 + 8).to_f64(), (job.z * 16 + 8).to_f64())
-    for_caves_in_chunk(x, z, mut r) { item =>
-        match item {
-            .Room { seed, x: rx, y: ry, z: rz, w, h } => c.ball(job, seed, rx, ry, rz, w, h, mut out)
-            .Tunnel(p) => {
-                let forks = walk_cave_branch(p, true, mx, mz) { _step, sx, sy, sz, w, h =>
-                    c.ball(job, p.seed, sx, sy, sz, w, h, mut out)
-                }
-                if forks is .Some((f1, f2)) {
-                    for fp in [f1, f2] {
-                        let _ = walk_cave_branch(fp, true, mx, mz) { _step, sx, sy, sz, w, h =>
-                            c.ball(job, fp.seed, sx, sy, sz, w, h, mut out)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@overflow(wrap)
-fn Caves.carve_ravine(mut c: Caves, job: Job, x: i64, z: i64, mut r: bloodseed.java_random.Random, mut out: bloodseed.chunk.Chunk) {
-    let (mx, mz) = ((job.x * 16 + 8).to_f64(), (job.z * 16 + 8).to_f64())
-    let p = ravine_path(x, z, mut r)
-    let widths_ready = false
-    walk_ravine(p, true, mx, mz) { _step, sx, sy, sz, w, h =>
-        if !widths_ready {
-            fill_ravine_widths(p.seed, mut c.widths)
-            widths_ready = true
-        }
-        c.ball(job, p.seed, sx, sy, sz, w, h, mut out)
-    }
 }
 
 @inline(always)
@@ -706,7 +1596,7 @@ fn floor(v: f64) -> i64 { std.f64.floor(v).to_i64() }
 
 /// Carves one ball out of the chunk, `w` blocks wide and `h` high from its middle.
 @overflow(wrap)
-fn Caves.ball(mut c: Caves, job: Job, seed: u64, x: f64, y: f64, z: f64, w: f64, h: f64, mut out: bloodseed.chunk.Chunk) {
+fn Caves.ball(mut c: Caves, job: Job, tops: [u8], seed: u64, x: f64, y: f64, z: f64, w: f64, h: f64, mut out: bloodseed.chunk.Chunk) {
     let (mx, mz) = ((job.x * 16 + 8).to_f64(), (job.z * 16 + 8).to_f64())
     if x < mx - 16.0 - w * 2.0 || z < mz - 16.0 - w * 2.0 || x > mx + 16.0 + w * 2.0 || z > mz + 16.0 + w * 2.0 { return }
     let (x0, x1) = (std.num.max(floor(x - w) - job.x * 16 - 1, 0), std.num.min(floor(x + w) - job.x * 16 + 1, 16))
@@ -714,37 +1604,64 @@ fn Caves.ball(mut c: Caves, job: Job, seed: u64, x: f64, y: f64, z: f64, w: f64,
     let (z0, z1) = (std.num.max(floor(z - w) - job.z * 16 - 1, 0), std.num.min(floor(z + w) - job.z * 16 + 1, 16))
     if x0 >= x1 || z0 >= z1 || y0 >= y1 { return }
 
-    // Precompute horizontal squared normalized offsets once per ball.
-    let dx2: [f64; 16] = [2.0; 16]
-    let x_base = job.x * 16
-    for i in x0..x1 {
-        let dx = ((i + x_base).to_f64() + 0.5 - x) / w
-        dx2[i.to_u64()] = dx * dx
+    // Reject wet balls and all-air dry balls before dividing `dx`/`dz`.
+    if !job.flooded {
+        if wet_fast(out.blocks[0..65536], x0, x1, y0, y1, z0, z1, c.water_cache_ok, mut c.water_known, mut c.water_present, mut c.layer_empty) { return }
+        if c.water_cache_ok {
+            let y_first = (y0 + 1).to_u64()
+            let y_last = y1.to_u64()
+            let nonempty: u64 = 0
+            for w in (y_first >> 6)..=(y_last >> 6) {
+                nonempty |= word_range_mask(w, y_first, y_last) & ~c.layer_empty[w]
+            }
+            if nonempty == 0 { return }
+        }
     }
-    let vx0 = std.simd.f64x4.load_slice(dx2, 0)
-    let vx1 = std.simd.f64x4.load_slice(dx2, 4)
-    let vx2 = std.simd.f64x4.load_slice(dx2, 8)
-    let vx3 = std.simd.f64x4.load_slice(dx2, 12)
-    let one4 = std.simd.f64x4.splat(1.0)
 
+    // Compute normalized squared X and Z offsets only for active 4-lane chunks (`vdivpd`).
+    let vw = std.simd.f64x4.splat(w)
+    let half4 = std.simd.f64x4.splat(0.5)
+    let two4 = std.simd.f64x4.splat(2.0)
+    let x_base_v = std.simd.f64x4.splat((job.x * 16).to_f64())
+    let vx_c = std.simd.f64x4.splat(x)
+    let x_valid: u32 = ((1u32 << (x1 - x0).to_u32()) - 1) << x0.to_u32()
+    let z_valid: u32 = ((1u32 << (z1 - z0).to_u32()) - 1) << z0.to_u32()
+    let i0 = std.simd.f64x4.from_array([0.0, 1.0, 2.0, 3.0])
+    let i1 = std.simd.f64x4.from_array([4.0, 5.0, 6.0, 7.0])
+    let i2 = std.simd.f64x4.from_array([8.0, 9.0, 10.0, 11.0])
+    let i3 = std.simd.f64x4.from_array([12.0, 13.0, 14.0, 15.0])
+    let vx0 = if (x_valid & 0x000f) != 0 { let d = (((i0 + x_base_v) + half4) - vx_c) / vw; d * d } else { two4 }
+    let vx1 = if (x_valid & 0x00f0) != 0 { let d = (((i1 + x_base_v) + half4) - vx_c) / vw; d * d } else { two4 }
+    let vx2 = if (x_valid & 0x0f00) != 0 { let d = (((i2 + x_base_v) + half4) - vx_c) / vw; d * d } else { two4 }
+    let vx3 = if (x_valid & 0xf000) != 0 { let d = (((i3 + x_base_v) + half4) - vx_c) / vw; d * d } else { two4 }
+
+    let z_base_v = std.simd.f64x4.splat((job.z * 16).to_f64())
+    let vz_c = std.simd.f64x4.splat(z)
     let dz2: [f64; 16] = [2.0; 16]
+    if (z_valid & 0x000f) != 0 { let d = (((i0 + z_base_v) + half4) - vz_c) / vw; (d * d).store_slice(mut dz2, 0) }
+    if (z_valid & 0x00f0) != 0 { let d = (((i1 + z_base_v) + half4) - vz_c) / vw; (d * d).store_slice(mut dz2, 4) }
+    if (z_valid & 0x0f00) != 0 { let d = (((i2 + z_base_v) + half4) - vz_c) / vw; (d * d).store_slice(mut dz2, 8) }
+    if (z_valid & 0xf000) != 0 { let d = (((i3 + z_base_v) + half4) - vz_c) / vw; (d * d).store_slice(mut dz2, 12) }
+
+    let one4 = std.simd.f64x4.splat(1.0)
     let hz_mask: [u32; 16] = [0; 16]
-    let z_base = job.z * 16
+    let hz_words: [u64; 4] = [0; 4]
     let any_hz: u32 = 0
     let (j_lo, j_hi): (u64, u64) = (16, 0)
     for j in z0..z1 {
-        let ju = j.to_u64()
-        let dz = ((j + z_base).to_f64() + 0.5 - z) / w
-        let d2 = dz * dz
-        dz2[ju] = d2
-        if d2 >= 1.0 { continue }
-        let vdz = std.simd.f64x4.splat(d2)
-        let m = std.simd.boolx4.bitmask((vx0 + vdz) < one4)
-            | (std.simd.boolx4.bitmask((vx1 + vdz) < one4) << 4)
-            | (std.simd.boolx4.bitmask((vx2 + vdz) < one4) << 8)
-            | (std.simd.boolx4.bitmask((vx3 + vdz) < one4) << 12)
+        let ju = j.to_u64() & 15
+        let d2z = dz2[ju]
+        if d2z >= 1.0 { continue }
+        let vdz = std.simd.f64x4.splat(d2z)
+        let m: u32 = 0
+        if (x_valid & 0x000f) != 0 { m |= std.simd.boolx4.bitmask((vx0 + vdz) < one4) }
+        if (x_valid & 0x00f0) != 0 { m |= std.simd.boolx4.bitmask((vx1 + vdz) < one4) << 4 }
+        if (x_valid & 0x0f00) != 0 { m |= std.simd.boolx4.bitmask((vx2 + vdz) < one4) << 8 }
+        if (x_valid & 0xf000) != 0 { m |= std.simd.boolx4.bitmask((vx3 + vdz) < one4) << 12 }
+        m &= x_valid
         hz_mask[ju] = m
         if m != 0 {
+            hz_words[ju >> 2] |= m.to_u64() << ((ju & 3) << 4)
             any_hz |= m
             if ju < j_lo { j_lo = ju }
             j_hi = ju + 1
@@ -753,17 +1670,23 @@ fn Caves.ball(mut c: Caves, job: Job, seed: u64, x: f64, y: f64, z: f64, w: f64,
     if any_hz == 0 { return }
 
     if !job.flooded {
-        if wet_fast(out.blocks[0..65536], x0, x1, y0, y1, z0, z1, c.water_cache_ok, mut c.water_known, mut c.water_present) { return }
-        ball_dig(job, y, h, y0, y1, j_lo, j_hi, vx0, vx1, vx2, vx3, dz2, hz_mask, c.widths, mut c.done[0..1024], mut c.dirty_y, mut out.blocks[0..65536])
+        let empty_mask: [u64; 4] = if c.water_cache_ok { c.layer_empty } else { [0; 4] }
+        ball_dig(job.kind, tops, y, h, y0, y1, j_lo, j_hi, vx0, vx1, vx2, vx3, dz2, hz_mask, hz_words, empty_mask, c.widths, mut c.done[0..1024], mut c.dirty_y, mut out.blocks[0..65536])
     } else {
-        ball_flood(job, seed, y, h, x0, x1, y0, y1, z0, z1, j_lo, j_hi, dx2, vx0, vx1, vx2, vx3, dz2, hz_mask, c.widths, mut c.done[0..1024], mut c.dirty_y, mut out.blocks[0..65536])
+        let dx2: [f64; 16] = [2.0; 16]
+        vx0.store_slice(mut dx2, 0)
+        vx1.store_slice(mut dx2, 4)
+        vx2.store_slice(mut dx2, 8)
+        vx3.store_slice(mut dx2, 12)
+        ball_flood(job, seed, y, h, x0, x1, y0, y1, z0, z1, j_lo, j_hi, dx2, vx0, vx1, vx2, vx3, dz2, hz_mask, hz_words, c.widths, mut c.done[0..1024], mut c.dirty_y, mut out.blocks[0..65536])
     }
 }
 
-/// Carves a dry ball top-down by Y layer, processing 16 X blocks per row in SIMD.
+/// Carves a dry ball top-down by Y layer, skipping already-done layers in 4 integer ops and fast-pathing rows with blocks <= BEDROCK.
 @overflow(wrap)
 fn ball_dig(
-    job: Job,
+    kind: Kind,
+    tops: [u8],
     y: f64,
     h: f64,
     y0: i64,
@@ -776,17 +1699,31 @@ fn ball_dig(
     vx3: simd<f64, 4>,
     dz2: [f64; 16],
     hz_mask: [u32; 16],
+    hz_words: [u64; 4],
+    layer_empty: [u64; 4],
     widths: [f32; 256],
     mut done: [u64],
     mut dirty_y: [u64; 4],
     mut blocks: [u8]
-) requires done.len() == 1024 && blocks.len() == 65536 {
+) requires done.len() == 1024 && blocks.len() == 65536 && tops.len() == 256 {
     let one4 = std.simd.f64x4.splat(1.0)
     let grassy: [u32; 16] = [0; 16]
-    let is_cave = job.kind == .Cave
+    let is_cave = kind == .Cave
+    let stone_v = splat8(bloodseed.blocks.STONE)
+    let bed_v = splat8(bloodseed.blocks.BEDROCK)
+    let (hz0, hz1, hz2, hz3) = (hz_words[0], hz_words[1], hz_words[2], hz_words[3])
     let k = y1
     while k > y0 {
-        let ku = k.to_u64()
+        let ku = k.to_u64() & 255
+        if ((layer_empty[ku >> 6] >> (ku & 63)) & 1) != 0 {
+            k -= 1
+            continue
+        }
+        let base_d = (ku << 2) & 1023
+        if ((hz0 & ~done[base_d]) | (hz1 & ~done[base_d + 1]) | (hz2 & ~done[base_d + 2]) | (hz3 & ~done[base_d + 3])) == 0 {
+            k -= 1
+            continue
+        }
         let dy = ((k - 1).to_f64() + 0.5 - y) / h
         if is_cave && dy <= -0.7 { break }
         let dy2 = dy * dy
@@ -794,64 +1731,72 @@ fn ball_dig(
         if dy_term >= 1.0 { k -= 1; continue }
         let vdy = std.simd.f64x4.splat(dy_term)
         let (ax0, ax1, ax2, ax3) = if is_cave { (vx0 + vdy, vx1 + vdy, vx2 + vdy, vx3 + vdy) } else { (vx0, vx1, vx2, vx3) }
-        let vwk = if is_cave { one4 } else { std.simd.f64x4.splat(widths[(k - 1).to_u64()].to_f64()) }
+        let vwk = if is_cave { one4 } else { std.simd.f64x4.splat(widths[(ku - 1) & 255].to_f64()) }
+        let fill_v = splat8(if ku < LAVA_BELOW { bloodseed.blocks.LAVA } else { bloodseed.blocks.CAVE_AIR })
         let layer_dirty = false
         for j in j_lo..j_hi {
-            let hzm = hz_mask[j]
+            let ju = j & 15
+            let hzm = hz_mask[ju]
             if hzm == 0 { continue }
-            let d2 = dz2[j]
+            let d_idx = ((ku << 2) | (ju >> 2)) & 1023
+            let d_shift = (ju & 3) << 4
+            let prev = ((done[d_idx] >> d_shift) & 0xffff).to_u32()
+            let need = hzm & ~prev
+            if need == 0 { continue }
+            let d2 = dz2[ju]
             if is_cave && dy2 + d2 >= 1.0 { continue }
             let vdz = std.simd.f64x4.splat(d2)
             let m: u32 = 0
             if is_cave {
-                if (hzm & 0x000f) != 0 { m |= std.simd.boolx4.bitmask((ax0 + vdz) < one4) }
-                if (hzm & 0x00f0) != 0 { m |= std.simd.boolx4.bitmask((ax1 + vdz) < one4) << 4 }
-                if (hzm & 0x0f00) != 0 { m |= std.simd.boolx4.bitmask((ax2 + vdz) < one4) << 8 }
-                if (hzm & 0xf000) != 0 { m |= std.simd.boolx4.bitmask((ax3 + vdz) < one4) << 12 }
+                if (need & 0x000f) != 0 { m |= std.simd.boolx4.bitmask((ax0 + vdz) < one4) }
+                if (need & 0x00f0) != 0 { m |= std.simd.boolx4.bitmask((ax1 + vdz) < one4) << 4 }
+                if (need & 0x0f00) != 0 { m |= std.simd.boolx4.bitmask((ax2 + vdz) < one4) << 8 }
+                if (need & 0xf000) != 0 { m |= std.simd.boolx4.bitmask((ax3 + vdz) < one4) << 12 }
             } else {
-                if (hzm & 0x000f) != 0 { m |= std.simd.boolx4.bitmask(((ax0 + vdz) * vwk + vdy) < one4) }
-                if (hzm & 0x00f0) != 0 { m |= std.simd.boolx4.bitmask(((ax1 + vdz) * vwk + vdy) < one4) << 4 }
-                if (hzm & 0x0f00) != 0 { m |= std.simd.boolx4.bitmask(((ax2 + vdz) * vwk + vdy) < one4) << 8 }
-                if (hzm & 0xf000) != 0 { m |= std.simd.boolx4.bitmask(((ax3 + vdz) * vwk + vdy) < one4) << 12 }
+                if (need & 0x000f) != 0 { m |= std.simd.boolx4.bitmask(((ax0 + vdz) * vwk + vdy) < one4) }
+                if (need & 0x00f0) != 0 { m |= std.simd.boolx4.bitmask(((ax1 + vdz) * vwk + vdy) < one4) << 4 }
+                if (need & 0x0f00) != 0 { m |= std.simd.boolx4.bitmask(((ax2 + vdz) * vwk + vdy) < one4) << 8 }
+                if (need & 0xf000) != 0 { m |= std.simd.boolx4.bitmask(((ax3 + vdz) * vwk + vdy) < one4) << 12 }
             }
-            m &= hzm
-            if m == 0 { continue }
-            let d_idx = (ku << 2) | (j >> 2)
-            let d_shift = (j & 3) << 4
-            let prev = ((done[d_idx] >> d_shift) & 0xffff).to_u32()
-            let todo = m & ~prev
+            let todo = m & need
             if todo == 0 { continue }
             done[d_idx] |= todo.to_u64() << d_shift
             layer_dirty = true
 
             let todo_v = (std.simd.u16x16.splat(todo.to_u16()) & BIT16) != std.simd.u16x16.splat(0)
-            let row_at = (ku << 8) | (j << 4)
+            let row_at = (ku << 8) | (ju << 4)
             let here = std.simd.u8x16.load_slice(blocks, row_at)
+            let g_bits = grassy[ju]
+            // Fast path: rows containing only AIR(0), CAVE_AIR(1), WATER(2), LAVA(3), STONE(4), BEDROCK(5).
+            // Among these, only STONE is soft, none set grassy, and none fall.
+            if g_bits == 0 && std.simd.boolx16.all(here <= bed_v) {
+                let dig_m = todo_v & (here == stone_v)
+                if std.simd.boolx16.any(dig_m) {
+                    std.simd.u8x16.select(dig_m, fill_v, here).store_slice(mut blocks, row_at)
+                }
+                continue
+            }
             let is_gm = (here == splat8(bloodseed.blocks.GRASS_BLOCK)) | (here == splat8(bloodseed.blocks.MYCELIUM))
-            let g_bits = grassy[j] | (std.simd.boolx16.bitmask(is_gm) & todo)
-            grassy[j] = g_bits
+            g_bits |= std.simd.boolx16.bitmask(is_gm) & todo
+            grassy[ju] = g_bits
 
             let soft_b = std.simd.u8x16.select(here < splat8(16), SOFT_LO.swizzle(here), SOFT_HI.swizzle(here.wrapping_sub(splat8(16))))
             let is_soft = (soft_b != splat8(0)) & (here < splat8(32))
             let is_falls = (here == splat8(bloodseed.blocks.SAND)) | (here == splat8(bloodseed.blocks.GRAVEL))
             let dig_m = todo_v & is_soft
             if std.simd.boolx16.any(todo_v & is_falls) {
-                let above = std.simd.u8x16.load_slice(blocks, row_at + 256)
+                let above = std.simd.u8x16.load_slice(blocks, (row_at + 256) & 65535)
                 dig_m = dig_m | (todo_v & is_falls & (above != splat8(bloodseed.blocks.WATER)))
             }
             if !std.simd.boolx16.any(dig_m) { continue }
-            if ku < LAVA_BELOW {
-                std.simd.u8x16.select(dig_m, splat8(bloodseed.blocks.LAVA), here).store_slice(mut blocks, row_at)
-            } else {
-                std.simd.u8x16.select(dig_m, splat8(bloodseed.blocks.CAVE_AIR), here).store_slice(mut blocks, row_at)
-                if g_bits != 0 {
-                    let g_v = (std.simd.u16x16.splat(g_bits.to_u16()) & BIT16) != std.simd.u16x16.splat(0)
-                    let below = std.simd.u8x16.load_slice(blocks, row_at - 256)
-                    let repl = dig_m & g_v & (below == splat8(bloodseed.blocks.DIRT))
-                    if std.simd.boolx16.any(repl) {
-                        let top_row = std.simd.u8x16.load_slice(job.tops, j << 4)
-                        std.simd.u8x16.select(repl, top_row, below).store_slice(mut blocks, row_at - 256)
-                    }
+            std.simd.u8x16.select(dig_m, fill_v, here).store_slice(mut blocks, row_at)
+            if ku >= LAVA_BELOW && g_bits != 0 {
+                let g_v = (std.simd.u16x16.splat(g_bits.to_u16()) & BIT16) != std.simd.u16x16.splat(0)
+                let below = std.simd.u8x16.load_slice(blocks, (row_at - 256) & 65535)
+                let repl = dig_m & g_v & (below == splat8(bloodseed.blocks.DIRT))
+                if std.simd.boolx16.any(repl) {
+                    let top_row = std.simd.u8x16.load_slice(tops, ju << 4)
+                    std.simd.u8x16.select(repl, top_row, below).store_slice(mut blocks, (row_at - 256) & 65535)
                 }
             }
         }
@@ -882,19 +1827,25 @@ fn ball_flood(
     vx3: simd<f64, 4>,
     dz2: [f64; 16],
     hz_mask: [u32; 16],
+    hz_words: [u64; 4],
     widths: [f32; 256],
     mut done: [u64],
     mut dirty_y: [u64; 4],
     mut blocks: [u8]
 ) requires done.len() == 1024 && blocks.len() == 65536 {
     let is_cave = job.kind == .Cave
-    // Layers y >= 63 only set `done` bits; `flood_block` returns immediately without touching `blocks` or `r`.
+    let (hz0, hz1, hz2, hz3) = (hz_words[0], hz_words[1], hz_words[2], hz_words[3])
     if y1 >= 63 {
         let one4 = std.simd.f64x4.splat(1.0)
         let k_low = std.num.max(y0, 62)
         let k = y1
         while k > k_low {
-            let ku = k.to_u64()
+            let ku = k.to_u64() & 255
+            let base_d = (ku << 2) & 1023
+            if ((hz0 & ~done[base_d]) | (hz1 & ~done[base_d + 1]) | (hz2 & ~done[base_d + 2]) | (hz3 & ~done[base_d + 3])) == 0 {
+                k -= 1
+                continue
+            }
             let dy = ((k - 1).to_f64() + 0.5 - y) / h
             if is_cave && dy <= -0.7 { break }
             let dy2 = dy * dy
@@ -902,30 +1853,35 @@ fn ball_flood(
             if dy_term >= 1.0 { k -= 1; continue }
             let vdy = std.simd.f64x4.splat(dy_term)
             let (ax0, ax1, ax2, ax3) = if is_cave { (vx0 + vdy, vx1 + vdy, vx2 + vdy, vx3 + vdy) } else { (vx0, vx1, vx2, vx3) }
-            let vwk = if is_cave { one4 } else { std.simd.f64x4.splat(widths[(k - 1).to_u64()].to_f64()) }
+            let vwk = if is_cave { one4 } else { std.simd.f64x4.splat(widths[(ku - 1) & 255].to_f64()) }
             let layer_dirty = false
             for j in j_lo..j_hi {
-                let hzm = hz_mask[j]
+                let ju = j & 15
+                let hzm = hz_mask[ju]
                 if hzm == 0 { continue }
-                let d2 = dz2[j]
+                let d_idx = ((ku << 2) | (ju >> 2)) & 1023
+                let d_shift = (ju & 3) << 4
+                let prev = ((done[d_idx] >> d_shift) & 0xffff).to_u32()
+                let need = hzm & ~prev
+                if need == 0 { continue }
+                let d2 = dz2[ju]
                 if is_cave && dy2 + d2 >= 1.0 { continue }
                 let vdz = std.simd.f64x4.splat(d2)
                 let m: u32 = 0
                 if is_cave {
-                    if (hzm & 0x000f) != 0 { m |= std.simd.boolx4.bitmask((ax0 + vdz) < one4) }
-                    if (hzm & 0x00f0) != 0 { m |= std.simd.boolx4.bitmask((ax1 + vdz) < one4) << 4 }
-                    if (hzm & 0x0f00) != 0 { m |= std.simd.boolx4.bitmask((ax2 + vdz) < one4) << 8 }
-                    if (hzm & 0xf000) != 0 { m |= std.simd.boolx4.bitmask((ax3 + vdz) < one4) << 12 }
+                    if (need & 0x000f) != 0 { m |= std.simd.boolx4.bitmask((ax0 + vdz) < one4) }
+                    if (need & 0x00f0) != 0 { m |= std.simd.boolx4.bitmask((ax1 + vdz) < one4) << 4 }
+                    if (need & 0x0f00) != 0 { m |= std.simd.boolx4.bitmask((ax2 + vdz) < one4) << 8 }
+                    if (need & 0xf000) != 0 { m |= std.simd.boolx4.bitmask((ax3 + vdz) < one4) << 12 }
                 } else {
-                    if (hzm & 0x000f) != 0 { m |= std.simd.boolx4.bitmask(((ax0 + vdz) * vwk + vdy) < one4) }
-                    if (hzm & 0x00f0) != 0 { m |= std.simd.boolx4.bitmask(((ax1 + vdz) * vwk + vdy) < one4) << 4 }
-                    if (hzm & 0x0f00) != 0 { m |= std.simd.boolx4.bitmask(((ax2 + vdz) * vwk + vdy) < one4) << 8 }
-                    if (hzm & 0xf000) != 0 { m |= std.simd.boolx4.bitmask(((ax3 + vdz) * vwk + vdy) < one4) << 12 }
+                    if (need & 0x000f) != 0 { m |= std.simd.boolx4.bitmask(((ax0 + vdz) * vwk + vdy) < one4) }
+                    if (need & 0x00f0) != 0 { m |= std.simd.boolx4.bitmask(((ax1 + vdz) * vwk + vdy) < one4) << 4 }
+                    if (need & 0x0f00) != 0 { m |= std.simd.boolx4.bitmask(((ax2 + vdz) * vwk + vdy) < one4) << 8 }
+                    if (need & 0xf000) != 0 { m |= std.simd.boolx4.bitmask(((ax3 + vdz) * vwk + vdy) < one4) << 12 }
                 }
-                m &= hzm
-                if m != 0 {
-                    let d_idx = (ku << 2) | (j >> 2)
-                    done[d_idx] |= m.to_u64() << ((j & 3) << 4)
+                let todo = m & need
+                if todo != 0 {
+                    done[d_idx] |= todo.to_u64() << d_shift
                     layer_dirty = true
                 }
             }
@@ -938,36 +1894,36 @@ fn ball_flood(
     let dy_arr: [f64; 64] = [0.0; 64]
     let dy2_arr: [f64; 64] = [0.0; 64]
     for k in y0 + 1..=y1_sub {
-        let ku = k.to_u64()
+        let ku = k.to_u64() & 63
         let dy = ((k - 1).to_f64() + 0.5 - y) / h
         dy_arr[ku] = dy
         dy2_arr[ku] = if is_cave { dy * dy } else { dy * dy / 6.0 }
     }
     let r = bloodseed.java_random.Random.new(seed + job.x.to_u64() + job.z.to_u64())
     for i in x0..x1 {
-        let iu = i.to_u64()
+        let iu = i.to_u64() & 15
         let x2 = dx2[iu]
         if x2 >= 1.0 { continue }
         for j in z0..z1 {
-            let ju = j.to_u64()
+            let ju = j.to_u64() & 15
             let z2 = dz2[ju]
             let xz2 = x2 + z2
             if xz2 >= 1.0 { continue }
             let k = y1_sub
             while k > y0 {
-                let ku = k.to_u64()
-                let outside = if is_cave {
-                    dy_arr[ku] <= -0.7 || (x2 + dy2_arr[ku]) + z2 >= 1.0
-                } else {
-                    xz2 * widths[(k - 1).to_u64()].to_f64() + dy2_arr[ku] >= 1.0
-                }
-                if !outside {
-                    let at = (ku << 8) | (ju << 4) | iu
-                    let w_idx = at >> 6
-                    let bit: u64 = 1 << (at & 63)
-                    if (done[w_idx] & bit) == 0 {
+                let ku = k.to_u64() & 63
+                let at = (ku << 8) | (ju << 4) | iu
+                let w_idx = at >> 6
+                let bit: u64 = 1 << (at & 63)
+                if (done[w_idx] & bit) == 0 {
+                    let outside = if is_cave {
+                        dy_arr[ku] <= -0.7 || (x2 + dy2_arr[ku]) + z2 >= 1.0
+                    } else {
+                        xz2 * widths[(ku - 1) & 255].to_f64() + dy2_arr[ku] >= 1.0
+                    }
+                    if !outside {
                         done[w_idx] |= bit
-                        dirty_y[ku >> 6] |= 1 << (ku & 63)
+                        dirty_y[0] |= 1 << ku
                         flood_block(job.kind, at, mut r, mut blocks)
                     }
                 }
@@ -989,24 +1945,27 @@ fn word_range_mask(w: u64, lo: u64, hi: u64) -> u64 {
     ones << start
 }
 
+/// Scans one 16x16 layer in 4 AVX-512 loads, returning `(has_water, all_air_or_cave_air)`.
 @inline(always) @overflow(wrap)
-fn layer_has_water(blocks: [u8], y: u64) -> bool requires blocks.len() == 65536 {
-    let base = y << 8
+fn layer_scan(blocks: [u8], y: u64) -> (bool, bool) requires blocks.len() == 65536 {
+    let base = (y & 255) << 8
+    let v0 = std.simd.u8x64.load_slice(blocks, base)
+    let v1 = std.simd.u8x64.load_slice(blocks, base + 64)
+    let v2 = std.simd.u8x64.load_slice(blocks, base + 128)
+    let v3 = std.simd.u8x64.load_slice(blocks, base + 192)
     let wv = std.simd.u8x64.splat(bloodseed.blocks.WATER)
-    std.simd.boolx64.any(
-        (std.simd.u8x64.load_slice(blocks, base) == wv)
-        | (std.simd.u8x64.load_slice(blocks, base + 64) == wv)
-        | (std.simd.u8x64.load_slice(blocks, base + 128) == wv)
-        | (std.simd.u8x64.load_slice(blocks, base + 192) == wv)
-    )
+    let has_w = std.simd.boolx64.any((v0 == wv) | (v1 == wv) | (v2 == wv) | (v3 == wv))
+    let one = std.simd.u8x64.splat(bloodseed.blocks.CAVE_AIR)
+    let is_empty = !std.simd.boolx64.any(((v0 | v1) | (v2 | v3)) > one)
+    (has_w, is_empty)
 }
 
 @inline(always) @overflow(wrap)
 fn cap_wet(blocks: [u8], y: u64, x_mask: u32, z0: i64, z1: i64) -> bool requires blocks.len() == 65536 {
     let w16 = splat8(bloodseed.blocks.WATER)
-    let base = y << 8
+    let base = (y & 255) << 8
     for z in z0..z1 {
-        let row = std.simd.u8x16.load_slice(blocks, base | (z.to_u64() << 4))
+        let row = std.simd.u8x16.load_slice(blocks, base | ((z.to_u64() & 15) << 4))
         if (std.simd.boolx16.bitmask(row == w16) & x_mask) != 0 { return true }
     }
     false
@@ -1015,16 +1974,17 @@ fn cap_wet(blocks: [u8], y: u64, x_mask: u32, z0: i64, z1: i64) -> bool requires
 @inline(always) @overflow(wrap)
 fn mid_wet(blocks: [u8], y: u64, x0: u64, x1_last: u64, x_mask: u32, z0: i64, z1: i64) -> bool requires blocks.len() == 65536 {
     let w16 = splat8(bloodseed.blocks.WATER)
-    let base = y << 8
-    let r0 = std.simd.u8x16.load_slice(blocks, base | (z0.to_u64() << 4))
+    let base = (y & 255) << 8
+    let r0 = std.simd.u8x16.load_slice(blocks, base | ((z0.to_u64() & 15) << 4))
     if (std.simd.boolx16.bitmask(r0 == w16) & x_mask) != 0 { return true }
     if z1 - 1 > z0 {
-        let r1 = std.simd.u8x16.load_slice(blocks, base | ((z1 - 1).to_u64() << 4))
+        let r1 = std.simd.u8x16.load_slice(blocks, base | (((z1 - 1).to_u64() & 15) << 4))
         if (std.simd.boolx16.bitmask(r1 == w16) & x_mask) != 0 { return true }
     }
+    let (xa, xb) = (x0 & 15, x1_last & 15)
     for z in z0 + 1..z1 - 1 {
-        let zb = base | (z.to_u64() << 4)
-        if blocks[zb | x0] == bloodseed.blocks.WATER || blocks[zb | x1_last] == bloodseed.blocks.WATER { return true }
+        let zb = base | ((z.to_u64() & 15) << 4)
+        if blocks[zb | xa] == bloodseed.blocks.WATER || blocks[zb | xb] == bloodseed.blocks.WATER { return true }
     }
     false
 }
@@ -1041,12 +2001,13 @@ fn wet_fast(
     z1: i64,
     use_cache: bool,
     mut water_known: [u64; 4],
-    mut water_present: [u64; 4]
+    mut water_present: [u64; 4],
+    mut layer_empty: [u64; 4]
 ) -> bool requires blocks.len() == 65536 {
-    let y_lo = (y0 - 1).to_u64()
-    let y_hi = (y1 + 1).to_u64()
+    let y_lo = (y0 - 1).to_u64() & 255
+    let y_hi = (y1 + 1).to_u64() & 255
     let x_mask: u32 = ((1u32 << (x1 - x0).to_u32()) - 1) << x0.to_u32()
-    let (x0u, x1_last) = (x0.to_u64(), (x1 - 1).to_u64())
+    let (x0u, x1_last) = (x0.to_u64() & 15, (x1 - 1).to_u64() & 15)
 
     if !use_cache {
         if cap_wet(blocks, y_hi, x_mask, z0, z1) { return true }
@@ -1066,12 +2027,16 @@ fn wet_fast(
         if unk != 0 {
             let base_y = w << 6
             let pres = water_present[w]
+            let empt = layer_empty[w]
             while unk != 0 {
                 let b = unk.trailing_zeros()
                 unk &= unk - 1
-                if layer_has_water(blocks, base_y | b) { pres |= 1 << b }
+                let (hw, ie) = layer_scan(blocks, base_y | b)
+                if hw { pres |= 1 << b }
+                if ie { empt |= 1 << b }
             }
             water_present[w] = pres
+            layer_empty[w] = empt
             water_known[w] |= rm
         }
         any_present |= water_present[w] & rm
@@ -1095,19 +2060,20 @@ fn wet_fast(
 /// Takes a block away below the sea and lets water in. Only caves melt packed ice, ravines do not.
 @inline(always) @overflow(wrap)
 fn flood_block(kind: Kind, at: u64, mut r: bloodseed.java_random.Random, mut blocks: [u8]) requires blocks.len() == 65536 {
-    let (x, y, z) = (at & 15, at >> 8, at >> 4 & 15)
+    let at_m = at & 65535
+    let (x, y, z) = (at_m & 15, at_m >> 8, at_m >> 4 & 15)
     if y >= 63 { return }
-    let here = blocks[at]
+    let here = blocks[at_m]
     let hard = here == bloodseed.blocks.RED_SAND || here == bloodseed.blocks.BEDROCK || here == bloodseed.blocks.ICE || kind == .Ravine && here == bloodseed.blocks.PACKED_ICE || here == bloodseed.blocks.SNOW_BLOCK || here == bloodseed.blocks.MAGMA_BLOCK
     if hard { return }
-    if y == 10 { blocks[at] = if r.float() < 0.25 { bloodseed.blocks.MAGMA_BLOCK } else { bloodseed.blocks.OBSIDIAN }; return }
-    if y < 10 { blocks[at] = bloodseed.blocks.LAVA; return }
-    let last = at
+    if y == 10 { blocks[at_m] = if r.float() < 0.25 { bloodseed.blocks.MAGMA_BLOCK } else { bloodseed.blocks.OBSIDIAN }; return }
+    if y < 10 { blocks[at_m] = bloodseed.blocks.LAVA; return }
+    let last = at_m
     for (dx, dz) in [(0i64, -1i64), (1, 0), (0, 1), (-1, 0)] {
         let (i, j) = (x.to_i64() + dx, z.to_i64() + dz)
         if i < 0 || j < 0 || i > 15 || j > 15 { blocks[last] = bloodseed.blocks.WATER; return }
         last = (y << 8) | (j.to_u64() << 4) | i.to_u64()
         if blocks[last] <= bloodseed.blocks.CAVE_AIR { blocks[last] = bloodseed.blocks.WATER; return }
     }
-    blocks[at] = bloodseed.blocks.WATER
+    blocks[at_m] = bloodseed.blocks.WATER
 }
