@@ -1,0 +1,260 @@
+namespace bloodseed.ores
+
+/// Plain reference implementation of `ores.blood`, kept verbatim for testing.
+priv fn ref_step(i: i32) -> f32 { std.f64.sin((i & 65535).to_f64() * 3.141592653589793 * 2.0 / 65536.0).to_f32() }
+
+priv fn ref_sin(a: f32) -> f32 { ref_step((a * 10430.378).to_i32()) }
+
+priv fn ref_cos(a: f32) -> f32 { ref_step((a * 10430.378 + 16384.0).to_i32()) }
+
+priv const REF_STONES: [u16; 4] = [
+    bloodseed.states.of("stone"),
+    bloodseed.states.of("granite"),
+    bloodseed.states.of("diorite"),
+    bloodseed.states.of("andesite"),
+]
+
+priv const REF_PI: f32 = 3.1415927
+
+@derive(Copy)
+priv struct RefBall { x: f64, y: f64, z: f64, wide: f64 }
+
+priv fn ref_floor(v: f64) -> i64 { std.f64.floor(v).to_i64() }
+
+priv fn ref_ore(state: u16, size: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+    let angle = r.float() * REF_PI
+    let long = size.to_f32() / 8.0
+    let wide = std.f64.ceil(((size.to_f32() / 16.0 * 2.0 + 1.0) / 2.0).to_f64()).to_i64()
+    let (wx, wz) = ((s.cx * 16 + x).to_f64(), (s.cz * 16 + z).to_f64())
+    let (dx, dz) = (std.f64.sin(angle.to_f64()) * long.to_f64(), std.f64.cos(angle.to_f64()) * long.to_f64())
+    let (x0, x1, z0, z1) = (wx + dx, wx - dx, wz + dz, wz - dz)
+    let y0 = (y + r.below(3).to_i64() - 2).to_f64()
+    let y1 = (y + r.below(3).to_i64() - 2).to_f64()
+    let reach = std.f64.ceil(long.to_f64()).to_i64() + wide
+    let (lx, ly, lz) = (x - reach, y - 2 - wide, z - reach)
+    for i in lx..=lx + 2 * reach { for j in lz..=lz + 2 * reach {
+        if ly <= s.height(.OldFloor, i, j) { return ref_vein(state, size, mut s, mut r, (x0, y0, z0), (x1, y1, z1), (lx, ly, lz), (2 * reach, 2 * (2 + wide))) }
+    } }
+    false
+}
+
+priv fn ref_vein(state: u16, size: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, from: (f64, f64, f64), to: (f64, f64, f64), low: (i64, i64, i64), room: (i64, i64)) -> bool {
+    let n = size.to_u64()
+    let balls: [RefBall; 64] = [RefBall { x: 0.0, y: 0.0, z: 0.0, wide: 0.0 }; 64]
+    for i in 0..n {
+        let t = i.to_f32() / size.to_f32()
+        let w = r.double() * size.to_f64() / 16.0
+        let wide = ((ref_sin(REF_PI * t) + 1.0).to_f64() * w + 1.0) / 2.0
+        let d = t.to_f64()
+        balls[i] = RefBall { x: bloodseed.noise.mix(d, from.0, to.0), y: bloodseed.noise.mix(d, from.1, to.1), z: bloodseed.noise.mix(d, from.2, to.2), wide }
+    }
+    for i in 0..n - 1 {
+        if balls[i].wide <= 0.0 { continue }
+        for j in i + 1..n {
+            if balls[j].wide <= 0.0 { continue }
+            let (dx, dy, dz, dw) = (balls[i].x - balls[j].x, balls[i].y - balls[j].y, balls[i].z - balls[j].z, balls[i].wide - balls[j].wide)
+            if dw * dw <= dx * dx + dy * dy + dz * dz { continue }
+            if dw > 0.0 { balls[j].wide = -1.0 } else { balls[i].wide = -1.0 }
+        }
+    }
+    let (ox, oz) = (s.cx * 16, s.cz * 16)
+    let placed = false
+    let seen: [u64; 256] = [0; 256]
+    for k in 0..n {
+        let b = balls[k]
+        if b.wide < 0.0 { continue }
+        let x0 = std.num.max(ref_floor(b.x - b.wide) - ox, low.0)
+        let y0 = std.num.max(ref_floor(b.y - b.wide), low.1)
+        let z0 = std.num.max(ref_floor(b.z - b.wide) - oz, low.2)
+        let (x1, y1, z1) = (std.num.max(ref_floor(b.x + b.wide) - ox, x0), std.num.max(ref_floor(b.y + b.wide), y0), std.num.max(ref_floor(b.z + b.wide) - oz, z0))
+        for i in x0..=x1 {
+            let dx = ((i + ox).to_f64() + 0.5 - b.x) / b.wide
+            if dx * dx >= 1.0 { continue }
+            for h in y0..=y1 {
+                let dy = (h.to_f64() + 0.5 - b.y) / b.wide
+                if dx * dx + dy * dy >= 1.0 { continue }
+                for j in z0..=z1 {
+                    let dz = ((j + oz).to_f64() + 0.5 - b.z) / b.wide
+                    if dx * dx + dy * dy + dz * dz >= 1.0 { continue }
+                    let bit = (i - low.0 + (h - low.1) * room.0 + (j - low.2) * room.0 * room.1).to_u64()
+                    if seen[bit >> 6] >> (bit & 63) & 1 == 1 { continue }
+                    seen[bit >> 6] |= 1 << (bit & 63)
+                    if !REF_STONES.any({ v => v == s.get(i, h, j) }) { continue }
+                    s.set(i, h, j, state)
+                    placed = true
+                }
+            }
+        }
+    }
+    placed
+}
+
+priv fn ref_round(state: u16, base: i32, spread: i32, half: i32, instead: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+    let wide = bloodseed.place.between(base, spread, mut r).to_i64()
+    let placed = false
+    for i in x - wide..=x + wide { for j in z - wide..=z + wide {
+        if (i - x) * (i - x) + (j - z) * (j - z) > wide * wide { continue }
+        for h in y - half.to_i64()..=y + half.to_i64() {
+            if bloodseed.plans.INSTEAD[instead.to_u64()].any({ v => v == s.get(i, h, j) }) { s.set(i, h, j, state); placed = true }
+        }
+    } }
+    placed
+}
+
+priv fn ref_disk(state: u16, base: i32, spread: i32, half: i32, instead: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+    s.is(x, y, z, bloodseed.states.WET) && ref_round(state, base, spread, half, instead, mut s, mut r, x, y, z)
+}
+
+@overflow(wrap)
+priv fn mix64(mut s: u64) -> u64 {
+    s += 0x9e3779b97f4a7c15u64
+    let z = s
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebu64
+    z ^ (z >> 31)
+}
+
+/// Checks that `fast` and `ref` scenes hold identical blocks, identical live heights, identical net change sets, and that `undo` restores both cleanly.
+priv fn check_scenes_equal(mut sa: bloodseed.scene.Scene, mut sb: bloodseed.scene.Scene) needs { std.test.Asserts } {
+    assert sa.blocks == sb.blocks
+    for h in [bloodseed.scene.Height.Surface, .Floor, .Blocking, .BlockingNoLeaves] {
+        for z in -16..32i64 { for x in -16..32i64 {
+            assert sa.height(h, x, z) == sb.height(h, x, z)
+        } }
+    }
+    let fa: std.Map<u32, u16> = std.Map.new()
+    for (i, old) in sa.changes { if !fa.contains(i) { let _ = fa.insert(i, old) } }
+    let fb: std.Map<u32, u16> = std.Map.new()
+    for (i, old) in sb.changes { if !fb.contains(i) { let _ = fb.insert(i, old) } }
+    std.test.assert_eq("unique changed count", fa.len(), fb.len())
+    for (i, old) in sa.changes {
+        let oa = fa.get(i) ?? 0xffff
+        let ob = fb.get(i) ?? 0xfffe
+        std.test.assert_eq("first old state", oa, ob)
+    }
+    sa.undo()
+    sb.undo()
+    assert sa.blocks == sb.blocks
+}
+
+test "sin and cos match Java table for all 65536 steps" {
+    for i in 0..65536i32 {
+        let a = (i.to_f64() * 3.141592653589793 * 2.0 / 65536.0).to_f32()
+        std.test.assert_eq("sin bits", sin(a).to_bits(), ref_sin(a).to_bits())
+        std.test.assert_eq("cos bits", cos(a).to_bits(), ref_cos(a).to_bits())
+    }
+    for k in -200..200i32 {
+        let a = k.to_f32() * 0.137f32
+        std.test.assert_eq("neg/wide sin", sin(a).to_bits(), ref_sin(a).to_bits())
+        std.test.assert_eq("neg/wide cos", cos(a).to_bits(), ref_cos(a).to_bits())
+    }
+}
+
+test "ore matches reference on real terrain with caves, water and many sizes" {
+    let sa = bloodseed.scene.Scene.new()
+    let sb = bloodseed.scene.Scene.new()
+    let c = bloodseed.chunk.Chunk.new()
+    let w = bloodseed.terrain.World.new(1234567) catch { _ => { assert false; return } }
+    let states: [u16; 7] = [
+        bloodseed.states.of("dirt"),
+        bloodseed.states.of("granite"),
+        bloodseed.states.of("diorite"),
+        bloodseed.states.of("andesite"),
+        bloodseed.states.of("coal_ore"),
+        bloodseed.states.of("iron_ore"),
+        bloodseed.states.of("diamond_ore"),
+    ]
+    let sizes: [i32; 10] = [1, 2, 5, 7, 8, 9, 12, 17, 33, 45]
+    let rng: u64 = 0x1122334455667788
+    let chunks: [(i64, i64); 6] = [(0, 0), (-17, 42), (313, -89), (1812499, -1812499), (-1812500, 1812498), (1874990, 1874990)]
+    for (cx, cz) in chunks {
+        sa.prepare(mut w, cx, cz, mut c)
+        sb.prepare(mut w, cx, cz, mut c)
+        for t in 0..80u64 {
+            let seed = mix64(mut rng)
+            let state = states[t % states.len()]
+            let size = sizes[t % sizes.len()]
+            let x = (mix64(mut rng) & 15).to_i64()
+            let z = (mix64(mut rng) & 15).to_i64()
+            let y = (mix64(mut rng) % 140).to_i64()
+            let ra = bloodseed.java_random.Random.new(seed)
+            let rb = bloodseed.java_random.Random.new(seed)
+            let pa = ore(state, size, mut sa, mut ra, x, y, z)
+            let pb = ref_ore(state, size, mut sb, mut rb, x, y, z)
+            std.test.assert_eq("placed", pa, pb)
+            std.test.assert_eq("rng state", ra.state, rb.state)
+            check_scenes_equal(mut sa, mut sb)
+        }
+    }
+}
+
+test "ore matches reference at 29 million blocks out and near y=0 and y=255" {
+    let sa = bloodseed.scene.Scene.new()
+    let sb = bloodseed.scene.Scene.new()
+    let c = bloodseed.chunk.Chunk.new()
+    let w = bloodseed.terrain.World.new(987654321) catch { _ => { assert false; return } }
+    let coords: [(i64, i64); 4] = [(1812500, 1812500), (-1812500, 1812500), (1874999, -1874999), (-1874999, -1874999)]
+    let sizes: [i32; 7] = [7, 8, 9, 17, 33, 3, 50]
+    let rng: u64 = 0xfeedfacecafebeef
+    let ore_states: [u16; 5] = [
+        bloodseed.states.of("diamond_ore"),
+        bloodseed.states.of("granite"),
+        bloodseed.states.of("dirt"),
+        bloodseed.states.of("air"),
+        bloodseed.states.of("oak_leaves[distance=7,persistent=false]"),
+    ]
+    for (cx, cz) in coords {
+        sa.prepare(mut w, cx, cz, mut c)
+        sb.prepare(mut w, cx, cz, mut c)
+        for t in 0..60u64 {
+            let seed = mix64(mut rng)
+            let state = ore_states[t % ore_states.len()]
+            let size = sizes[t % sizes.len()]
+            let x = (mix64(mut rng) & 15).to_i64()
+            let z = (mix64(mut rng) & 15).to_i64()
+            let y: i64 = if t < 15 { (t % 6).to_i64() } else if t < 25 { 250 + (t % 6).to_i64() } else { (mix64(mut rng) % 100).to_i64() }
+            let ra = bloodseed.java_random.Random.new(seed)
+            let rb = bloodseed.java_random.Random.new(seed)
+            let pa = ore(state, size, mut sa, mut ra, x, y, z)
+            let pb = ref_ore(state, size, mut sb, mut rb, x, y, z)
+            std.test.assert_eq("far placed", pa, pb)
+            std.test.assert_eq("far rng", ra.state, rb.state)
+            check_scenes_equal(mut sa, mut sb)
+        }
+    }
+}
+
+test "ore matches reference on stacked multi-vein chunk (all step 6 ores)" {
+    let sa = bloodseed.scene.Scene.new()
+    let sb = bloodseed.scene.Scene.new()
+    let c = bloodseed.chunk.Chunk.new()
+    let w = bloodseed.terrain.World.new(424242) catch { _ => { assert false; return } }
+    let rng: u64 = 0xabcdef0123456789
+    for k in 0..5i64 {
+        let cx = k * 31 - 10
+        let cz = k * 19 + 7
+        sa.prepare(mut w, cx, cz, mut c)
+        sb.prepare(mut w, cx, cz, mut c)
+        for v in 0..60u64 {
+            let seed = mix64(mut rng)
+            let st: u16 = match v % 5 {
+                0 => bloodseed.states.of("granite")
+                1 => bloodseed.states.of("diorite")
+                2 => bloodseed.states.of("andesite")
+                3 => bloodseed.states.of("dirt")
+                _ => bloodseed.states.of("coal_ore")
+            }
+            let sz: i32 = if v % 5 < 4 { 33 } else { 17 }
+            let x = (mix64(mut rng) & 15).to_i64()
+            let z = (mix64(mut rng) & 15).to_i64()
+            let y = (mix64(mut rng) % 80).to_i64()
+            let ra = bloodseed.java_random.Random.new(seed)
+            let rb = bloodseed.java_random.Random.new(seed)
+            let pa = ore(st, sz, mut sa, mut ra, x, y, z)
+            let pb = ref_ore(st, sz, mut sb, mut rb, x, y, z)
+            std.test.assert_eq("stacked placed", pa, pb)
+            std.test.assert_eq("stacked rng", ra.state, rb.state)
+        }
+        check_scenes_equal(mut sa, mut sb)
+    }
+}

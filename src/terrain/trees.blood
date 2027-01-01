@@ -971,6 +971,12 @@ fn update_one_shape(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, st: u16, d
         if dir == 0 { return st }
         return vine_updated(s, x, y, z, st)
     }
+    if st >= SUNFLOWER_UPPER && st <= LARGE_FERN_LOWER {
+        // Half of a tall plant goes when the other half is gone. Upper and lower halves take turns in the list.
+        let lower = (st - SUNFLOWER_UPPER) % 2 == 1
+        if get_block(s, x, if lower { y + 1 } else { y - 1 }, z) == (if lower { st - 1 } else { st + 1 }) { return st }
+        return if !lower || dir == 1 { AIR } else { st }
+    }
     if st >= COCOA_FIRST && st <= COCOA_LAST {
         // Cocoa facing order in states.blood: north=0, south=1, west=2, east=3 -> Direction index 2, 3, 4, 5.
         let face_dir = ((st - COCOA_FIRST) % 4).to_u64() + 2

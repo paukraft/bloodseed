@@ -1,0 +1,67 @@
+namespace bloodseed.golden_structures
+
+/// Compares the starts in the squares of chunks that the file covers, and looks for starts that the game does not have.
+fn compare(path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer } {
+    let lines: Vec<(str, Vec<(i64, i64, str)>)> = []
+    for line in std.sys.Fs.read_text(path)?.lines() {
+        let f = line.split(" ")
+        if lines.len() == 0 || lines[lines.len() - 1].0 != f[0] { lines.push((f[0].clone(), [])) }
+        lines[lines.len() - 1].1.push((std.num.parse_i64(f[1])?, std.num.parse_i64(f[2])?, f[3].clone()))
+    }
+    let bad: u64 = 0
+    let counts: [(u64, u64, u64); 14] = [(0, 0, 0); 14]
+    for (seed, starts) in lines {
+        let p = bloodseed.places.Places.new(std.num.parse_i64(seed)?.to_u64())?
+        let (x0, x1, z0, z1): (i64, i64, i64, i64) = (std.i64.MAX, std.i64.MIN, std.i64.MAX, std.i64.MIN)
+        for (x, z, _) in starts { x0 = std.num.min(x0, x); x1 = std.num.max(x1, x); z0 = std.num.min(z0, z); z1 = std.num.max(z1, z) }
+        for n in 0..14u64 {
+            let kind = bloodseed.places.KINDS[n]
+            let theirs: Vec<(i64, i64)> = [(x, z) for (x, z, name) in starts if name == kind.name()]
+            let ours: Vec<(i64, i64)> = []
+            for z in z0..=z1 { for x in x0..=x1 { if p.starts(kind, x, z) { ours.push((x, z)) } } }
+            for s in theirs { if !ours.any({ o => o == s }) { counts[n].1 += 1; if counts[n].1 < 4 { std.sys.Stdio.eprintln("missing: $seed ${s.0} ${s.1} ${kind.name()}") } } }
+            for s in ours { if !theirs.any({ t => t == s }) { counts[n].2 += 1; if counts[n].2 < 4 { std.sys.Stdio.eprintln("too many: $seed ${s.0} ${s.1} ${kind.name()}") } } }
+            counts[n].0 += theirs.len()
+        }
+    }
+    for n in 0..14u64 {
+        std.sys.Stdio.write_out("${bloodseed.places.KINDS[n].name()}: ${counts[n].0} starts, ${counts[n].1} missing, ${counts[n].2} too many\n")?
+        bad += counts[n].1 + counts[n].2
+    }
+    bad
+}
+
+/// The same for strongholds and mansions, which are too rare for squares of chunks: all strongholds, and the mansions of 24 x 24
+/// squares around the origin.
+fn rare(path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer } {
+    let text = std.sys.Fs.read_text(path)?
+    let theirs: std.Set<str> = std.Set.new()
+    let seeds: Vec<str> = []
+    for line in text.lines() {
+        let _ = theirs.insert(line.clone())
+        let s = line.split(" ")[0].clone()
+        if seeds.len() == 0 || seeds[seeds.len() - 1] != s { seeds.push(s) }
+    }
+    let ours: std.Set<str> = std.Set.new()
+    for s in seeds {
+        let p = bloodseed.places.Places.new(std.num.parse_i64(s)?.to_u64())?
+        for (x, z) in p.all_strongholds() { let _ = ours.insert("$s $x $z stronghold") }
+        for i in -12..12i64 { for j in -12..12i64 {
+            let (x, z) = bloodseed.places.Kind.Mansion.candidate(p.seed, i * 80, j * 80)
+            if p.starts(.Mansion, x, z) { let _ = ours.insert("$s $x $z mansion") }
+        } }
+    }
+    let (missing, more): (u64, u64) = (0, 0)
+    for t in theirs.items_view() { if !ours.contains(t) { missing += 1; if missing < 4 { std.sys.Stdio.eprintln("missing: $t") } } }
+    for o in ours.items_view() { if !theirs.contains(o) { more += 1; if more < 4 { std.sys.Stdio.eprintln("too many: $o") } } }
+    std.sys.Stdio.write_out("strongholds and mansions: ${theirs.len()} starts in ${seeds.len()} worlds, $missing missing, $more too many\n")?
+    missing + more
+}
+
+/// structures FILE: compares where structures start with Mojang's own code. `structures rare FILE` does it for `Structures.java rare`. Exit code 1 if anything differs.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        try { if (if a[0] == "rare" { rare(a[1])? } else { compare(a[0])? }) > 0 { 1 } else { 0 } } catch { _ => { std.sys.Stdio.eprintln("cannot read ${a[0]}"); 2 } }
+    }
+}

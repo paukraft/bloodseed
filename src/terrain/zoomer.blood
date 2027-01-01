@@ -84,16 +84,28 @@ pub fn cell(salt: u64, x: i64, z: i64) -> (i64, i64) {
 
 const I_START: [u64; 5] = [0, 2, 6, 10, 14]
 const I_LEN: [u64; 5] = [2, 4, 4, 4, 2]
+const RZ36: [u8; 36] = [
+    0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2,
+    3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5,
+]
+const RX36: [u8; 36] = [
+    0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5,
+    0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5,
+]
+const GJ25: [u8; 25] = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4]
+const GI25: [u8; 25] = [0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 1, 2, 3, 4]
 
 /// Evaluates one 4-column group (`i` = `i0..i0+4`, `j` = `j0..j0+jlen`) using 4-lane f64 SIMD.
-@inline(always) @overflow(wrap)
+@inline(never) @overflow(wrap)
 fn eval_group4(
     i0: u64, j0: u64, jlen: u64,
-    c00: u64, c01: u64, c10: u64, c11: u64,
+    c00_in: u64, c01_in: u64, c10_in: u64, c11_in: u64,
     b00: u32, b01: u32, b10: u32, b11: u32,
-    ox: [f64; 72], fy2: [f64; 72], oz: [f64; 72],
+    ox: [f64; 128], fy2: [f64; 128], oz: [f64; 128],
     mut biomes: [u8]
-) requires i0 <= 12 && j0 + jlen <= 16 && c00 < 71 && c01 < 71 && c10 < 71 && c11 < 71 && biomes.len() >= 256 {
+) requires biomes.len() >= 256 {
+    let i0m = if i0 <= 12 { i0 } else { 0 }
+    let (c00, c01, c10, c11) = (c00_in & 126, c01_in & 126, c10_in & 126, c11_in & 126)
     let dx0 = std.simd.f64x4.from_array([0.0, 0.25, 0.5, 0.75])
     let dx1 = std.simd.f64x4.from_array([-1.0, -0.75, -0.5, -0.25])
     let fx = dx0 + std.simd.f64x4.splat(ox[c00]); let fx2_0 = fx * fx
@@ -104,12 +116,12 @@ fn eval_group4(
     fx = dx1 + std.simd.f64x4.splat(ox[c11]); let fx2_5 = fx * fx
     fx = dx1 + std.simd.f64x4.splat(ox[c10 + 1]); let fx2_6 = fx * fx
     fx = dx1 + std.simd.f64x4.splat(ox[c11 + 1]); let fx2_7 = fx * fx
-    let (v00, v01, v10, v11) = (
-        std.simd.u32x4.splat(b00), std.simd.u32x4.splat(b01),
-        std.simd.u32x4.splat(b10), std.simd.u32x4.splat(b11)
-    )
+    let v00 = std.simd.u32x4.splat(b00)
+    let v01 = std.simd.u32x4.splat(b01)
+    let v10 = std.simd.u32x4.splat(b10)
+    let v11 = std.simd.u32x4.splat(b11)
     for dj in 0..jlen {
-        let j = j0 + dj
+        let j = (j0 + dj) & 15
         let dz0 = ((j + 2) & 3).to_f64() * 0.25
         let dz1 = dz0 - 1.0
         let fz = dz0 + oz[c00]
@@ -144,7 +156,7 @@ fn eval_group4(
         m = d < least
         best = std.simd.u32x4.select(m, v11, best)
         let res = best.to_array()
-        let base = j << 4 | i0
+        let base = (j << 4) | i0m
         biomes[base] = res[0].to_u8()
         biomes[base + 1] = res[1].to_u8()
         biomes[base + 2] = res[2].to_u8()
@@ -153,14 +165,16 @@ fn eval_group4(
 }
 
 /// Evaluates one 2-column edge group (`i0` is 0 or 14) using 2-lane f64 SIMD.
-@inline(always) @overflow(wrap)
+@inline(never) @overflow(wrap)
 fn eval_group2(
     i0: u64, dx_a: f64, dx_b: f64, j0: u64, jlen: u64,
-    c00: u64, c01: u64, c10: u64, c11: u64,
+    c00_in: u64, c01_in: u64, c10_in: u64, c11_in: u64,
     b00: u64, b01: u64, b10: u64, b11: u64,
-    ox: [f64; 72], fy2: [f64; 72], oz: [f64; 72],
+    ox: [f64; 128], fy2: [f64; 128], oz: [f64; 128],
     mut biomes: [u8]
-) requires i0 <= 14 && j0 + jlen <= 16 && c00 < 71 && c01 < 71 && c10 < 71 && c11 < 71 && biomes.len() >= 256 {
+) requires biomes.len() >= 256 {
+    let i0m = if i0 <= 14 { i0 } else { 0 }
+    let (c00, c01, c10, c11) = (c00_in & 126, c01_in & 126, c10_in & 126, c11_in & 126)
     let dx0 = std.simd.f64x2.from_array([dx_a, dx_b])
     let dx1 = std.simd.f64x2.from_array([dx_a - 1.0, dx_b - 1.0])
     let fx = dx0 + std.simd.f64x2.splat(ox[c00]); let fx2_0 = fx * fx
@@ -171,12 +185,12 @@ fn eval_group2(
     fx = dx1 + std.simd.f64x2.splat(ox[c11]); let fx2_5 = fx * fx
     fx = dx1 + std.simd.f64x2.splat(ox[c10 + 1]); let fx2_6 = fx * fx
     fx = dx1 + std.simd.f64x2.splat(ox[c11 + 1]); let fx2_7 = fx * fx
-    let (v00, v01, v10, v11) = (
-        std.simd.u64x2.splat(b00), std.simd.u64x2.splat(b01),
-        std.simd.u64x2.splat(b10), std.simd.u64x2.splat(b11)
-    )
+    let v00 = std.simd.u64x2.splat(b00)
+    let v01 = std.simd.u64x2.splat(b01)
+    let v10 = std.simd.u64x2.splat(b10)
+    let v11 = std.simd.u64x2.splat(b11)
     for dj in 0..jlen {
-        let j = j0 + dj
+        let j = (j0 + dj) & 15
         let dz0 = ((j + 2) & 3).to_f64() * 0.25
         let dz1 = dz0 - 1.0
         let fz = dz0 + oz[c00]
@@ -211,7 +225,7 @@ fn eval_group2(
         m = d < least
         best = std.simd.u64x2.select(m, v11, best)
         let res = best.to_array()
-        let base = j << 4 | i0
+        let base = (j << 4) | i0m
         biomes[base] = res[0].to_u8()
         biomes[base + 1] = res[1].to_u8()
     }
@@ -245,7 +259,7 @@ pub fn chunk(salt: u64, cx: i64, cz: i64, grid: bloodseed.gen.Grid, mut biomes: 
 /// Border path when the 6 x 6 biome cells around the chunk are not all equal.
 @inline(never) @overflow(wrap)
 fn chunk_border(salt: u64, cx: i64, cz: i64, cells: [u16], gw: u64, mut biomes: [u8]) requires biomes.len() >= 256 && gw >= 7 && cells.len() >= 6 * gw + 7 {
-    let sub: [u8; 36] = [0; 36]
+    let sub: [u8; 64] = [0; 64]
     for r in 0..6u64 {
         let row = (r + 1) * gw + 1
         let dst = r * 6
@@ -283,10 +297,10 @@ fn chunk_border(salt: u64, cx: i64, cz: i64, cells: [u16], gw: u64, mut biomes: 
     let tb0 = A * (-1i64).to_u64()
     let x0 = cx * 4 - 1
     let z0 = cz * 4 - 1
-    let ta_x: [u64; 6] = [0; 6]
-    let t2_lo: [u64; 6] = [0; 6]
-    let t2_hi: [u64; 6] = [0; 6]
-    let tc_z: [u64; 6] = [0; 6]
+    let ta_x: [u64; 8] = [0; 8]
+    let t2_lo: [u64; 8] = [0; 8]
+    let t2_hi: [u64; 8] = [0; 8]
+    let tc_z: [u64; 8] = [0; 8]
     for k in 0..6u64 {
         let ta = A * (x0 + k.to_i64()).to_u64()
         ta_x[k] = ta
@@ -296,18 +310,18 @@ fn chunk_border(salt: u64, cx: i64, cz: i64, cells: [u16], gw: u64, mut biomes: 
         tc_z[k] = A * (z0 + k.to_i64()).to_u64()
     }
     // Collect needed (rx, rz) corners and compute fiddled offsets 4 pairs (8 corners) at a time.
-    let list: [u8; 36] = [0; 36]
+    let list: [u8; 64] = [0; 64]
     let count: u64 = 0
-    let mask = need_corners
+    let mask = need_corners & ((1u64 << 36) - 1)
     while mask != 0 {
         let bit = mask.trailing_zeros()
-        list[count] = bit.to_u8()
+        list[count & 63] = bit.to_u8()
         count += 1
         mask &= mask - 1
     }
-    let ox: [f64; 72] = [0.0; 72]
-    let fy2: [f64; 72] = [0.0; 72]
-    let oz: [f64; 72] = [0.0; 72]
+    let ox: [f64; 128] = [0.0; 128]
+    let fy2: [f64; 128] = [0.0; 128]
+    let oz: [f64; 128] = [0.0; 128]
     let v_salt = std.simd.u64x8.splat(tsalt)
     let v_tb = std.simd.u64x8.from_array([tb0, 0, tb0, 0, tb0, 0, tb0, 0])
     let v_inv = std.simd.u64x8.splat(A_INV)
@@ -315,14 +329,18 @@ fn chunk_border(salt: u64, cx: i64, cz: i64, cells: [u16], gw: u64, mut biomes: 
     let v_mask = std.simd.u64x8.splat(1023)
     let p: u64 = 0
     while p < count {
-        let n0 = list[p].to_u64()
-        let n1 = if p + 1 < count { list[p + 1].to_u64() } else { n0 }
-        let n2 = if p + 2 < count { list[p + 2].to_u64() } else { n0 }
-        let n3 = if p + 3 < count { list[p + 3].to_u64() } else { n0 }
-        let (rz0, rx0) = (n0 / 6, n0 % 6)
-        let (rz1, rx1) = (n1 / 6, n1 % 6)
-        let (rz2, rx2) = (n2 / 6, n2 % 6)
-        let (rz3, rx3) = (n3 / 6, n3 % 6)
+        let raw0 = list[p & 63].to_u64()
+        let n0 = if raw0 < 36 { raw0 } else { 0 }
+        let raw1 = if p + 1 < count { list[(p + 1) & 63].to_u64() } else { n0 }
+        let n1 = if raw1 < 36 { raw1 } else { 0 }
+        let raw2 = if p + 2 < count { list[(p + 2) & 63].to_u64() } else { n0 }
+        let n2 = if raw2 < 36 { raw2 } else { 0 }
+        let raw3 = if p + 3 < count { list[(p + 3) & 63].to_u64() } else { n0 }
+        let n3 = if raw3 < 36 { raw3 } else { 0 }
+        let (rz0, rx0) = (RZ36[n0].to_u64() & 7, RX36[n0].to_u64() & 7)
+        let (rz1, rx1) = (RZ36[n1].to_u64() & 7, RX36[n1].to_u64() & 7)
+        let (rz2, rx2) = (RZ36[n2].to_u64() & 7, RX36[n2].to_u64() & 7)
+        let (rz3, rx3) = (RZ36[n3].to_u64() & 7, RX36[n3].to_u64() & 7)
         let t = std.simd.u64x8.from_array([t2_lo[rx0], t2_hi[rx0], t2_lo[rx1], t2_hi[rx1], t2_lo[rx2], t2_hi[rx2], t2_lo[rx3], t2_hi[rx3]])
         let ta = std.simd.u64x8.from_array([ta_x[rx0], ta_x[rx0], ta_x[rx1], ta_x[rx1], ta_x[rx2], ta_x[rx2], ta_x[rx3], ta_x[rx3]])
         let tc = std.simd.u64x8.from_array([tc_z[rz0], tc_z[rz0], tc_z[rz1], tc_z[rz1], tc_z[rz2], tc_z[rz2], tc_z[rz3], tc_z[rz3]])
@@ -338,8 +356,8 @@ fn chunk_border(salt: u64, cx: i64, cz: i64, cells: [u16], gw: u64, mut biomes: 
         let ids: [u64; 4] = [n0, n1, n2, n3]
         let take = std.num.min(4u64, count - p)
         for q in 0..take {
-            let dst = ids[q] * 2
-            let lane = q * 2
+            let dst = (ids[q & 3] * 2) & 126
+            let lane = (q & 3) * 2
             ox[dst] = fiddle_idx(ax[lane])
             let fy_lo = 0.5 + fiddle_idx(ay[lane])
             fy2[dst] = fy_lo * fy_lo
@@ -352,15 +370,16 @@ fn chunk_border(salt: u64, cx: i64, cz: i64, cells: [u16], gw: u64, mut biomes: 
         p += 4
     }
     // Evaluate every mixed group.
-    let gm = mixed_groups
+    let gm = mixed_groups & ((1u32 << 25) - 1)
     while gm != 0 {
         let g = gm.trailing_zeros().to_u64()
         gm &= gm - 1
-        let (gj, gi) = (g / 5, g % 5)
-        let r0 = gj * 6 + gi
-        let r1 = r0 + 6
+        let gi = GI25[g].to_u64()
+        let gj = GJ25[g].to_u64()
+        let r0 = (gj * 6 + gi) & 63
+        let r1 = (r0 + 6) & 63
         let (c00, c10, c01, c11) = (r0 * 2, (r0 + 1) * 2, r1 * 2, (r1 + 1) * 2)
-        let (b00, b10, b01, b11) = (sub[r0], sub[r0 + 1], sub[r1], sub[r1 + 1])
+        let (b00, b10, b01, b11) = (sub[r0], sub[(r0 + 1) & 63], sub[r1], sub[(r1 + 1) & 63])
         let (j0, jlen) = (I_START[gj], I_LEN[gj])
         if gi == 0 {
             eval_group2(0, 0.5, 0.75, j0, jlen, c00, c01, c10, c11, b00.to_u64(), b01.to_u64(), b10.to_u64(), b11.to_u64(), ox, fy2, oz, mut biomes)

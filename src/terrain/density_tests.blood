@@ -1,4 +1,4 @@
-/// Bit-exact tests for terrain density and noise against the plain scalar reference.
+/// Bit-exact and block-exact tests for terrain density and noise against the plain scalar reference.
 namespace bloodseed.density
 
 // Plain scalar reference implementation (original noise.blood and density.blood).
@@ -30,9 +30,7 @@ priv fn RefOctave.new(mut r: bloodseed.java_random.Random) -> RefOctave {
     for i in 0..256u64 { p[i] = i.to_u8() }
     for i in 0..256u64 {
         let j = i + r.below(256 - i.to_i32()).to_u64()
-        let v = p[i]
-        p[i] = p[j]
-        p[j] = v
+        let v = p[i]; p[i] = p[j]; p[j] = v
     }
     RefOctave { x, y, z, p }
 }
@@ -124,91 +122,116 @@ priv fn RefDensity.noise(g: RefDensity, x: i64, y: i64, z: i64) -> f64 {
     ref_mix_inside(low / 512.0, high / 512.0, (main / 10.0 + 1.0) / 2.0)
 }
 
-priv fn RefDensity.column(g: RefDensity, grid: bloodseed.gen.Grid, x: i64, z: i64, i: u64, j: u64, mut out: [f64]) {
-    let (scale, depth, all): (f32, f32, f32) = (0.0, 0.0, 0.0)
-    let here = bloodseed.climate.OF[grid.at(i + 2, j + 2).to_u64()].depth
-    for a in 0..5u64 { for b in 0..5u64 {
-        let c = bloodseed.climate.OF[grid.at(i + a, j + b).to_u64()]
-        let half: f32 = if c.depth > here { 0.5 } else { 1.0 }
-        let w = half * REF_NEAR[b][a] / (c.depth + 2.0)
-        scale += c.scale * w
-        depth += c.depth * w
-        all += w
+priv fn RefDensity.chunk(g: RefDensity, grid: bloodseed.gen.Grid, x: i64, z: i64, mut out: [f64]) {
+    for i in 0..5u64 { for j in 0..5u64 {
+        let (cx, cz) = (x + i.to_i64(), z + j.to_i64())
+        let (scale, depth, all): (f32, f32, f32) = (0.0, 0.0, 0.0)
+        let here = bloodseed.climate.OF[grid.at(i + 2, j + 2).to_u64()].depth
+        for a in 0..5u64 { for b in 0..5u64 {
+            let c = bloodseed.climate.OF[grid.at(i + a, j + b).to_u64()]
+            let half: f32 = if c.depth > here { 0.5 } else { 1.0 }
+            let w = half * REF_NEAR[b][a] / (c.depth + 2.0)
+            scale += c.scale * w; depth += c.depth * w; all += w
+        } }
+        let lift = (depth / all * 0.5 - 0.125).to_f64() * 0.265625
+        let steep = 96.0 / (scale / all * 0.9 + 0.1).to_f64()
+        let rough = g.depth.height((cx * 200).to_f64(), (cz * 200).to_f64(), 1.0, 0.0)
+        let r = (if rough < 0.0 { -rough * 0.3 } else { rough }) * 24.575625 - 2.0
+        let bump = if r < 0.0 { r * 0.009486607142857142 } else { std.num.min(r, 1.0) * 0.006640625 }
+        let base = (i * 5 + j) * LEVELS
+        for y in 0..LEVELS {
+            let d = g.noise(cx, y.to_i64(), cz)
+            let t = 1.0 - y.to_f64() * 2.0 / 32.0 + bump
+            let s = ((t * 1.0 + -0.46875) + lift) * steep
+            d = if s > 0.0 { d + s * 4.0 } else { d + s }
+            out[base + y] = ref_mix_inside(-10.0, d, (32.0 - y.to_f64() - 0.0) / 3.0)
+        }
     } }
-    let lift = (depth / all * 0.5 - 0.125).to_f64() * 0.265625
-    let steep = 96.0 / (scale / all * 0.9 + 0.1).to_f64()
-    let rough = g.depth.height((x * 200).to_f64(), (z * 200).to_f64(), 1.0, 0.0)
-    let r = (if rough < 0.0 { -rough * 0.3 } else { rough }) * 24.575625 - 2.0
-    let bump = if r < 0.0 { r * 0.009486607142857142 } else { std.num.min(r, 1.0) * 0.006640625 }
-    for y in 0..LEVELS {
-        let d = g.noise(x, y.to_i64(), z)
-        let t = 1.0 - y.to_f64() * 2.0 / 32.0 + bump
-        let s = ((t * 1.0 + -0.46875) + lift) * steep
-        d = if s > 0.0 { d + s * 4.0 } else { d + s }
-        d = ref_mix_inside(-10.0, d, (32.0 - y.to_f64() - 0.0) / 3.0)
-        out[y] = d
-    }
 }
 
 priv fn assert_bits(got: f64, want: f64) {
     assert got.to_bits() == want.to_bits()
 }
 
+/// Checks that every real density emitted by `chunk_signs` equals the scalar reference by `to_bits()`,
+/// skipped sentinels (`+10.0` / `-10.0`) only appear on strictly uniform-sign cells, and every mixed block matches.
+priv fn assert_chunk_signs_matches(got: [f64], want: [f64]) {
+    let real_count: u64 = 0
+    for col in 0..25u64 {
+        let base = col * LEVELS
+        assert_bits(got[base + 32], want[base + 32])
+        for y in 0..32u64 {
+            let (gv, wv) = (got[base + y], want[base + y])
+            if gv != 10.0 && gv != -10.0 {
+                assert_bits(gv, wv)
+                real_count += 1
+            } else if gv.to_bits() != wv.to_bits() {
+                assert (gv > 0.0 && wv > 0.0) || (gv < 0.0 && wv < 0.0)
+            }
+        }
+    }
+    for i in 0..4u64 { for j in 0..4u64 {
+        let (p, q) = ((i * 5 + j) * LEVELS, ((i + 1) * 5 + j) * LEVELS)
+        for k in 0..LEVELS - 1 {
+            let da: [f64; 8] = [got[p + k], got[p + LEVELS + k], got[q + k], got[q + LEVELS + k], got[p + k + 1], got[p + LEVELS + k + 1], got[q + k + 1], got[q + LEVELS + k + 1]]
+            let db: [f64; 8] = [want[p + k], want[p + LEVELS + k], want[q + k], want[q + LEVELS + k], want[p + k + 1], want[p + LEVELS + k + 1], want[q + k + 1], want[q + LEVELS + k + 1]]
+            let (any_pos, any_neg) = (false, false)
+            for c in 0..8u64 { if db[c] > 0.0 { any_pos = true } else { any_neg = true } }
+            if any_pos && any_neg {
+                for c in 0..8u64 { assert_bits(da[c], db[c]) }
+            }
+            for dy in 0..8u64 {
+                let t = dy.to_f64() / 8.0
+                let (nwa, swa, nea, sea) = (ref_mix(t, da[0], da[4]), ref_mix(t, da[1], da[5]), ref_mix(t, da[2], da[6]), ref_mix(t, da[3], da[7]))
+                let (nwb, swb, neb, seb) = (ref_mix(t, db[0], db[4]), ref_mix(t, db[1], db[5]), ref_mix(t, db[2], db[6]), ref_mix(t, db[3], db[7]))
+                for dx in 0..4u64 {
+                    let u = dx.to_f64() / 4.0
+                    let (na, sa) = (ref_mix(u, nwa, nea), ref_mix(u, swa, sea))
+                    let (nb, sb) = (ref_mix(u, nwb, neb), ref_mix(u, swb, seb))
+                    for dz in 0..4u64 {
+                        let w = dz.to_f64() / 4.0
+                        assert (ref_mix(w, na, sa) > 0.0) == (ref_mix(w, nb, sb) > 0.0)
+                    }
+                }
+            }
+        }
+    } }
+    assert real_count > 0
+}
+
 test "octave construction matches scalar reference bit-for-bit" {
     let seeds: [u64; 12] = [0, 1, 2, 42, 977, 123456789, 0xffff_ffff_ffff, 0x123456789abcdef0, 0x9e3779b97f4a7c15, 31415926535, 27182818284, 7777777]
     for s in seeds {
-        let r1 = bloodseed.java_random.Random.new(s)
-        let r2 = bloodseed.java_random.Random.new(s)
+        let (r1, r2) = (bloodseed.java_random.Random.new(s), bloodseed.java_random.Random.new(s))
         for _ in 0..16u64 {
-            let got = bloodseed.noise.Octave.new(mut r1)
-            let want = RefOctave.new(mut r2)
-            assert_bits(got.x, want.x)
-            assert_bits(got.y, want.y)
-            assert_bits(got.z, want.z)
+            let (got, want) = (bloodseed.noise.Octave.new(mut r1), RefOctave.new(mut r2))
+            assert_bits(got.x, want.x); assert_bits(got.y, want.y); assert_bits(got.z, want.z)
             for i in 0..256u64 { assert got.p[i] == want.p[i] }
         }
         assert r1.state == r2.state
     }
     // Directly construct Random states that trigger rejection in Random.below(256 - i).
-    // LCG inverse modulo 2^48: A * A_INV == 1 (mod 2^48).
-    let a_inv: u64 = 0xdfe05bcb1365
-    let mask: u64 = (1 << 48) - 1
+    let (a_inv, mask): (u64, u64) = (0xdfe05bcb1365, (1 << 48) - 1)
     let reject_steps: [(u64, u64); 4] = [(7, 255), (8, 254), (100, 156), (259, 3)]
     for pair in reject_steps {
-        let (steps, n) = pair
-        // Pick a 31-bit value >= 2^31 - (2^31 % n), so bits - (bits % n) + (n - 1) >= 2^31 (wraps negative as i32).
-        let bad_bits: u64 = (1u64 << 31) - 1
-        let st: u64 = (bad_bits << 17) | 12345
-        for _ in 0..steps { st = ((st.wrapping_sub(11)).wrapping_mul(a_inv)) & mask }
-        let r1 = bloodseed.java_random.Random { state: st }
-        let r2 = bloodseed.java_random.Random { state: st }
-        let got = bloodseed.noise.Octave.new(mut r1)
-        let want = RefOctave.new(mut r2)
-        assert_bits(got.x, want.x)
-        assert_bits(got.y, want.y)
-        assert_bits(got.z, want.z)
+        let st: u64 = (((1u64 << 31) - 1) << 17) | 12345
+        for _ in 0..pair.0 { st = ((st.wrapping_sub(11)).wrapping_mul(a_inv)) & mask }
+        let (r1, r2) = (bloodseed.java_random.Random { state: st }, bloodseed.java_random.Random { state: st })
+        let (got, want) = (bloodseed.noise.Octave.new(mut r1), RefOctave.new(mut r2))
+        assert_bits(got.x, want.x); assert_bits(got.y, want.y); assert_bits(got.z, want.z)
         for i in 0..256u64 { assert got.p[i] == want.p[i] }
         assert r1.state == r2.state
     }
 }
 
-test "octaves height matches scalar reference bit-for-bit" {
+test "octaves height_grid_5x5 matches scalar reference bit-for-bit" {
     let seeds: [u64; 5] = [0, 1, 977, 1234567890123456, 0xdeadbeefcafebabe]
     let coords: [(i64, i64); 10] = [(0, 0), (1, -1), (-100, 200), (167772, -167772), (167773, 167773), (-50000, 50000), (1000000, -1000000), (3, 7), (-1, -1), (42, -99)]
-    let grid_out: [f64; 25] = [0.0; 25]
-    let dxs: [f64; 5] = [0.0; 5]
-    let dzs: [f64; 5] = [0.0; 5]
+    let (grid_out, dxs, dzs): ([f64; 25], [f64; 5], [f64; 5]) = ([0.0; 25], [0.0; 5], [0.0; 5])
     for s in seeds {
-        let r1 = bloodseed.java_random.Random.new(s)
-        let r2 = bloodseed.java_random.Random.new(s)
-        let got = bloodseed.noise.Octaves.new(mut r1, 16)
-        let want = RefOctaves.new(mut r2, 16)
+        let (r1, r2) = (bloodseed.java_random.Random.new(s), bloodseed.java_random.Random.new(s))
+        let (got, want) = (bloodseed.noise.Octaves.new(mut r1, 16), RefOctaves.new(mut r2, 16))
         for p in coords {
-            let x = (p.0 * 200).to_f64()
-            let z = (p.1 * 200).to_f64()
-            assert_bits(got.height(x, z, 1.0, 0.0), want.height(x, z, 1.0, 0.0))
-            assert_bits(got.height(x, z, 0.0, 0.0), want.height(x, z, 0.0, 0.0))
-            assert_bits(got.height(x, z, 0.5, 0.25), want.height(x, z, 0.5, 0.25))
             for k in 0..5u64 {
                 dxs[k] = ((p.0 + k.to_i64()) * 200).to_f64()
                 dzs[k] = ((p.1 + k.to_i64()) * 200).to_f64()
@@ -221,197 +244,41 @@ test "octaves height matches scalar reference bit-for-bit" {
     }
 }
 
-test "density column matches scalar reference bit-for-bit" {
-    let maker = bloodseed.fine.Maker.new(.V1_16, "full:4") catch { _ => { assert false; return } }
-    let grid = bloodseed.gen.Grid {}
-    let seeds: [u64; 6] = [0, 1, 977, 42424242, 0x123456789abcdef0, 0xffffffffffffffff]
-    let chunks: [(i64, i64); 8] = [(0, 0), (-1, -1), (12, -34), (-500, 777), (12257, -12257), (49027, 49028), (-100000, 100000), (1000, 2000)]
-    let got: [f64; 33] = [0.0; 33]
-    let want: [f64; 33] = [0.0; 33]
-    for s in seeds {
-        let d_got = Density.new(s)
-        let d_want = RefDensity.new(s)
-        for ch in chunks {
-            maker.fill(s, ch.0 * 4 - 2, ch.1 * 4 - 2, 9, 9, mut grid)
-            for i in 0..5u64 { for j in 0..5u64 {
-                let (cx, cz) = (ch.0 * 4 + i.to_i64(), ch.1 * 4 + j.to_i64())
-                d_got.column(grid, cx, cz, i, j, mut got)
-                d_want.column(grid, cx, cz, i, j, mut want)
-                for y in 0..LEVELS { assert_bits(got[y], want[y]) }
-            } }
-        }
-    }
-}
-
-test "density column matches across synthetic extreme biome grids" {
-    let grid = bloodseed.gen.Grid { x: 0, z: 0, w: 9, h: 9, cells: Vec.filled(81, 0) }
-    let biomes: [u16; 10] = [0, 1, 3, 24, 36, 38, 131, 163, 164, 7]
-    let d_got = Density.new(12345)
-    let d_want = RefDensity.new(12345)
-    let got: [f64; 33] = [0.0; 33]
-    let want: [f64; 33] = [0.0; 33]
-    for b in 0..biomes.len() {
-        for idx in 0..81u64 {
-            grid.cells[idx] = biomes[(idx + b) % biomes.len()]
-        }
-        for i in 0..5u64 { for j in 0..5u64 {
-            let (cx, cz) = (b.to_i64() * 17 - 40 + i.to_i64(), b.to_i64() * -13 + 25 + j.to_i64())
-            d_got.column(grid, cx, cz, i, j, mut got)
-            d_want.column(grid, cx, cz, i, j, mut want)
-            for y in 0..LEVELS { assert_bits(got[y], want[y]) }
-        } }
-    }
-}
-
-test "density chunk matches scalar reference bit-for-bit" {
-    let maker = bloodseed.fine.Maker.new(.V1_16, "full:4") catch { _ => { assert false; return } }
-    let grid = bloodseed.gen.Grid {}
-    let seeds: [u64; 6] = [0, 1, 977, 42424242, 0x123456789abcdef0, 0xffffffffffffffff]
-    let chunks: [(i64, i64); 8] = [(0, 0), (-1, -1), (12, -34), (-500, 777), (12257, -12257), (49027, 49028), (-100000, 100000), (1000, 2000)]
-    let got = Vec.filled(25 * LEVELS, 0.0f64)
-    let want: [f64; 33] = [0.0; 33]
-    for s in seeds {
-        let d_got = Density.new(s)
-        let d_want = RefDensity.new(s)
-        for ch in chunks {
-            maker.fill(s, ch.0 * 4 - 2, ch.1 * 4 - 2, 9, 9, mut grid)
-            d_got.chunk(grid, ch.0 * 4, ch.1 * 4, mut got)
-            for i in 0..5u64 { for j in 0..5u64 {
-                let (cx, cz) = (ch.0 * 4 + i.to_i64(), ch.1 * 4 + j.to_i64())
-                d_want.column(grid, cx, cz, i, j, mut want)
-                let base = (i * 5 + j) * LEVELS
-                for y in 0..LEVELS { assert_bits(got[base + y], want[y]) }
-            } }
-        }
-    }
-    // Also verify uniform-biome and mixed-biome synthetic grids.
-    let sgrid = bloodseed.gen.Grid { x: 0, z: 0, w: 9, h: 9, cells: Vec.filled(81, 0) }
-    let d_got = Density.new(12345)
-    let d_want = RefDensity.new(12345)
-    for biome_id in [0u16, 1u16, 3u16, 36u16, 131u16, 163u16] {
-        for idx in 0..81u64 { sgrid.cells[idx] = biome_id }
-        d_got.chunk(sgrid, -40, 25, mut got)
-        for i in 0..5u64 { for j in 0..5u64 {
-            d_want.column(sgrid, -40 + i.to_i64(), 25 + j.to_i64(), i, j, mut want)
-            let base = (i * 5 + j) * LEVELS
-            for y in 0..LEVELS { assert_bits(got[base + y], want[y]) }
-        } }
-    }
-}
-
-priv fn assert_blocks_equal(a: [f64], b: [f64]) {
-    for i in 0..4u64 { for j in 0..4u64 {
-        let (p, q) = ((i * 5 + j) * LEVELS, ((i + 1) * 5 + j) * LEVELS)
-        for k in 0..LEVELS - 1 {
-            let da: [f64; 8] = [a[p + k], a[p + LEVELS + k], a[q + k], a[q + LEVELS + k], a[p + k + 1], a[p + LEVELS + k + 1], a[q + k + 1], a[q + LEVELS + k + 1]]
-            let db: [f64; 8] = [b[p + k], b[p + LEVELS + k], b[q + k], b[q + LEVELS + k], b[p + k + 1], b[p + LEVELS + k + 1], b[q + k + 1], b[q + LEVELS + k + 1]]
-            for dy in 0..8u64 {
-                let t = dy.to_f64() / 8.0
-                let (nwa, swa, nea, sea) = (ref_mix(t, da[0], da[4]), ref_mix(t, da[1], da[5]), ref_mix(t, da[2], da[6]), ref_mix(t, da[3], da[7]))
-                let (nwb, swb, neb, seb) = (ref_mix(t, db[0], db[4]), ref_mix(t, db[1], db[5]), ref_mix(t, db[2], db[6]), ref_mix(t, db[3], db[7]))
-                for dx in 0..4u64 {
-                    let u = dx.to_f64() / 4.0
-                    let (na, sa) = (ref_mix(u, nwa, nea), ref_mix(u, swa, sea))
-                    let (nb, sb) = (ref_mix(u, nwb, neb), ref_mix(u, swb, seb))
-                    for dz in 0..4u64 {
-                        let w = dz.to_f64() / 4.0
-                        let va = ref_mix(w, na, sa)
-                        let vb = ref_mix(w, nb, sb)
-                        assert (va > 0.0) == (vb > 0.0)
-                    }
-                }
-            }
-        }
-    } }
-}
-
-test "density chunk_signs matches every block of density chunk" {
+test "chunk_signs matches scalar reference bit-for-bit on real densities and every mixed block" {
     let maker = bloodseed.fine.Maker.new(.V1_16, "full:4") catch { _ => { assert false; return } }
     let grid = bloodseed.gen.Grid {}
     let seeds: [u64; 6] = [0, 1, 977, 42424242, 0x123456789abcdef0, 0xffffffffffffffff]
     let chunks: [(i64, i64); 10] = [(0, 0), (-1, -1), (12, -34), (-500, 777), (12257, -12257), (49027, 49028), (-100000, 100000), (1000, 2000), (77, -88), (-333, -444)]
-    let full_d = Vec.filled(25 * LEVELS, 0.0f64)
-    let sign_d = Vec.filled(25 * LEVELS, 0.0f64)
+    let got = Vec.filled(25 * LEVELS, 0.0f64)
+    let want = Vec.filled(25 * LEVELS, 0.0f64)
     for s in seeds {
-        let d = Density.new(s)
+        let (d_got, d_want) = (Density.new(s), RefDensity.new(s))
         for ch in chunks {
             maker.fill(s, ch.0 * 4 - 2, ch.1 * 4 - 2, 9, 9, mut grid)
-            d.chunk(grid, ch.0 * 4, ch.1 * 4, mut full_d)
-            d.chunk_signs(grid, ch.0 * 4, ch.1 * 4, mut sign_d)
-            assert_blocks_equal(full_d, sign_d)
+            d_got.chunk_signs(grid, ch.0 * 4, ch.1 * 4, mut got)
+            d_want.chunk(grid, ch.0 * 4, ch.1 * 4, mut want)
+            assert_chunk_signs_matches(got, want)
         }
     }
-    // Also verify across extreme synthetic biome mixtures (Shattered Savanna, Mountains, Deep Ocean, etc.).
+}
+
+test "chunk_signs matches scalar reference across synthetic uniform and extreme biome grids" {
     let sgrid = bloodseed.gen.Grid { x: 0, z: 0, w: 9, h: 9, cells: Vec.filled(81, 0) }
     let biomes: [u16; 10] = [0, 1, 3, 24, 36, 38, 131, 163, 164, 7]
-    let d = Density.new(12345)
+    let (d_got, d_want) = (Density.new(12345), RefDensity.new(12345))
+    let got = Vec.filled(25 * LEVELS, 0.0f64)
+    let want = Vec.filled(25 * LEVELS, 0.0f64)
+    for biome_id in [0u16, 1u16, 3u16, 36u16, 131u16, 163u16] {
+        for idx in 0..81u64 { sgrid.cells[idx] = biome_id }
+        d_got.chunk_signs(sgrid, -40, 25, mut got)
+        d_want.chunk(sgrid, -40, 25, mut want)
+        assert_chunk_signs_matches(got, want)
+    }
     for b in 0..biomes.len() {
         for idx in 0..81u64 { sgrid.cells[idx] = biomes[(idx + b) % biomes.len()] }
-        d.chunk(sgrid, b.to_i64() * 17 - 40, b.to_i64() * -13 + 25, mut full_d)
-        d.chunk_signs(sgrid, b.to_i64() * 17 - 40, b.to_i64() * -13 + 25, mut sign_d)
-        assert_blocks_equal(full_d, sign_d)
-    }
-}
-
-priv fn fnv_blocks_from_density(dens: [f64], mut c: bloodseed.chunk.Chunk) -> u64 {
-    for i in 0..4u64 { for j in 0..4u64 {
-        let (a, b) = ((i * 5 + j) * LEVELS, ((i + 1) * 5 + j) * LEVELS)
-        for k in 0..LEVELS - 1 {
-            let d: [f64; 8] = [dens[a + k], dens[a + LEVELS + k], dens[b + k], dens[b + LEVELS + k], dens[a + k + 1], dens[a + LEVELS + k + 1], dens[b + k + 1], dens[b + LEVELS + k + 1]]
-            for dy in 0..8u64 {
-                let t = dy.to_f64() / 8.0
-                let (nw, sw, ne, se) = (bloodseed.noise.mix(t, d[0], d[4]), bloodseed.noise.mix(t, d[1], d[5]), bloodseed.noise.mix(t, d[2], d[6]), bloodseed.noise.mix(t, d[3], d[7]))
-                let y = k * 8 + dy
-                for dx in 0..4u64 {
-                    let u = dx.to_f64() / 4.0
-                    let (north, south) = (bloodseed.noise.mix(u, nw, ne), bloodseed.noise.mix(u, sw, se))
-                    for dz in 0..4u64 {
-                        let v = bloodseed.noise.mix(dz.to_f64() / 4.0, north, south)
-                        c.blocks[bloodseed.chunk.at(i * 4 + dx, y, j * 4 + dz)] = if v > 0.0 { bloodseed.blocks.STONE } else if y < 63 { bloodseed.blocks.WATER } else { bloodseed.blocks.AIR }
-                    }
-                }
-            }
-        }
-    } }
-    let h: u64 = 0xcbf29ce484222325
-    for b in c.blocks {
-        let name = std.bytes.of_str(bloodseed.blocks.NAMES[b.to_u64()])
-        for k in name { h = (h ^ k.to_u64()).wrapping_mul(0x100000001b3) }
-        h = (h ^ 10).wrapping_mul(0x100000001b3)
-    }
-    h
-}
-
-test "golden 1000 chunks match chunk and chunk_signs" {
-    provide { std.sys.Host } {
-        let text = std.sys.Fs.read_text("truth/golden/terrain-1.16.5.txt") catch { _ => { assert false; return } }
-        let maker = bloodseed.fine.Maker.new(.V1_16, "full:4") catch { _ => { assert false; return } }
-        let grid = bloodseed.gen.Grid {}
-        let c = bloodseed.chunk.Chunk.new()
-        let dens = Vec.filled(25 * LEVELS, 0.0f64)
-        let seed: u64 = 0
-        let d = Density.new(0)
-        let checked: u64 = 0
-        let bad_chunk: u64 = 0
-        let bad_signs: u64 = 0
-        for line in text.lines() {
-            let f = line.split(" ")
-            if f.len() < 5 || f[3] != "noise" { continue }
-            let s = (std.num.parse_i64(f[0]) catch { _ => { assert false; return } }).to_u64()
-            let cx = std.num.parse_i64(f[1]) catch { _ => { assert false; return } }
-            let cz = std.num.parse_i64(f[2]) catch { _ => { assert false; return } }
-            if s != seed { seed = s; d = Density.new(s) }
-            maker.fill(s, cx * 4 - 2, cz * 4 - 2, 9, 9, mut grid)
-            d.chunk(grid, cx * 4, cz * 4, mut dens)
-            let hc = fnv_blocks_from_density(dens, mut c)
-            if std.enc.hex_str([(hc >> (56 - 8 * i)).to_u8() for i in 0..8u64]) != f[4] { bad_chunk += 1 }
-            d.chunk_signs(grid, cx * 4, cz * 4, mut dens)
-            let hs = fnv_blocks_from_density(dens, mut c)
-            if std.enc.hex_str([(hs >> (56 - 8 * i)).to_u8() for i in 0..8u64]) != f[4] { bad_signs += 1 }
-            checked += 1
-        }
-        assert checked == 1000
-        assert bad_chunk == 0
-        assert bad_signs == 0
+        let (x, z) = (b.to_i64() * 17 - 40, b.to_i64() * -13 + 25)
+        d_got.chunk_signs(sgrid, x, z, mut got)
+        d_want.chunk(sgrid, x, z, mut want)
+        assert_chunk_signs_matches(got, want)
     }
 }

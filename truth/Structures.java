@@ -8,6 +8,8 @@ import java.util.*;
  *   Structures golden JAR MAP OUT WORLDS SIDE SEED   a line for each start in SIDE x SIDE chunks of each world:
  *                                                    SEED CX CZ NAME PIECES HASH
  *   Structures pieces JAR MAP SEED CX CZ NAME        the pieces of one structure, and everything the game saves about them
+ *   Structures rare JAR MAP OUT WORLDS SEED          the chunks of all strongholds and of the mansions near the origin: SEED CX CZ NAME
+ *   Structures lists JAR MAP                         the structures of every biome, and the grids they start on, as JSON
  *
  * The hash goes over lines `TYPE X0 Y0 Z0 X1 Y1 Z1`, in the order of the game.
  */
@@ -51,6 +53,38 @@ public class Structures extends Features {
         prepare();
         registries = method("net.minecraft.core.RegistryAccess", "builtin()").invoke(null);
         templates = field("net.minecraft.server.MinecraftServer", "structureManager").get(server());
+        if (a[0].equals("rare")) {
+            Random random = new Random(Long.parseLong(a[5]));
+            Object mansion = field(SF, "WOODLAND_MANSION").get(null), grid = method(G + "StructureSettings", "getConfig(" + SF + ")").invoke(method(C + "ChunkGenerator", "getSettings()").invoke(new Structures(0).generator), mansion);
+            Method candidate = method(SF, "getPotentialFeatureChunk(" + G + "feature.configurations.StructureFeatureConfiguration,long," + G + "WorldgenRandom,int,int)");
+            try (PrintWriter file = new PrintWriter(a[3])) {
+                for (int n = 0; n < Integer.parseInt(a[4]); n++) {
+                    long seed = random.nextLong();
+                    Structures w = new Structures(seed);
+                    method(C + "ChunkGenerator", "generateStrongholds()").invoke(w.generator);
+                    Field px = field(L + "ChunkPos", "x"), pz = field(L + "ChunkPos", "z");
+                    for (Object p : (List<?>) field(C + "ChunkGenerator", "strongholdPositions").get(w.generator)) file.println(seed + " " + px.get(p) + " " + pz.get(p) + " stronghold");
+                    for (int i = -12; i < 12; i++) for (int j = -12; j < 12; j++) {
+                        Object p = candidate.invoke(mansion, grid, seed, make(RN, new Class<?>[0]), i * 80, j * 80);
+                        if (w.starts((Integer) px.get(p), (Integer) pz.get(p)).containsKey("mansion")) file.println(seed + " " + px.get(p) + " " + pz.get(p) + " mansion");
+                    }
+                }
+            }
+            return;
+        }
+        if (a[0].equals("lists")) {
+            String plan = B + "BiomeGenerationSettings", made = G + "feature.ConfiguredStructureFeature";
+            Class<?> ops = Class.forName("com.mojang.serialization.DynamicOps", true, loader);
+            Object json = Class.forName("com.mojang.serialization.JsonOps", true, loader).getField("INSTANCE").get(null);
+            Method encode = Class.forName("com.mojang.serialization.Encoder", true, loader).getMethod("encodeStart", ops, Object.class);
+            for (Object b : (Iterable<?>) biomes) for (Object s : (List<?>) field(plan, "structureStarts").get(field(B + "Biome", "generationSettings").get(b))) {
+                Object r = encode.invoke(field(made, "DIRECT_CODEC").get(null), json, ((java.util.function.Supplier<?>) s).get());
+                out.println("biome " + biomeKey.invoke(biomes, b) + " " + ((Optional<?>) r.getClass().getMethod("result").invoke(r)).get());
+            }
+            Object all = encode.invoke(field(G + "StructureSettings", "CODEC").get(null), json, method(G + "NoiseGeneratorSettings", "structureSettings()").invoke(settings));
+            out.println("grids " + ((Optional<?>) all.getClass().getMethod("result").invoke(all)).get());
+            return;
+        }
         if (a[0].equals("pieces")) {
             out.print(describe(new Structures(Long.parseLong(a[3])).starts(Integer.parseInt(a[4]), Integer.parseInt(a[5])).get(a[6]), true));
             return;
