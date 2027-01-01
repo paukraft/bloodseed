@@ -1,0 +1,152 @@
+/// Pictures of blocks in space, seen from above at an angle. Parallel lines stay parallel.
+namespace bloodseed.view
+
+/// A box of blocks, whole chunks wide.
+pub struct Box {
+    /// Blocks from west to east and from north to south.
+    pub w: i64
+    pub d: i64
+    /// Layer by layer from the bottom, each row by row from north to south.
+    pub blocks: Vec<u8>
+}
+
+/// Makes `w` x `d` chunks of a world, from chunk (`x`, `z`) on.
+pub fn blocks(seed: u64, x: i64, z: i64, w: u64, d: u64, stage: bloodseed.terrain.Stage, threads: u64) -> Box needs { std.tasks.Tasks } {
+    let rows = std.tasks.for_n_bounded(d, threads) { j =>
+        let out: Vec<u8> = Vec.filled(w * 16 * 16 * 256, bloodseed.blocks.AIR)
+        let c = bloodseed.chunk.Chunk.new()
+        let world = bloodseed.terrain.World.new(seed) catch { _ => return out }
+        for i in 0..w {
+            world.fill(x + i.to_i64(), z + j.to_i64(), stage, mut c)
+            for y in 0..256u64 { for k in 0..16u64 {
+                let (to, from) = ((y * 16 + k) * w * 16 + i * 16, y << 8 | k << 4)
+                for n in 0..16u64 { out[to + n] = c.blocks[from + n] }
+            } }
+        }
+        out
+    }
+    let (bw, bd) = (w * 16, d * 16)
+    let all: Vec<u8> = Vec.filled(bw * bd * 256, bloodseed.blocks.AIR)
+    for j in 0..d { for y in 0..256u64 {
+        let (to, from) = ((y * bd + j * 16) * bw, y * 16 * bw)
+        for n in 0..16 * bw { all[to + n] = rows[j][from + n] }
+    } }
+    Box { w: bw.to_i64(), d: bd.to_i64(), blocks: all }
+}
+
+/// What to show.
+pub struct Style {
+    /// Show the caves as if they were solid and the ground were glass.
+    pub caves: bool = false
+    /// Degrees to the right, and down.
+    pub turn: f64 = 30.0
+    pub tilt: f64 = 38.0
+    /// Pixels for a block.
+    pub size: f64 = 3.0
+}
+
+const COLOURS: [u32; 28] = [
+    0, 0xd8a25c, 0x2f63c8, 0xff6a13, 0x83878a, 0x3c3c3f, 0x68a83c, 0x86603f, 0x745339, 0x6b4a26, 0x7d6f78, 0x8a8480, 0xe6d9a2, 0xd9ca93, 0xc1672b, 0xb15f28
+    0xf4f9fb, 0x9cc3f2, 0x86aee8, 0x9a3c14, 0x1b1426, 0x9a5f45, 0xd2b2a1, 0xa35626, 0xba8524, 0x4d3324, 0x8f3d2f, 0x876b62
+]
+
+@derive(Copy)
+struct Ray { x: f64, y: f64, z: f64 }
+
+/// The first block on a ray that `seen` accepts: its number, the side that was hit, and how far it is.
+@derive(Copy)
+struct Hit { block: u8, side: u8, far: f64, x: i64, y: i64, z: i64 }
+
+@inline
+fn Box.at(b: Box, x: i64, y: i64, z: i64) -> u8 { b.blocks[((y * b.d + z) * b.w + x).to_u64()] }
+
+/// Walks from block to block. `skip` has a bit for every block that is glass.
+fn Box.hit(b: Box, from: Ray, dir: Ray, skip: u64) -> Option<Hit> {
+    // Where the ray enters the box, and where it leaves.
+    let (near, far): (f64, f64) = (0.0, 1.0e9)
+    for (p, v, most) in [(from.x, dir.x, b.w.to_f64()), (from.y, dir.y, 256.0), (from.z, dir.z, b.d.to_f64())] {
+        if std.f64.abs(v) < 1.0e-9 { if p < 0.0 || p >= most { return .None }; continue }
+        let (s, t) = ((0.0 - p) / v, (most - p) / v)
+        near = std.num.max(near, std.num.min(s, t))
+        far = std.num.min(far, std.num.max(s, t))
+    }
+    if near >= far { return .None }
+    near += 1.0e-6
+    let (px, py, pz) = (from.x + dir.x * near, from.y + dir.y * near, from.z + dir.z * near)
+    let (x, y, z) = (std.f64.floor(px).to_i64(), std.f64.floor(py).to_i64(), std.f64.floor(pz).to_i64())
+    let (sx, sy, sz): (i64, i64, i64) = (if dir.x > 0.0 { 1 } else { -1 }, if dir.y > 0.0 { 1 } else { -1 }, if dir.z > 0.0 { 1 } else { -1 })
+    let (dx, dy, dz) = (std.f64.abs(1.0 / dir.x), std.f64.abs(1.0 / dir.y), std.f64.abs(1.0 / dir.z))
+    let tx = (if sx > 0 { x.to_f64() + 1.0 - px } else { px - x.to_f64() }) * dx
+    let ty = (if sy > 0 { y.to_f64() + 1.0 - py } else { py - y.to_f64() }) * dy
+    let tz = (if sz > 0 { z.to_f64() + 1.0 - pz } else { pz - z.to_f64() }) * dz
+    let (side, went): (u8, f64) = (1, near)
+    while x >= 0 && y >= 0 && z >= 0 && x < b.w && y < 256 && z < b.d {
+        let block = b.at(x, y, z)
+        if skip >> block.to_u64() & 1 == 0 { return .Some(Hit { block, side, far: went, x, y, z }) }
+        if tx < ty && tx < tz { went = near + tx; tx += dx; x += sx; side = 0 } else if ty < tz { went = near + ty; ty += dy; y += sy; side = 1 } else { went = near + tz; tz += dz; z += sz; side = 2 }
+    }
+    .None
+}
+
+fn bits(list: [u8]) -> u64 {
+    let out: u64 = 0
+    for b in list { out |= 1 << b.to_u64() }
+    out
+}
+
+@inline
+fn part(c: u32, k: u32) -> f64 { ((c >> k) & 255).to_f64() }
+
+/// Draws the box as PNG.
+pub fn Box.draw(b: Box, s: Style, threads: u64) -> Vec<u8> needs { std.tasks.Tasks } fails { image.Error } {
+    let (a, e) = (s.turn * 0.017453292519943295, s.tilt * 0.017453292519943295)
+    let dir = Ray { x: std.f64.sin(a) * std.f64.cos(e), y: -std.f64.sin(e), z: -std.f64.cos(a) * std.f64.cos(e) }
+    let right = Ray { x: std.f64.cos(a), y: 0.0, z: std.f64.sin(a) }
+    let up = Ray { x: std.f64.sin(a) * std.f64.sin(e), y: std.f64.cos(e), z: -std.f64.cos(a) * std.f64.sin(e) }
+    let sun = Ray { x: -0.55, y: 0.72, z: 0.42 }
+    let air = bits([bloodseed.blocks.AIR, bloodseed.blocks.CAVE_AIR])
+    let glass = if s.caves { ~bits([bloodseed.blocks.CAVE_AIR, bloodseed.blocks.LAVA, bloodseed.blocks.OBSIDIAN, bloodseed.blocks.MAGMA_BLOCK]) } else { air | bits([bloodseed.blocks.WATER]) }
+    // The corners of the box say how large the picture is. Nothing but air is above `roof`.
+    let roof: i64 = 255
+    while roof > 64 && b.blocks[(roof * b.w * b.d).to_u64()..((roof + 1) * b.w * b.d).to_u64()].all({ v => v == bloodseed.blocks.AIR }) { roof -= 1 }
+    let (l, r, lo, hi): (f64, f64, f64, f64) = (1.0e9, -1.0e9, 1.0e9, -1.0e9)
+    for k in 0..8u64 {
+        let p = Ray { x: if k & 1 == 1 { b.w.to_f64() } else { 0.0 }, y: if k & 2 == 2 { roof.to_f64() + 1.0 } else { 0.0 }, z: if k & 4 == 4 { b.d.to_f64() } else { 0.0 } }
+        let (u, v) = (p.x * right.x + p.z * right.z, p.x * up.x + p.y * up.y + p.z * up.z)
+        l = std.num.min(l, u); r = std.num.max(r, u); lo = std.num.min(lo, v); hi = std.num.max(hi, v)
+    }
+    let (w, h) = (((r - l) * s.size).to_u64(), ((hi - lo) * s.size).to_u64())
+    let rows = std.tasks.for_n_bounded(h, threads) { j =>
+        let out: Vec<u8> = []
+        let v = hi - (j.to_f64() + 0.5) / s.size
+        for i in 0..w {
+            let u = l + (i.to_f64() + 0.5) / s.size
+            let from = Ray { x: right.x * u + up.x * v - dir.x * 2000.0, y: up.y * v - dir.y * 2000.0, z: right.z * u + up.z * v - dir.z * 2000.0 }
+            let back = 0.35 + 0.65 * j.to_f64() / h.to_f64()
+            let (red, green, blue) = (13.0 * back, 20.0 * back, 34.0 * back)
+            let found = b.hit(from, dir, glass)
+            if found is .Some(q) {
+                let c = COLOURS[q.block.to_u64()]
+                let light: f64 = match q.side { 1 => 1.0, 0 => 0.74, _ => 0.6 }
+                let p = Ray { x: from.x + dir.x * q.far + sun.x * 0.02, y: from.y + dir.y * q.far + 0.02, z: from.z + dir.z * q.far + sun.z * 0.02 }
+                if !s.caves && b.hit(p, sun, air | bits([bloodseed.blocks.WATER])) is .Some(_) { light *= 0.62 }
+                // Caves are darker further down.
+                if s.caves { light *= 0.45 + 0.55 * std.num.min(1.0, q.y.to_f64() / 70.0) }
+                if q.block == bloodseed.blocks.LAVA { light = 1.15 }
+                let grain = 0.94 + 0.12 * (((q.x * 73856093) ^ (q.y * 19349663) ^ (q.z * 83492791)) & 15).to_f64() / 15.0
+                red = part(c, 16) * light * grain; green = part(c, 8) * light * grain; blue = part(c, 0) * light * grain
+            }
+            if !s.caves && b.hit(from, dir, air) is .Some(q) && q.block == bloodseed.blocks.WATER {
+                let deep: f64 = if found is .Some(g) { g.far - q.far } else { 40.0 }
+                let (k, shine): (f64, f64) = (std.num.min(0.94, 0.5 + deep * 0.03), if q.side == 1 { 1.0 } else { 0.7 })
+                red = red * (1.0 - k) + 34.0 * k * shine; green = green * (1.0 - k) + 92.0 * k * shine; blue = blue * (1.0 - k) + 190.0 * k * shine
+            }
+            for c in [red, green, blue] { out.push(std.num.clamp(c, 0.0, 255.0).to_u8()) }
+            out.push(255)
+        }
+        out
+    }
+    let pixels: Vec<u8> = []
+    for row in rows { for p in row { pixels.push(p) } }
+    image.png_encode(image.Image { w: w.to_u32(), h: h.to_u32(), pixels })?
+}

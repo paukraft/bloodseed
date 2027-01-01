@@ -101,6 +101,20 @@ pub enum Command {
         @cli.Command(default: "0", help: "blocks in sight from west to east, to show what lies around the map") view: u64
         @cli.Command(default: "4", help: "pixels per 64 blocks: 1, 2, 4 or 8") pixels: u64
     }
+    /// Make the real blocks of a place in 1.16 or 1.17 and draw them from above at an angle: ground, grass and sand, caves and
+    /// ravines. Without trees, ores and villages.
+    Blocks {
+        @cli.Command(positional: true, allow_non_letter_hyphens: true, help: "world seed, as in the game") seed: i64
+        @cli.Command(short: "o", value_name: "FILE", help: "PNG to write") out: str
+        @cli.Command(default: "0", help: "block in the middle, west to east") x: i64
+        @cli.Command(default: "0", help: "block in the middle, north to south") z: i64
+        @cli.Command(default: "16", help: "chunks of 16 blocks on each side, up to 64") chunks: u64
+        @cli.Command(help: "show the caves, as if the ground were glass") caves: bool
+        @cli.Command(default: "30", help: "degrees to turn to the right") turn: f64
+        @cli.Command(default: "38", help: "degrees to look down, 5 to 89") tilt: f64
+        @cli.Command(default: "3", help: "pixels for a block") pixels: f64
+        @cli.Command(default: "0", help: "CPU threads, 0 for all") threads: u64
+    }
     /// Measure this machine: the solver, the picture sweep and the map generator, each on one core.
     Bench {
         @cli.Command(default: "1", help: "how long each measurement takes") seconds: u64
@@ -283,6 +297,19 @@ fn outline(c: Command) needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys
     std.sys.Stdio.write_out("$out: seed $seed in $game, ${std.num.max(width, view)} blocks wide, middle at $x $z\n")?
 }
 
+fn scene(c: Command) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    let .Blocks { seed, out, x, z, chunks, caves, turn, tilt, pixels, threads } = c else { return }
+    if chunks == 0 || chunks > 64 { fail Stop { message: "--chunks must be 1 to 64" } }
+    if tilt < 5.0 || tilt > 89.0 || pixels < 0.2 || pixels > 16.0 { fail Stop { message: "--tilt must be 5 to 89 and --pixels 0.2 to 16" } }
+    let n = if threads == 0 { std.tasks.Tasks.width() } else { threads }
+    let half = (chunks / 2).to_i64()
+    let start = std.perf.now_ns()
+    let b = bloodseed.view.blocks(seed.to_u64(), std.i64.div_floor(x, 16) - half, std.i64.div_floor(z, 16) - half, chunks, chunks, .Flooded, n)
+    let made = (std.perf.now_ns() - start) / 1000000
+    write(out, b.draw(bloodseed.view.Style { caves, turn, tilt, size: pixels }, n) catch { _ => fail Stop { message: "cannot encode the picture" } })?
+    std.sys.Stdio.write_out("$out: ${chunks * chunks} chunks of seed $seed around $x $z, made in $made ms\n")?
+}
+
 fn run(c: Command) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
     match c {
         .Find { .. } => find(c)?
@@ -296,6 +323,7 @@ fn run(c: Command) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { 
         .Earth { .. } => earth(c)?
         .Shape { .. } => shape(c)?
         .Outline { .. } => outline(c)?
+        .Blocks { .. } => scene(c)?
         .Bench { seconds, json } => bench(seconds, json)?
         .Fleet { .. } => ()
         .Guide { topic } => std.sys.Stdio.write_out(guide(topic ?? "")?)?

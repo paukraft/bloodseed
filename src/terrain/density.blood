@@ -9,23 +9,199 @@ const ACROSS: f64 = 684.412 * 0.9999999814507745
 const ACROSS_MAIN: f64 = ACROSS / 80.0
 const UP_MAIN: f64 = ACROSS / 160.0
 
+const FLOOR_MAGIC: f64 = 6755399441055744.0
+
+/// Y component of each of the 16 gradient directions in `bloodseed.noise.SLOPES`.
+const SLOPES_Y: [f64; 16] = [1.0, 1.0, -1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0]
+
+/// Precomputed `y` values `0.0..32.0` as `f64`.
+const Y_F64: [f64; 32] = make_y_f64()
+
+fn make_y_f64() -> [f64; 32] {
+    let out: [f64; 32] = [0.0; 32]
+    for y in 0..32u64 { out[y] = y.to_f64() }
+    out
+}
+
+/// Octave scales `n = 2^-k` and their exact reciprocals `2^k`.
+const SCALES: [f64; 16] = make_scales()
+const INV_SCALES: [f64; 16] = make_inv_scales()
+
+fn make_scales() -> [f64; 16] {
+    let out: [f64; 16] = [0.0; 16]
+    let n = 1.0
+    for k in 0..16u64 { out[k] = n; n *= 0.5 }
+    out
+}
+
+fn make_inv_scales() -> [f64; 16] {
+    let out: [f64; 16] = [0.0; 16]
+    let n = 1.0
+    for k in 0..16u64 { out[k] = n; n *= 2.0 }
+    out
+}
+
+/// Wrapped vertical coordinates `wrap(y * ACROSS * n)` and `wrap(y * UP_MAIN * n)` for `y = 0..32`.
+const LOW_YB: [[f64; 32]; 16] = make_yb16()
+const MAIN_YB: [[f64; 32]; 8] = make_yb8()
+
+fn make_yb16() -> [[f64; 32]; 16] {
+    let out: [[f64; 32]; 16] = [[0.0; 32]; 16]
+    let n = 1.0
+    for k in 0..16u64 {
+        for y in 0..32u64 { out[k][y] = bloodseed.noise.wrap(y.to_f64() * ACROSS * n) }
+        n *= 0.5
+    }
+    out
+}
+
+fn make_yb8() -> [[f64; 32]; 8] {
+    let out: [[f64; 32]; 8] = [[0.0; 32]; 8]
+    let n = 1.0
+    for k in 0..8u64 {
+        for y in 0..32u64 { out[k][y] = bloodseed.noise.wrap(y.to_f64() * UP_MAIN * n) }
+        n *= 0.5
+    }
+    out
+}
+
+/// Provable upper bounds on `10.0 + |remaining octaves 0..k-1|` for coarse-to-fine early exit in `main`.
+/// Unflattened octaves (`k = 0..2`) are strictly `< 1.10`; flattened octaves (`k = 3..7`) are strictly `< 1.57`.
+const MAIN_THRESH: [f64; 8] = [0.0, 11.15, 13.35, 17.75, 30.30, 55.40, 105.65, 999.0]
+
+/// Compact biome depth and scale tables for fast cache access.
+const BIOME_DEPTH: [f32; 256] = make_biome_depth()
+const BIOME_SCALE: [f32; 256] = make_biome_scale()
+
+fn make_biome_depth() -> [f32; 256] {
+    let out: [f32; 256] = [0.0; 256]
+    for i in 0..256u64 { out[i] = bloodseed.climate.OF[i].depth }
+    out
+}
+
+fn make_biome_scale() -> [f32; 256] {
+    let out: [f32; 256] = [0.0; 256]
+    for i in 0..256u64 { out[i] = bloodseed.climate.OF[i].scale }
+    out
+}
+
+/// One Perlin octave with doubled permutation table and world-constant vertical coordinates precomputed for `y = 0..32`.
+priv struct FastOctave {
+    x: f64
+    z: f64
+    p: [u8; 512]
+    dy: [f64; 32]
+    v: [f64; 32]
+    j: [u8; 32]
+    /// Bit `g` (0..7) is set if all four levels `4g..4g+3` share one `j`.
+    uniform: u8
+    /// Bit `g` (1..7) is set if group `g` is uniform and has the same `j` as group `g - 1`.
+    same_prev: u8
+}
+
+@inline(always)
+fn fade(t: f64) -> f64 { t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+
+@inline(always)
+fn fade4(t: simd<f64, 4>) -> simd<f64, 4> {
+    t * t * t * (t * (t * std.simd.f64x4.splat(6.0) - std.simd.f64x4.splat(15.0)) + std.simd.f64x4.splat(10.0))
+}
+
+@inline(always)
+fn floor4(v: simd<f64, 4>) -> simd<f64, 4> {
+    let a = v.to_array()
+    std.simd.f64x4.from_array([std.f64.floor(a[0]), std.f64.floor(a[1]), std.f64.floor(a[2]), std.f64.floor(a[3])])
+}
+
+@inline(always)
+fn wrap4(v: simd<f64, 4>) -> simd<f64, 4> {
+    v - floor4(v * std.simd.f64x4.splat(1.0 / 33554432.0) + std.simd.f64x4.splat(0.5)) * std.simd.f64x4.splat(33554432.0)
+}
+
+@inline(always)
+fn mix4(t: simd<f64, 4>, a: simd<f64, 4>, b: simd<f64, 4>) -> simd<f64, 4> { a + t * (b - a) }
+
+@inline(always)
+fn mod256(ix: f64) -> u64 { (ix + FLOOR_MAGIC).to_bits() & 255 }
+
+@overflow(wrap)
+fn FastOctave.from(o: bloodseed.noise.Octave, yb: [f64; 32], step: f64) -> FastOctave {
+    let p: [u8; 512] = [0; 512]
+    let k: u64 = 0
+    while k < 256 {
+        let v = std.simd.u8x64.load_slice(o.p, k)
+        std.simd.u8x64.store_slice(v, mut p, k)
+        std.simd.u8x64.store_slice(v, mut p, k + 256)
+        k += 64
+    }
+    let dy_arr: [f64; 32] = [0.0; 32]
+    let v_arr: [f64; 32] = [0.0; 32]
+    let j_arr: [u8; 32] = [0; 32]
+    let oy = std.simd.f64x4.splat(o.y)
+    let flatten = step < 1.0
+    let sv = std.simd.f64x4.splat(step)
+    let y: u64 = 0
+    while y < 32 {
+        let fy = std.simd.f64x4.load_slice(yb, y) + oy
+        let iy = floor4(fy)
+        let dy0 = fy - iy
+        let v = fade4(dy0)
+        let dy = if flatten {
+            let most = std.simd.f64x4.load_slice(Y_F64, y) * sv
+            dy0 - floor4(std.simd.f64x4.min(most, dy0) / sv) * sv
+        } else { dy0 }
+        std.simd.f64x4.store_slice(dy, mut dy_arr, y)
+        std.simd.f64x4.store_slice(v, mut v_arr, y)
+        let iya = iy.to_array()
+        j_arr[y] = mod256(iya[0]).to_u8()
+        j_arr[y + 1] = mod256(iya[1]).to_u8()
+        j_arr[y + 2] = mod256(iya[2]).to_u8()
+        j_arr[y + 3] = mod256(iya[3]).to_u8()
+        y += 4
+    }
+    let uniform: u8 = 0
+    let same_prev: u8 = 0
+    if flatten {
+        for g in 0..8u64 {
+            let base = g * 4
+            let j0 = j_arr[base]
+            if j0 == j_arr[base + 1] && j0 == j_arr[base + 2] && j0 == j_arr[base + 3] {
+                uniform |= (1u64 << g).to_u8()
+                if g > 0 && ((uniform >> (g - 1).to_u8()) & 1) != 0 && j0 == j_arr[base - 4] {
+                    same_prev |= (1u64 << g).to_u8()
+                }
+            }
+        }
+    }
+    FastOctave { x: o.x, z: o.z, p, dy: dy_arr, v: v_arr, j: j_arr, uniform, same_prev }
+}
+
 /// The noise of one world.
 pub struct Density {
-    low: bloodseed.noise.Octaves
-    high: bloodseed.noise.Octaves
-    main: bloodseed.noise.Octaves
+    /// 40 precomputed octaves: `0..16` low, `16..32` high, `32..40` main.
+    priv octs: Vec<FastOctave>
     pub surface: bloodseed.noise.Octaves
     depth: bloodseed.noise.Octaves
 }
 
 pub fn Density.new(seed: u64) -> Density {
     let r = bloodseed.java_random.Random.new(seed)
-    let low = bloodseed.noise.Octaves.new(mut r, 16)
-    let high = bloodseed.noise.Octaves.new(mut r, 16)
-    let main = bloodseed.noise.Octaves.new(mut r, 8)
+    let octs = Vec.with_capacity<FastOctave>(40)
+    for k in 0..16u64 {
+        let o = bloodseed.noise.Octave.new(mut r)
+        octs.push(FastOctave.from(o, LOW_YB[k], ACROSS * SCALES[k]))
+    }
+    for k in 0..16u64 {
+        let o = bloodseed.noise.Octave.new(mut r)
+        octs.push(FastOctave.from(o, LOW_YB[k], ACROSS * SCALES[k]))
+    }
+    for k in 0..8u64 {
+        let o = bloodseed.noise.Octave.new(mut r)
+        octs.push(FastOctave.from(o, MAIN_YB[k], UP_MAIN * SCALES[k]))
+    }
     let surface = bloodseed.noise.Octaves.new(mut r, 4)
     r.skip(2620)
-    Density { low, high, main, surface, depth: bloodseed.noise.Octaves.new(mut r, 16) }
+    Density { octs, surface, depth: bloodseed.noise.Octaves.new(mut r, 16) }
 }
 
 /// How much a biome counts at a distance of up to two cells.
@@ -40,16 +216,132 @@ fn weights() -> [[f32; 5]; 5] {
     out
 }
 
+/// Builds the 16-entry `A[h]` table such that `A[h] + SLOPES_Y[h] * y` equals `slope(h, x, y, z)` bit-for-bit.
+@inline(always)
+fn make_a(x: f64, z: f64, x_zero: f64, z_zero: f64) -> [f64; 16] {
+    let px = x + z_zero
+    let nx = -x + z_zero
+    let pz = z + x_zero
+    let nz = -z + x_zero
+    let pp = x + z
+    let np = -x + z
+    let pn = x - z
+    let nn = -x - z
+    [px, nx, px, nx, pp, np, pn, nn, pz, pz, nz, nz, px, pz, nx, nz]
+}
+
+/// Evaluates one octave on all active 4-level groups (`mask` bits `0..7`) and stores or adds into `acc`.
+@inline(always) @overflow(wrap)
+fn eval_octave_groups(
+    o: FastOctave,
+    ax: f64,
+    cz: f64,
+    inv_n: f64,
+    mask: u8,
+    add: bool,
+    mut acc: [simd<f64, 4>; 8]
+) {
+    let (fx, fz) = (ax + o.x, cz + o.z)
+    let (ix, iz) = (std.f64.floor(fx), std.f64.floor(fz))
+    let (dx, dz) = (fx - ix, fz - iz)
+    let (dx1, dz1) = (dx - 1.0, dz - 1.0)
+    let u = std.simd.f64x4.splat(fade(dx))
+    let w = std.simd.f64x4.splat(fade(dz))
+    let one = std.simd.f64x4.splat(1.0)
+    let inv_nv = std.simd.f64x4.splat(inv_n)
+    let (ii, kz) = (mod256(ix), mod256(iz))
+    let pi0 = o.p[ii].to_u64()
+    let pi1 = o.p[ii + 1].to_u64()
+
+    let a00 = make_a(dx, dz, 0.0, 0.0)
+    let a10 = make_a(dx1, dz, -0.0, 0.0)
+    let a01 = make_a(dx, dz1, 0.0, -0.0)
+    let a11 = make_a(dx1, dz1, -0.0, -0.0)
+
+    let cached_j: u64 = 999
+    let (ca000, ca100, ca010, ca110) = (one, one, one, one)
+    let (ca001, ca101, ca011, ca111) = (one, one, one, one)
+    let (cg000, cg100, cg010, cg110) = (one, one, one, one)
+    let (cg001, cg101, cg011, cg111) = (one, one, one, one)
+
+    for g in 0..8u64 {
+        if ((mask >> g.to_u8()) & 1) == 0 { continue }
+        let y = g * 4
+        let dy = std.simd.f64x4.load_slice(o.dy, y)
+        let dy1 = dy - one
+        let v = std.simd.f64x4.load_slice(o.v, y)
+        let res = if ((o.uniform >> g.to_u8()) & 1) != 0 {
+            let j = o.j[y].to_u64()
+            if j != cached_j {
+                cached_j = j
+                let aa = o.p[(pi0 + j) & 511].to_u64() + kz
+                let ab = o.p[(pi0 + j + 1) & 511].to_u64() + kz
+                let ba = o.p[(pi1 + j) & 511].to_u64() + kz
+                let bb = o.p[(pi1 + j + 1) & 511].to_u64() + kz
+                let h000 = (o.p[aa & 511] & 15).to_u64()
+                let h001 = (o.p[(aa + 1) & 511] & 15).to_u64()
+                let h100 = (o.p[ba & 511] & 15).to_u64()
+                let h101 = (o.p[(ba + 1) & 511] & 15).to_u64()
+                let h010 = (o.p[ab & 511] & 15).to_u64()
+                let h011 = (o.p[(ab + 1) & 511] & 15).to_u64()
+                let h110 = (o.p[bb & 511] & 15).to_u64()
+                let h111 = (o.p[(bb + 1) & 511] & 15).to_u64()
+                ca000 = std.simd.f64x4.splat(a00[h000]); cg000 = std.simd.f64x4.splat(SLOPES_Y[h000])
+                ca100 = std.simd.f64x4.splat(a10[h100]); cg100 = std.simd.f64x4.splat(SLOPES_Y[h100])
+                ca010 = std.simd.f64x4.splat(a00[h010]); cg010 = std.simd.f64x4.splat(SLOPES_Y[h010])
+                ca110 = std.simd.f64x4.splat(a10[h110]); cg110 = std.simd.f64x4.splat(SLOPES_Y[h110])
+                ca001 = std.simd.f64x4.splat(a01[h001]); cg001 = std.simd.f64x4.splat(SLOPES_Y[h001])
+                ca101 = std.simd.f64x4.splat(a11[h101]); cg101 = std.simd.f64x4.splat(SLOPES_Y[h101])
+                ca011 = std.simd.f64x4.splat(a01[h011]); cg011 = std.simd.f64x4.splat(SLOPES_Y[h011])
+                ca111 = std.simd.f64x4.splat(a11[h111]); cg111 = std.simd.f64x4.splat(SLOPES_Y[h111])
+            }
+            let low = mix4(v, mix4(u, ca000 + cg000 * dy, ca100 + cg100 * dy), mix4(u, ca010 + cg010 * dy1, ca110 + cg110 * dy1))
+            let high = mix4(v, mix4(u, ca001 + cg001 * dy, ca101 + cg101 * dy), mix4(u, ca011 + cg011 * dy1, ca111 + cg111 * dy1))
+            mix4(w, low, high) * inv_nv
+        } else {
+            let (j0, j1, j2, j3) = (o.j[y].to_u64(), o.j[y + 1].to_u64(), o.j[y + 2].to_u64(), o.j[y + 3].to_u64())
+            let (aa0, ab0, ba0, bb0) = (o.p[(pi0 + j0) & 511].to_u64() + kz, o.p[(pi0 + j0 + 1) & 511].to_u64() + kz, o.p[(pi1 + j0) & 511].to_u64() + kz, o.p[(pi1 + j0 + 1) & 511].to_u64() + kz)
+            let (aa1, ab1, ba1, bb1) = (o.p[(pi0 + j1) & 511].to_u64() + kz, o.p[(pi0 + j1 + 1) & 511].to_u64() + kz, o.p[(pi1 + j1) & 511].to_u64() + kz, o.p[(pi1 + j1 + 1) & 511].to_u64() + kz)
+            let (aa2, ab2, ba2, bb2) = (o.p[(pi0 + j2) & 511].to_u64() + kz, o.p[(pi0 + j2 + 1) & 511].to_u64() + kz, o.p[(pi1 + j2) & 511].to_u64() + kz, o.p[(pi1 + j2 + 1) & 511].to_u64() + kz)
+            let (aa3, ab3, ba3, bb3) = (o.p[(pi0 + j3) & 511].to_u64() + kz, o.p[(pi0 + j3 + 1) & 511].to_u64() + kz, o.p[(pi1 + j3) & 511].to_u64() + kz, o.p[(pi1 + j3 + 1) & 511].to_u64() + kz)
+
+            let (h0, h1, h2, h3) = ((o.p[aa0 & 511] & 15).to_u64(), (o.p[aa1 & 511] & 15).to_u64(), (o.p[aa2 & 511] & 15).to_u64(), (o.p[aa3 & 511] & 15).to_u64())
+            let s000 = std.simd.f64x4.from_array([a00[h0], a00[h1], a00[h2], a00[h3]]) + std.simd.f64x4.from_array([SLOPES_Y[h0], SLOPES_Y[h1], SLOPES_Y[h2], SLOPES_Y[h3]]) * dy
+            let (k0, k1, k2, k3) = ((o.p[ba0 & 511] & 15).to_u64(), (o.p[ba1 & 511] & 15).to_u64(), (o.p[ba2 & 511] & 15).to_u64(), (o.p[ba3 & 511] & 15).to_u64())
+            let s100 = std.simd.f64x4.from_array([a10[k0], a10[k1], a10[k2], a10[k3]]) + std.simd.f64x4.from_array([SLOPES_Y[k0], SLOPES_Y[k1], SLOPES_Y[k2], SLOPES_Y[k3]]) * dy
+            let (m0, m1, m2, m3) = ((o.p[ab0 & 511] & 15).to_u64(), (o.p[ab1 & 511] & 15).to_u64(), (o.p[ab2 & 511] & 15).to_u64(), (o.p[ab3 & 511] & 15).to_u64())
+            let s010 = std.simd.f64x4.from_array([a00[m0], a00[m1], a00[m2], a00[m3]]) + std.simd.f64x4.from_array([SLOPES_Y[m0], SLOPES_Y[m1], SLOPES_Y[m2], SLOPES_Y[m3]]) * dy1
+            let (n0, n1, n2, n3) = ((o.p[bb0 & 511] & 15).to_u64(), (o.p[bb1 & 511] & 15).to_u64(), (o.p[bb2 & 511] & 15).to_u64(), (o.p[bb3 & 511] & 15).to_u64())
+            let s110 = std.simd.f64x4.from_array([a10[n0], a10[n1], a10[n2], a10[n3]]) + std.simd.f64x4.from_array([SLOPES_Y[n0], SLOPES_Y[n1], SLOPES_Y[n2], SLOPES_Y[n3]]) * dy1
+            let low = mix4(v, mix4(u, s000, s100), mix4(u, s010, s110))
+
+            let (p0, p1, p2, p3) = ((o.p[(aa0 + 1) & 511] & 15).to_u64(), (o.p[(aa1 + 1) & 511] & 15).to_u64(), (o.p[(aa2 + 1) & 511] & 15).to_u64(), (o.p[(aa3 + 1) & 511] & 15).to_u64())
+            let s001 = std.simd.f64x4.from_array([a01[p0], a01[p1], a01[p2], a01[p3]]) + std.simd.f64x4.from_array([SLOPES_Y[p0], SLOPES_Y[p1], SLOPES_Y[p2], SLOPES_Y[p3]]) * dy
+            let (q0, q1, q2, q3) = ((o.p[(ba0 + 1) & 511] & 15).to_u64(), (o.p[(ba1 + 1) & 511] & 15).to_u64(), (o.p[(ba2 + 1) & 511] & 15).to_u64(), (o.p[(ba3 + 1) & 511] & 15).to_u64())
+            let s101 = std.simd.f64x4.from_array([a11[q0], a11[q1], a11[q2], a11[q3]]) + std.simd.f64x4.from_array([SLOPES_Y[q0], SLOPES_Y[q1], SLOPES_Y[q2], SLOPES_Y[q3]]) * dy
+            let (r0, r1, r2, r3) = ((o.p[(ab0 + 1) & 511] & 15).to_u64(), (o.p[(ab1 + 1) & 511] & 15).to_u64(), (o.p[(ab2 + 1) & 511] & 15).to_u64(), (o.p[(ab3 + 1) & 511] & 15).to_u64())
+            let s011 = std.simd.f64x4.from_array([a01[r0], a01[r1], a01[r2], a01[r3]]) + std.simd.f64x4.from_array([SLOPES_Y[r0], SLOPES_Y[r1], SLOPES_Y[r2], SLOPES_Y[r3]]) * dy1
+            let (t0, t1, t2, t3) = ((o.p[(bb0 + 1) & 511] & 15).to_u64(), (o.p[(bb1 + 1) & 511] & 15).to_u64(), (o.p[(bb2 + 1) & 511] & 15).to_u64(), (o.p[(bb3 + 1) & 511] & 15).to_u64())
+            let s111 = std.simd.f64x4.from_array([a11[t0], a11[t1], a11[t2], a11[t3]]) + std.simd.f64x4.from_array([SLOPES_Y[t0], SLOPES_Y[t1], SLOPES_Y[t2], SLOPES_Y[t3]]) * dy1
+            let high = mix4(v, mix4(u, s001, s101), mix4(u, s011, s111))
+            mix4(w, low, high) * inv_nv
+        }
+        acc[g] = if add { acc[g] + res } else { res }
+    }
+}
+
 /// The densities of the column at cell (`x`, `z`) of 4 blocks. `i` and `j` are its place in `grid`, two cells from the corner.
+@overflow(wrap)
 pub fn Density.column(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64, i: u64, j: u64, mut out: [f64]) {
     let (scale, depth, all): (f32, f32, f32) = (0.0, 0.0, 0.0)
-    let here = bloodseed.climate.OF[grid.at(i + 2, j + 2).to_u64()].depth
+    let here = BIOME_DEPTH[grid.at(i + 2, j + 2).to_u64() & 255]
     for a in 0..5u64 { for b in 0..5u64 {
-        let c = bloodseed.climate.OF[grid.at(i + a, j + b).to_u64()]
-        let half: f32 = if c.depth > here { 0.5 } else { 1.0 }
-        let w = half * NEAR[b][a] / (c.depth + 2.0)
-        scale += c.scale * w
-        depth += c.depth * w
+        let id = grid.at(i + a, j + b).to_u64() & 255
+        let cd = BIOME_DEPTH[id]
+        let half: f32 = if cd > here { 0.5 } else { 1.0 }
+        let w = half * NEAR[b][a] / (cd + 2.0)
+        scale += BIOME_SCALE[id] * w
+        depth += cd * w
         all += w
     } }
     let lift = (depth / all * 0.5 - 0.125).to_f64() * 0.265625
@@ -57,32 +349,107 @@ pub fn Density.column(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64, i: u
     let rough = g.depth.height((x * 200).to_f64(), (z * 200).to_f64(), 1.0, 0.0)
     let r = (if rough < 0.0 { -rough * 0.3 } else { rough }) * 24.575625 - 2.0
     let bump = if r < 0.0 { r * 0.009486607142857142 } else { std.num.min(r, 1.0) * 0.006640625 }
-    for y in 0..LEVELS {
-        let d = g.noise(x, y.to_i64(), z)
-        let t = 1.0 - y.to_f64() * 2.0 / 32.0 + bump
-        let s = ((t * 1.0 + -0.46875) + lift) * steep
-        d = if s > 0.0 { d + s * 4.0 } else { d + s }
-        // The top of the world fades out.
-        d = bloodseed.noise.mix_inside(-10.0, d, (32.0 - y.to_f64() - 0.0) / 3.0)
-        out[y] = d
-    }
-}
 
-/// The noise at a point: between a low and a high one, where the main noise says.
-fn Density.noise(g: Density, x: i64, y: i64, z: i64) -> f64 {
-    let (low, high, main, n): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 1.0)
-    let (fx, fy, fz) = (x.to_f64(), y.to_f64(), z.to_f64())
-    for k in 0..16u64 {
-        let (a, b, c) = (bloodseed.noise.wrap(fx * ACROSS * n), bloodseed.noise.wrap(fy * ACROSS * n), bloodseed.noise.wrap(fz * ACROSS * n))
-        let step = ACROSS * n
-        low += g.low.list[k].perlin(a, b, c, step, fy * step) / n
-        high += g.high.list[k].perlin(a, b, c, step, fy * step) / n
-        if k < 8 {
-            let up = UP_MAIN * n
-            main += g.main.list[k].perlin(bloodseed.noise.wrap(fx * ACROSS_MAIN * n), bloodseed.noise.wrap(fy * UP_MAIN * n), bloodseed.noise.wrap(fz * ACROSS_MAIN * n), up, fy * up) / n
+    let zero = std.simd.f64x4.splat(0.0)
+    let one = std.simd.f64x4.splat(1.0)
+    let fx = x.to_f64()
+    let fz = z.to_f64()
+
+    // Main noise first, coarse to fine, skipping fine octaves once all four levels in a group are past [-10, 10].
+    let mx_base = fx * ACROSS_MAIN
+    let mz_base = fz * ACROSS_MAIN
+    let parts: [[simd<f64, 4>; 8]; 8] = [[zero; 8]; 8]
+    let msum: [simd<f64, 4>; 8] = [zero; 8]
+    let active: u8 = 0xff
+    let k: u64 = 8
+    while k > 0 && active != 0 {
+        k -= 1
+        let n = SCALES[k]
+        let ax = bloodseed.noise.wrap(mx_base * n)
+        let cz = bloodseed.noise.wrap(mz_base * n)
+        eval_octave_groups(g.octs[32 + k], ax, cz, INV_SCALES[k], active, false, mut parts[k])
+        let thr = std.simd.f64x4.splat(MAIN_THRESH[k])
+        let nthr = std.simd.f64x4.splat(-MAIN_THRESH[k])
+        for grp in 0..8u64 {
+            if ((active >> grp.to_u8()) & 1) == 0 { continue }
+            msum[grp] = msum[grp] + parts[k][grp]
+            if k >= 1 && k <= 6 {
+                let done = (msum[grp] > thr) | (msum[grp] < nthr)
+                if done.all() { active &= ~(1u64 << grp).to_u8() }
+            }
         }
-        n /= 2.0
     }
-    bloodseed.noise.mix_inside(low / 512.0, high / 512.0, (main / 10.0 + 1.0) / 2.0)
-}
 
+    let tv: [simd<f64, 4>; 8] = [zero; 8]
+    let need_low: u8 = 0
+    let need_high: u8 = 0
+    let ten = std.simd.f64x4.splat(10.0)
+    let half = std.simd.f64x4.splat(0.5)
+    let neg1 = std.simd.f64x4.splat(-1.0)
+    let two = std.simd.f64x4.splat(2.0)
+    for grp in 0..8u64 {
+        let t = if ((active >> grp.to_u8()) & 1) == 0 {
+            std.simd.f64x4.select(msum[grp] < zero, neg1, two)
+        } else {
+            let m = (((((((zero + parts[0][grp]) + parts[1][grp]) + parts[2][grp]) + parts[3][grp]) + parts[4][grp]) + parts[5][grp]) + parts[6][grp]) + parts[7][grp]
+            (m / ten + one) * half
+        }
+        tv[grp] = t
+        if (t <= one).any() { need_low |= (1u64 << grp).to_u8() }
+        if (t >= zero).any() { need_high |= (1u64 << grp).to_u8() }
+    }
+
+    // Shared wrapped x and z for low and high octaves.
+    let lx_base = std.simd.f64x4.splat(fx * ACROSS)
+    let lz_base = std.simd.f64x4.splat(fz * ACROSS)
+    let ax_arr: [f64; 16] = [0.0; 16]
+    let cz_arr: [f64; 16] = [0.0; 16]
+    let s: u64 = 0
+    while s < 16 {
+        let sv = std.simd.f64x4.load_slice(SCALES, s)
+        std.simd.f64x4.store_slice(wrap4(lx_base * sv), mut ax_arr, s)
+        std.simd.f64x4.store_slice(wrap4(lz_base * sv), mut cz_arr, s)
+        s += 4
+    }
+
+    let low_acc: [simd<f64, 4>; 8] = [zero; 8]
+    if need_low != 0 {
+        for oct in 0..16u64 {
+            eval_octave_groups(g.octs[oct], ax_arr[oct], cz_arr[oct], INV_SCALES[oct], need_low, true, mut low_acc)
+        }
+    }
+
+    let high_acc: [simd<f64, 4>; 8] = [zero; 8]
+    if need_high != 0 {
+        for oct in 0..16u64 {
+            eval_octave_groups(g.octs[16 + oct], ax_arr[oct], cz_arr[oct], INV_SCALES[oct], need_high, true, mut high_acc)
+        }
+    }
+
+    // Combine low/high, apply height falloff, and top slide (`y = 32` is always `-10.0`).
+    let inv512 = std.simd.f64x4.splat(1.0 / 512.0)
+    let yscale = std.simd.f64x4.splat(2.0 / 32.0)
+    let bump_v = std.simd.f64x4.splat(bump)
+    let off_v = std.simd.f64x4.splat(-0.46875)
+    let lift_v = std.simd.f64x4.splat(lift)
+    let steep_v = std.simd.f64x4.splat(steep)
+    let four = std.simd.f64x4.splat(4.0)
+    for grp in 0..8u64 {
+        let y = grp * 4
+        let la = low_acc[grp] * inv512
+        let hb = high_acc[grp] * inv512
+        let t = tv[grp]
+        let mid = la + t * (hb - la)
+        let d = std.simd.f64x4.select(t < zero, la, std.simd.f64x4.select(t > one, hb, mid))
+        let yv = std.simd.f64x4.load_slice(Y_F64, y)
+        let height_t = one - (yv * std.simd.f64x4.splat(2.0)) * std.simd.f64x4.splat(1.0 / 32.0) + bump_v
+        let sv = ((height_t + off_v) + lift_v) * steep_v
+        let d2 = d + std.simd.f64x4.select(sv > zero, sv * four, sv)
+        std.simd.f64x4.store_slice(d2, mut out, y)
+    }
+    // Top slide only touches `y = 29, 30, 31` (`(32 - y) / 3 <= 1.0`) and sets `y = 32` to `-10.0`.
+    out[29] = bloodseed.noise.mix_inside(-10.0, out[29], (32.0 - 29.0) / 3.0)
+    out[30] = bloodseed.noise.mix_inside(-10.0, out[30], (32.0 - 30.0) / 3.0)
+    out[31] = bloodseed.noise.mix_inside(-10.0, out[31], (32.0 - 31.0) / 3.0)
+    out[32] = -10.0
+}
