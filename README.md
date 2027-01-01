@@ -1,8 +1,9 @@
 ![bloodseed, spelled by nine islands, next to an island in the shape of a drop of blood](docs/header.png)
 
 <p align="center">
-  <b>Finds Minecraft seeds without trying them all.</b><br>
-  Ask for islands, snow, biomes, or land in any shape. Written in <a href="https://blood-lang.org">Blood</a>, for people and their agents.
+  <b>Draw a shape. Get the Minecraft seed.</b><br>
+  Countries, logos, faces, your own name. Can go through all 18 quintillion seeds in under 3 minutes, on 8 CPU threads.<br>
+  Written in <a href="https://blood-lang.org">Blood</a>, for people and their agents.
 </p>
 
 <p align="center">
