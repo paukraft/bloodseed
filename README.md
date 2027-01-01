@@ -12,7 +12,7 @@
 </p>
 
 - **The generator**: exact biome maps for Java Beta 1.8 to 1.17, several times faster than cubiomes.
-- **The worlds**: every block of Java 1.16.5, with caves, ores, trees, villages and all other structures. About 20 times as fast
+- **The worlds**: every block of Java 1.16.5, with caves, ores, trees, villages and all other structures. About 35 times as fast
   as the game, and not one block differs.
 - **The solver**: says which seeds have what you want, without trying them one by one. It can go through all 18 quintillion
   in under 3 minutes on 8 threads.
@@ -62,7 +62,7 @@ can search for anything, such as the world with [the most diamonds lying open in
 
 | | bloodseed | Minecraft's own code | cubiomes |
 |---|---:|---:|---:|
-| A finished chunk of 1.16.5 with everything in it | **0.23 ms** | 4.5 ms (20x) | makes no blocks |
+| A finished chunk of 1.16.5 with everything in it | **0.15 ms** | 5.0 ms (35x) | makes no blocks |
 | All 2^64 seeds with land in 8 given places, 8 threads | **156 s** | 3,800 years | 181 days, with our fastest filter on top |
 | Biome map, 1.6.4 | **21 us** | 270 us (12x) | 168 us (8x) |
 | Biome map, 1.12.2 | **34 us** | 622 us (18x) | 350 us (10x) |
@@ -71,7 +71,7 @@ can search for anything, such as the world with [the most diamonds lying open in
 | Seeds with a mushroom island in one place, per second | **62,300** | 35 (1,800x) | 6,130 (10x), with our filter on top |
 
 <sub>In brackets: how many times faster bloodseed is. One thread where nothing else is said. Medians of nine machines with an AMD EPYC. Years and days are extrapolated. The maps compare
-only biomes. The finished chunk was measured on another machine, with a game that only makes chunks and does not light or save them. Without AVX-512 bloodseed is still 2 to 4 times faster than cubiomes, and goes
+only biomes. The finished chunk is the median of five rounds on another, shared machine, with a game that only makes chunks and does not light or save them. Without AVX-512 bloodseed is still 2 to 4 times faster than cubiomes, and goes
 through all seeds in 218 s. <a href="bench/README.md">Every number, the method, and how to run it yourself</a>.</sub>
 
 **Exact:** 529 million map cells in 15 versions compared with Mojang's own code. None differ. Of whole worlds 624 million

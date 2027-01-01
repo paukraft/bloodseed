@@ -1,9 +1,9 @@
 # Benchmark
 
-Four questions, answered by Mojang's own code, by the seed tools we found, and by bloodseed. This folder is not part of
+Five questions, answered by Mojang's own code, by the seed tools we found, and by bloodseed. This folder is not part of
 the product.
 
-Measured on 1 January 2027 on nine Boat machines at once, one round each: 8 threads of an AMD EPYC with AVX-512, 16 GB,
+A to D were measured on 1 January 2027 on nine Boat machines at once, one round each: 8 threads of an AMD EPYC with AVX-512, 16 GB,
 Ubuntu 24.04. Every number is the median of the nine, and "times faster" is the median of what each machine saw, with the
 lowest and highest in brackets. `results.tsv` has every single number, `machine.txt` the machines. The sources are those of commit 0854bdc.
 gcc 13.3 with `-O3 -march=native`, OpenJDK 11.0.33, Blood 0.0.28 with `BLOOD_CPU=x86-64-v4`. "AVX2" is bloodseed built
@@ -98,6 +98,28 @@ Cell (10,-5). Seeds found per second:
 
 One wanted draw is an easy question: listing its seeds costs almost nothing, and the time goes into checking that there is
 sea around the island. So this is a race of map generators.
+
+## E. Whole chunks of 1.16.5
+
+Four worlds, 32 x 32 chunks each, with everything in them: ground, caves, ores, plants, trees and structures. Measured later
+than the rest, on one shared machine (AMD EPYC 9375F), one thread, five rounds in turns. Time for one finished chunk:
+
+| round | 1 | 2 | 3 | 4 | 5 | median |
+|---|---|---|---|---|---|---|
+| Minecraft's own classes | 5.69 ms | 5.38 ms | 4.95 ms | 5.03 ms | 5.04 ms | 5.04 ms |
+| bloodseed, AVX2 | 0.141 ms | 0.139 ms | 0.182 ms | 0.143 ms | 0.147 ms | 0.143 ms |
+| **bloodseed** | 0.146 ms | 0.148 ms | 0.170 ms | 0.126 ms | 0.121 ms | **0.146 ms** |
+| times faster | 39 | 36 | 29 | 40 | 42 | 35 (of the medians) |
+
+With 64 x 64 chunks bloodseed needs 0.122 ms. The game's classes only make the chunks here: no light, no saving, no server. A
+real server is slower. Java may use more threads for its memory and compiler, bloodseed has only the one. AVX-512 brings
+nothing that can be told apart from the noise here.
+
+Every block is the same: 80 areas at random places in random worlds, 15,273 chunks, one billion blocks, none differs, with and
+without AVX-512. Both sides make the chunks in the same order, because in the game trees and ores can depend on it.
+
+    blood build bloodseed.golden_area.main -o build/area && build/area bench 32
+    java -Xmx6g -cp truth/classes Area bench JAR MAP 32    # see truth/README.md
 
 ## Same answers
 
