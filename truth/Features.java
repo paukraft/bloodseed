@@ -65,6 +65,9 @@ public class Features extends Terrain {
             set(level, "net.minecraft.server.level.ServerLevel", "chunkSource", source);
             set(source, "net.minecraft.server.level.ServerChunkCache", "lightEngine", lightEngine);
             set(level, "net.minecraft.server.level.ServerLevel", "server", server());
+            // Bees ask for these two when they move into their nest.
+            set(level, L + "Level", "random", new Random(0));
+            set(level, L + "Level", "profiler", (java.util.function.Supplier<Object>) () -> { try { return field("net.minecraft.util.profiling.InactiveProfiler", "INSTANCE").get(null); } catch (Exception e) { throw new IllegalStateException(e); } });
             set(region, wr, "level", level);
         }
 
