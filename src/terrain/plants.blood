@@ -1,24 +1,9 @@
 /// Flowers, grass, mushrooms, and what grows in the sea.
 namespace bloodseed.plants
 
-const SIDE: i64 = bloodseed.scene.SIDE
-const BEFORE: i64 = bloodseed.scene.BEFORE
-const LAYER: i64 = bloodseed.scene.LAYER
-const USIDE: u64 = SIDE.to_u64()
-const ULAYER: u64 = LAYER.to_u64()
-const WORLD_LEN: u64 = 256 * ULAYER
-const TOP_LAYER: u64 = 255 * ULAYER
-const TOP_FLOWER: u64 = 254 * ULAYER
-
 const LCG_A: u64 = 0x5deece66d
 const LCG_C: u64 = 11
 const LCG_MASK: u64 = (1 << 48) - 1
-
-const RECIP_3: u64 = (std.u64.MAX / 3) + 1
-const RECIP_5: u64 = (std.u64.MAX / 5) + 1
-const RECIP_7: u64 = (std.u64.MAX / 7) + 1
-const RECIP_10: u64 = (std.u64.MAX / 10) + 1
-const RECIP_12: u64 = (std.u64.MAX / 12) + 1
 
 /// Exact float thresholds for `r.next(24) * 2^-24 < p` as 24-bit integers.
 const F24_005: u64 = 838861
@@ -29,37 +14,17 @@ const F24_025: u64 = 4194304
 const STONE: u16 = bloodseed.states.of("stone")
 const GRASS_BLOCK: u16 = bloodseed.states.of("grass_block[snowy=false]")
 const GRASS_BLOCK_SNOWY: u16 = bloodseed.states.of("grass_block[snowy=true]")
-const DIRT: u16 = bloodseed.states.of("dirt")
-const COARSE_DIRT: u16 = bloodseed.states.of("coarse_dirt")
 const PODZOL: u16 = bloodseed.states.of("podzol[snowy=false]")
-const PODZOL_SNOWY: u16 = bloodseed.states.of("podzol[snowy=true]")
-const MYCELIUM: u16 = bloodseed.states.of("mycelium[snowy=false]")
-const MYCELIUM_SNOWY: u16 = bloodseed.states.of("mycelium[snowy=true]")
-const CRIMSON_NYLIUM: u16 = bloodseed.states.of("crimson_nylium")
-const WARPED_NYLIUM: u16 = bloodseed.states.of("warped_nylium")
 const FARMLAND_FIRST: u16 = bloodseed.states.of("farmland[moisture=0]")
-const FARMLAND_LAST: u16 = bloodseed.states.of("farmland[moisture=7]")
-const SAND: u16 = bloodseed.states.of("sand")
-const RED_SAND: u16 = bloodseed.states.of("red_sand")
-const GRAVEL: u16 = bloodseed.states.of("gravel")
-const TERRACOTTA: u16 = bloodseed.states.of("terracotta")
-const COLOR_TERRACOTTA_FIRST: u16 = bloodseed.states.of("white_terracotta")
-const COLOR_TERRACOTTA_LAST: u16 = bloodseed.states.of("black_terracotta")
 const WATER_FIRST: u16 = bloodseed.states.of("water[level=0]")
-const WATER_LAST: u16 = bloodseed.states.of("water[level=15]")
-const ICE: u16 = bloodseed.states.of("ice")
 const FROSTED_ICE_FIRST: u16 = bloodseed.states.of("frosted_ice[age=0]")
-const FROSTED_ICE_LAST: u16 = bloodseed.states.of("frosted_ice[age=3]")
-const MAGMA_BLOCK: u16 = bloodseed.states.of("magma_block")
 const VOID_AIR: u16 = bloodseed.states.of("void_air")
 
 const DEAD_BUSH: u16 = bloodseed.states.of("dead_bush")
 const BROWN_MUSHROOM: u16 = bloodseed.states.of("brown_mushroom")
 const RED_MUSHROOM: u16 = bloodseed.states.of("red_mushroom")
 const SUGAR_CANE_FIRST: u16 = bloodseed.states.of("sugar_cane[age=0]")
-const SUGAR_CANE_LAST: u16 = bloodseed.states.of("sugar_cane[age=15]")
 const CACTUS_FIRST: u16 = bloodseed.states.of("cactus[age=0]")
-const CACTUS_LAST: u16 = bloodseed.states.of("cactus[age=15]")
 const LILY_PAD: u16 = bloodseed.states.of("lily_pad")
 const PUMPKIN: u16 = bloodseed.states.of("pumpkin")
 const MELON: u16 = bloodseed.states.of("melon")
@@ -68,12 +33,8 @@ const SEAGRASS: u16 = bloodseed.states.of("seagrass")
 const TALL_SEAGRASS_LOWER: u16 = bloodseed.states.of("tall_seagrass[half=lower]")
 const TALL_SEAGRASS_UPPER: u16 = bloodseed.states.of("tall_seagrass[half=upper]")
 const KELP_FIRST: u16 = bloodseed.states.of("kelp[age=0]")
-const KELP_LAST: u16 = bloodseed.states.of("kelp[age=25]")
 const KELP_PLANT: u16 = bloodseed.states.of("kelp_plant")
 
-const BAMBOO_SAPLING: u16 = bloodseed.states.of("bamboo_sapling")
-const BAMBOO_FIRST: u16 = bloodseed.states.of("bamboo[age=0,leaves=none,stage=0]")
-const BAMBOO_LAST: u16 = bloodseed.states.of("bamboo[age=1,leaves=large,stage=1]")
 const BAMBOO_TRUNK: u16 = bloodseed.states.of("bamboo[age=1,leaves=none,stage=0]")
 const BAMBOO_FINAL_LARGE: u16 = bloodseed.states.of("bamboo[age=1,leaves=large,stage=1]")
 const BAMBOO_TOP_LARGE: u16 = bloodseed.states.of("bamboo[age=1,leaves=large,stage=0]")
@@ -106,15 +67,11 @@ const CORALS: [u16; 10] = [
     bloodseed.states.of("brain_coral_fan[waterlogged=true]"), bloodseed.states.of("bubble_coral_fan[waterlogged=true]")
     bloodseed.states.of("fire_coral_fan[waterlogged=true]"), bloodseed.states.of("horn_coral_fan[waterlogged=true]")
 ]
-const CORAL_PLANT_FIRST: u16 = bloodseed.states.of("tube_coral[waterlogged=true]")
-const CORAL_PLANT_LAST: u16 = bloodseed.states.of("horn_coral[waterlogged=false]")
-const CORAL_FAN_FIRST: u16 = bloodseed.states.of("tube_coral_fan[waterlogged=true]")
-const CORAL_FAN_LAST: u16 = bloodseed.states.of("horn_coral_fan[waterlogged=false]")
 
 /// Horizontal directions in the game's plane order: north, east, south, west.
 const HORIZ_DX: [i64; 4] = [0, 1, 0, -1]
 const HORIZ_DZ: [i64; 4] = [-1, 0, 1, 0]
-const HORIZ_OFF: [i64; 4] = [-SIDE, 1, SIDE, -1]
+const HORIZ_OFF: [i64; 4] = [-bloodseed.scene.SIDE, 1, bloodseed.scene.SIDE, -1]
 
 /// Wall coral fans by kind (tube, brain, bubble, fire, horn) and horizontal direction (north, east, south, west).
 const WALL_CORALS: [[u16; 4]; 5] = [
@@ -126,54 +83,49 @@ const WALL_CORALS: [[u16; 4]; 5] = [
 ]
 
 /// Bit flags per block state for what can stand where.
-const F_REPL: u16 = 1
-const F_BUSH: u16 = 2
-const F_GRASS: u16 = 4
-const F_MUSH: u16 = 8
-const F_DEAD: u16 = 16
-const F_BAMBOO: u16 = 32
-const F_SUGAR: u16 = 64
-const F_CACTUS: u16 = 128
-const F_LILY: u16 = 256
-const F_SEAGRASS: u16 = 512
-const F_KELP_PLANT: u16 = 1024
-const F_KELP_TOP: u16 = 2048
-const F_CORAL_IN: u16 = 4096
-const F_CACTUS_SIDE: u16 = 8192
-const F_WET: u16 = 16384
-const F_STURDY_UP: u16 = 32768
+const F_REPL: u16 = 1; const F_BUSH: u16 = 2; const F_GRASS: u16 = 4; const F_MUSH: u16 = 8
+const F_DEAD: u16 = 16; const F_BAMBOO: u16 = 32; const F_SUGAR: u16 = 64; const F_CACTUS: u16 = 128
+const F_LILY: u16 = 256; const F_SEAGRASS: u16 = 512; const F_KELP_PLANT: u16 = 1024; const F_KELP_TOP: u16 = 2048
+const F_CORAL_IN: u16 = 4096; const F_CACTUS_SIDE: u16 = 8192; const F_WET: u16 = 16384; const F_STURDY_UP: u16 = 32768
 
 const FLAGS: [u16; 65536] = build_flags()
 
 fn build_flags() -> [u16; 65536] {
+    let (dirt_s, coarse, podzol_s) = (bloodseed.states.of("dirt"), bloodseed.states.of("coarse_dirt"), bloodseed.states.of("podzol[snowy=true]"))
+    let (myc, myc_s, crim, warp) = (bloodseed.states.of("mycelium[snowy=false]"), bloodseed.states.of("mycelium[snowy=true]"), bloodseed.states.of("crimson_nylium"), bloodseed.states.of("warped_nylium"))
+    let (sand_s, red_sand, gravel, terra) = (bloodseed.states.of("sand"), bloodseed.states.of("red_sand"), bloodseed.states.of("gravel"), bloodseed.states.of("terracotta"))
+    let (cterra_lo, cterra_hi, water_hi) = (bloodseed.states.of("white_terracotta"), bloodseed.states.of("black_terracotta"), bloodseed.states.of("water[level=15]"))
+    let (ice, fice_hi, magma, farm_hi) = (bloodseed.states.of("ice"), bloodseed.states.of("frosted_ice[age=3]"), bloodseed.states.of("magma_block"), bloodseed.states.of("farmland[moisture=7]"))
+    let (cane_hi, cactus_hi, kelp_hi) = (bloodseed.states.of("sugar_cane[age=15]"), bloodseed.states.of("cactus[age=15]"), bloodseed.states.of("kelp[age=25]"))
+    let (b_sap, b_lo, b_hi) = (bloodseed.states.of("bamboo_sapling"), bloodseed.states.of("bamboo[age=0,leaves=none,stage=0]"), bloodseed.states.of("bamboo[age=1,leaves=large,stage=1]"))
+    let (cp_lo, cp_hi, cf_lo, cf_hi) = (bloodseed.states.of("tube_coral[waterlogged=true]"), bloodseed.states.of("horn_coral[waterlogged=false]"), bloodseed.states.of("tube_coral_fan[waterlogged=true]"), bloodseed.states.of("horn_coral_fan[waterlogged=false]"))
+
     let t: [u16; 65536] = [0; 65536]
     for i in 0..bloodseed.states.COUNT {
         let st = i.to_u16()
         let b = bloodseed.states.BITS[i]
         let f: u16 = 0
         if b & (bloodseed.states.AIR | bloodseed.states.REPLACEABLE) != 0 { f |= F_REPL }
-        let dirt = st == DIRT || st == GRASS_BLOCK || st == GRASS_BLOCK_SNOWY || st == COARSE_DIRT || st == PODZOL || st == PODZOL_SNOWY
-        let mush = st == MYCELIUM || st == MYCELIUM_SNOWY || st == PODZOL || st == PODZOL_SNOWY || st == CRIMSON_NYLIUM || st == WARPED_NYLIUM
-        let sand = st == SAND || st == RED_SAND
-        let water = st >= WATER_FIRST && st <= WATER_LAST
-        let kelp = st >= KELP_FIRST && st <= KELP_LAST
-        let frosted = st >= FROSTED_ICE_FIRST && st <= FROSTED_ICE_LAST
+        let dirt = st == dirt_s || st == GRASS_BLOCK || st == GRASS_BLOCK_SNOWY || st == coarse || st == PODZOL || st == podzol_s
+        let mush = st == myc || st == myc_s || st == PODZOL || st == podzol_s || st == crim || st == warp
+        let sand = st == sand_s || st == red_sand
+        let kelp = st >= KELP_FIRST && st <= kelp_hi
         if st == GRASS_BLOCK || st == GRASS_BLOCK_SNOWY { f |= F_GRASS }
         if dirt { f |= F_BUSH | F_SUGAR | F_BAMBOO }
-        if st >= FARMLAND_FIRST && st <= FARMLAND_LAST { f |= F_BUSH }
+        if st >= FARMLAND_FIRST && st <= farm_hi { f |= F_BUSH }
         if mush { f |= F_MUSH }
-        if sand || st == TERRACOTTA || (st >= COLOR_TERRACOTTA_FIRST && st <= COLOR_TERRACOTTA_LAST) || st == DIRT || st == COARSE_DIRT || st == PODZOL || st == PODZOL_SNOWY { f |= F_DEAD }
-        if st == MYCELIUM || st == MYCELIUM_SNOWY || sand || st == GRAVEL || st == BAMBOO_SAPLING || (st >= BAMBOO_FIRST && st <= BAMBOO_LAST) { f |= F_BAMBOO }
+        if sand || st == terra || (st >= cterra_lo && st <= cterra_hi) || st == dirt_s || st == coarse || st == PODZOL || st == podzol_s { f |= F_DEAD }
+        if st == myc || st == myc_s || sand || st == gravel || st == b_sap || (st >= b_lo && st <= b_hi) { f |= F_BAMBOO }
         if sand { f |= F_SUGAR | F_CACTUS }
-        if st >= SUGAR_CANE_FIRST && st <= SUGAR_CANE_LAST { f |= F_SUGAR }
-        if st >= CACTUS_FIRST && st <= CACTUS_LAST { f |= F_CACTUS }
-        if (b & bloodseed.states.WET != 0 && b & bloodseed.states.SOURCE != 0) || st == ICE || frosted { f |= F_LILY }
+        if st >= SUGAR_CANE_FIRST && st <= cane_hi { f |= F_SUGAR }
+        if st >= CACTUS_FIRST && st <= cactus_hi { f |= F_CACTUS }
+        if (b & bloodseed.states.WET != 0 && b & bloodseed.states.SOURCE != 0) || st == ice || (st >= FROSTED_ICE_FIRST && st <= fice_hi) { f |= F_LILY }
         let sturdy_up = b & bloodseed.states.STURDY_UP != 0
         if sturdy_up { f |= F_STURDY_UP }
-        if sturdy_up && st != MAGMA_BLOCK { f |= F_SEAGRASS }
+        if sturdy_up && st != magma { f |= F_SEAGRASS }
         if sturdy_up || kelp || st == KELP_PLANT { f |= F_KELP_PLANT }
-        if (sturdy_up || st == KELP_PLANT) && st != MAGMA_BLOCK && !kelp { f |= F_KELP_TOP }
-        if water || (st >= CORAL_PLANT_FIRST && st <= CORAL_PLANT_LAST) || (st >= CORAL_FAN_FIRST && st <= CORAL_FAN_LAST) { f |= F_CORAL_IN }
+        if (sturdy_up || st == KELP_PLANT) && st != magma && !kelp { f |= F_KELP_TOP }
+        if (st >= WATER_FIRST && st <= water_hi) || (st >= cp_lo && st <= cp_hi) || (st >= cf_lo && st <= cf_hi) { f |= F_CORAL_IN }
         if b & (bloodseed.states.SOLID | bloodseed.states.LAVA) != 0 { f |= F_CACTUS_SIDE }
         if b & bloodseed.states.WET != 0 { f |= F_WET }
         t[i] = f
@@ -181,124 +133,59 @@ fn build_flags() -> [u16; 65536] {
     t
 }
 
-@overflow(wrap)
-fn lcg_skip(n: u64) -> (u64, u64) {
-    let (mul, add, by, to): (u64, u64, u64, u64) = (1, 0, LCG_A, LCG_C)
-    let left = n
-    while left > 0 {
-        if left & 1 == 1 {
-            mul = (mul * by) & LCG_MASK
-            add = (add * by + to) & LCG_MASK
-        }
-        to = ((by + 1) * to) & LCG_MASK
-        by = (by * by) & LCG_MASK
-        left >>= 1
-    }
-    (mul, add)
-}
+const STEP1: (u64, u64) = bloodseed.noise.lcg_step(1)
+const STEP2: (u64, u64) = bloodseed.noise.lcg_step(2)
+const STEP3: (u64, u64) = bloodseed.noise.lcg_step(3)
+const STEP48: (u64, u64) = bloodseed.noise.lcg_step(48)
+const SKIP_192: (u64, u64) = bloodseed.noise.lcg_step(192)
+const SKIP_384: (u64, u64) = bloodseed.noise.lcg_step(384)
+const SKIP_768: (u64, u64) = bloodseed.noise.lcg_step(768)
 
-const STEP1: (u64, u64) = lcg_skip(1)
-const STEP2: (u64, u64) = lcg_skip(2)
-const STEP3: (u64, u64) = lcg_skip(3)
-const STEP5: (u64, u64) = lcg_skip(5)
-const STEP48: (u64, u64) = lcg_skip(48)
-const SKIP_768: (u64, u64) = lcg_skip(768)
+/// Stride-6 jump vectors for 8 parallel patch tries.
+const SOA6_A: simd<u64, 8> = lcg_stride6(false)
+const SOA6_C: simd<u64, 8> = lcg_stride6(true)
 
-/// SIMD LCG jump tables for vectorised 8-try patch searches and sea pickles.
-const JUMP_A: simd<u64, 8> = lcg_vec(1, false)
-const JUMP_C: simd<u64, 8> = lcg_vec(1, true)
-const SOA6_A: simd<u64, 8> = lcg_vec(6, false)
-const SOA6_C: simd<u64, 8> = lcg_vec(6, true)
-const SHIFT_884: simd<u64, 8> = std.simd.u64x8.from_array([45, 45, 45, 45, 46, 0, 0, 0])
-
-fn lcg_vec(stride: u64, add: bool) -> simd<u64, 8> {
+fn lcg_stride6(add: bool) -> simd<u64, 8> {
     let v: [u64; 8] = [0; 8]
-    for k in 0..8u64 {
-        let p = lcg_skip(k * stride + 1)
-        v[k] = if add { p.1 } else { p.0 }
-    }
+    for k in 0..8u64 { let p = bloodseed.noise.lcg_step(k * 6 + 1); v[k] = if add { p.1 } else { p.0 } }
     std.simd.u64x8.from_array(v)
 }
 
 @inline(always) @overflow(wrap)
-fn step_pow2(mut st: u64, shift: u64) -> i64 {
-    st = (st * LCG_A + LCG_C) & LCG_MASK
-    (st >> shift).to_i64()
-}
-
-@inline(always) @overflow(wrap)
-fn step_float(mut st: u64) -> f32 {
-    st = (st * LCG_A + LCG_C) & LCG_MASK
-    (st >> 24).to_u32().to_i32().to_f32() * 5.9604645e-8
-}
-
-@inline(always) @overflow(wrap)
-fn step_f24_lt(mut st: u64, limit: u64) -> bool {
-    st = (st * LCG_A + LCG_C) & LCG_MASK
-    (st >> 24) < limit
-}
-
-@cold @overflow(wrap)
-fn below_small_slow(state: u64, n: u32) -> (u64, i64) {
-    let s = state
-    loop {
-        s = (s * LCG_A + LCG_C) & LCG_MASK
-        let bits = (s >> 17).to_u32()
-        let v = bits % n
-        if (bits - v).to_i32() + (n.to_i32() - 1) >= 0 { return (s, v.to_i64()) }
-    }
-}
-
-@inline(always) @overflow(wrap)
-fn step_small(mut st: u64, n: u32, recip: u64) -> i64 {
-    st = (st * LCG_A + LCG_C) & LCG_MASK
-    let b = st >> 17
-    let base = std.u64.mul_hi(b, recip).to_u32() * n
-    if base > 0x8000_0000u32 - n {
-        let (ns, out) = below_small_slow(st, n)
-        st = ns
-        return out
-    }
-    (b.to_u32() - base).to_i64()
+fn f24_lt(mut r: bloodseed.java_random.Random, limit: u64) -> bool {
+    r.state = (r.state * LCG_A + LCG_C) & LCG_MASK
+    (r.state >> 24) < limit
 }
 
 @inline(always) @overflow(wrap)
 fn is_air(st: u16) -> bool { st == 0 || (st - VOID_AIR) <= 1 }
-
 @inline(always) @overflow(wrap)
 fn is_water(st: u16) -> bool { (st - WATER_FIRST) <= 15 }
-
 @inline(always) @overflow(wrap)
 fn is_dirt(st: u16) -> bool { (st - GRASS_BLOCK_SNOWY) <= 5 }
-
 @inline(always) @overflow(wrap)
 fn is_bush_ground(st: u16) -> bool { (st - GRASS_BLOCK_SNOWY) <= 5 || (st - FARMLAND_FIRST) <= 7 }
-
 @inline(always) @overflow(wrap)
 fn is_sugar_cane(st: u16) -> bool { (st - SUGAR_CANE_FIRST) <= 15 }
-
 @inline(always) @overflow(wrap)
 fn is_frosted_ice(st: u16) -> bool { (st - FROSTED_ICE_FIRST) <= 3 }
 
-/// Returns true when `(x, z)` has at least `m` columns of room to every edge of the scene.
+/// Returns true when `(x, z)` keeps at least `m` blocks of room inside the 3x3 chunk window around the middle chunk.
 @inline(always) @overflow(wrap)
 fn has_margin(x: i64, z: i64, m: i64) -> bool {
-    let span = (SIDE - 2 * m).to_u64()
-    (x + BEFORE - m).to_u64() < span && (z + BEFORE - m).to_u64() < span
+    let span = (32 + bloodseed.scene.BEFORE - 2 * m).to_u64()
+    (x + bloodseed.scene.BEFORE - m).to_u64() < span && (z + bloodseed.scene.BEFORE - m).to_u64() < span
 }
 
 /// Picks the block state for a patch at world coordinates `(wx, wz)`.
-@overflow(wrap)
+@inline(never) @overflow(wrap)
 fn pick_state(src: bloodseed.plans.Source, mut turned: bool, info: bloodseed.noise.Octaves, mut r: bloodseed.java_random.Random, wx: i64, wz: i64) -> u16 {
     match src {
         .One { state } => state
         .Two { first, weight, second, other } => {
             // The draws go to the list as it stands, and the smaller one comes first from now on.
             let (one, two) = if turned { ((second, other), (first, weight)) } else { ((first, weight), (second, other)) }
-            let st = r.state
-            let f0 = step_float(mut st).to_f64()
-            let f1 = step_float(mut st).to_f64()
-            r.state = st
+            let (f0, f1) = (r.float().to_f64(), r.float().to_f64())
             let swap = if one.1 == 2 && two.1 == 1 { f0 < f1 * f1 }
                 else if one.1 == 1 && two.1 == 2 { f0 * f0 < f1 }
                 else if one.1 == 1 && two.1 == 4 { f0 * f0 < std.f64.sqrt(f1) }
@@ -312,16 +199,9 @@ fn pick_state(src: bloodseed.plans.Source, mut turned: bool, info: bloodseed.noi
         }
         .Plains => {
             let v = info.simplex(wx.to_f64() / 200.0, wz.to_f64() / 200.0, false)
-            let st = r.state
-            let out = if v < -0.8 {
-                PLAINS_TULIPS[step_pow2(mut st, 46).to_u64()]
-            } else if step_small(mut st, 3, RECIP_3) > 0 {
-                PLAINS_OTHER[step_pow2(mut st, 46).to_u64()]
-            } else {
-                DANDELION
-            }
-            r.state = st
-            out
+            if v < -0.8 { PLAINS_TULIPS[r.below(4).to_u64()] }
+            else if r.below(3) > 0 { PLAINS_OTHER[r.below(4).to_u64()] }
+            else { DANDELION }
         }
         .Forest => {
             let v = std.f64.clamp((1.0 + info.simplex(wx.to_f64() / 48.0, wz.to_f64() / 48.0, false)) / 2.0, 0.0, 0.9999)
@@ -334,30 +214,21 @@ fn pick_state(src: bloodseed.plans.Source, mut turned: bool, info: bloodseed.noi
 @derive(Copy, Eq)
 enum SearchKind { Pow2, Flower, Cane }
 
-/// Computes 8 relative `(dx, dy, dz)` offsets for one SoA batch and returns the 6th-draw state vector.
+/// Computes 8 relative `(dx, dy, dz)` offsets for one batch and returns the 6th-draw state vector.
 @inline(always) @overflow(wrap)
 fn step_batch(kind: SearchKind, v0: simd<u64, 8>, mut bmax: simd<u64, 8>) -> (simd<u64, 8>, simd<u64, 8>, simd<u64, 8>, simd<u64, 8>) {
-    let a1 = std.simd.u64x8.splat(STEP1.0)
-    let c1 = std.simd.u64x8.splat(STEP1.1)
+    let (a1, c1) = (std.simd.u64x8.splat(STEP1.0), std.simd.u64x8.splat(STEP1.1))
     let v1 = v0 * a1 + c1
     match kind {
         .Pow2 => {
-            let a2 = std.simd.u64x8.splat(STEP2.0)
-            let c2 = std.simd.u64x8.splat(STEP2.1)
-            let v2 = v0 * a2 + c2
-            let v3 = v2 * a1 + c1
-            let v4 = v2 * a2 + c2
-            let v5 = v4 * a1 + c1
+            let (a2, c2) = (std.simd.u64x8.splat(STEP2.0), std.simd.u64x8.splat(STEP2.1))
+            let v2 = v0 * a2 + c2; let v3 = v2 * a1 + c1; let v4 = v2 * a2 + c2; let v5 = v4 * a1 + c1
             let (s45, s46, m7, m3) = (std.simd.u64x8.splat(45), std.simd.u64x8.splat(46), std.simd.u64x8.splat(7), std.simd.u64x8.splat(3))
             (v5, ((v0 >> s45) & m7) - ((v1 >> s45) & m7), ((v2 >> s46) & m3) - ((v3 >> s46) & m3), ((v4 >> s45) & m7) - ((v5 >> s45) & m7))
         }
         .Flower => {
-            let a2 = std.simd.u64x8.splat(STEP2.0)
-            let c2 = std.simd.u64x8.splat(STEP2.1)
-            let v2 = v0 * a2 + c2
-            let v3 = v2 * a1 + c1
-            let v4 = v2 * a2 + c2
-            let v5 = v4 * a1 + c1
+            let (a2, c2) = (std.simd.u64x8.splat(STEP2.0), std.simd.u64x8.splat(STEP2.1))
+            let v2 = v0 * a2 + c2; let v3 = v2 * a1 + c1; let v4 = v2 * a2 + c2; let v5 = v4 * a1 + c1
             let (s17, s33, s34, m31) = (std.simd.u64x8.splat(17), std.simd.u64x8.splat(33), std.simd.u64x8.splat(34), std.simd.u64x8.splat(0x7fffffff))
             let (mag7, mag3) = (std.simd.u64x8.splat(2454267027), std.simd.u64x8.splat(2863311531))
             let (b0, b1, b2, b3, b4, b5) = ((v0 >> s17) & m31, (v1 >> s17) & m31, (v2 >> s17) & m31, (v3 >> s17) & m31, (v4 >> s17) & m31, (v5 >> s17) & m31)
@@ -380,110 +251,116 @@ fn step_batch(kind: SearchKind, v0: simd<u64, 8>, mut bmax: simd<u64, 8>) -> (si
     }
 }
 
-/// Checks whether a candidate position (given by the index `bidx` of the block below it) can hold the plant.
+/// Checks whether a candidate position (given by the index `bidx` of the block below it in `window`) can hold the plant.
 @inline(always) @overflow(wrap)
-fn cell_ok(kind: SearchKind, blocks: [u16], bidx: u64, below_mask: u16, not_on: u16, replaces: bool) -> bool requires blocks.len() >= WORLD_LEN {
+fn cell_ok(kind: SearchKind, blocks: [u16], bidx: u64, max_bidx: u64, below_mask: u16, not_on: u16, replaces: bool) -> bool {
+    let side = bloodseed.scene.SIDE.to_u64()
+    let layer = bloodseed.scene.LAYER.to_u64()
     match kind {
         .Pow2 => {
-            if bidx >= TOP_LAYER { return false }
-            let cur = blocks[bidx + ULAYER]
+            if bidx >= max_bidx { return false }
+            let cur = blocks[bidx + layer]
             if replaces { if FLAGS[cur.to_u64()] & F_REPL == 0 { return false } } else if !is_air(cur) { return false }
             let bel = blocks[bidx]
             FLAGS[bel.to_u64()] & below_mask != 0 && bel != not_on
         }
-        .Flower => bidx < TOP_FLOWER && is_air(blocks[bidx + ULAYER]) && is_bush_ground(blocks[bidx])
+        .Flower => bidx < max_bidx && is_air(blocks[bidx + layer]) && is_bush_ground(blocks[bidx])
         .Cane => {
-            if bidx < USIDE || bidx >= TOP_LAYER - USIDE || !is_air(blocks[bidx + ULAYER]) { return false }
+            if bidx < side || bidx >= max_bidx || !is_air(blocks[bidx + layer]) { return false }
             if FLAGS[blocks[bidx].to_u64()] & F_SUGAR == 0 { return false }
-            let w = FLAGS[blocks[bidx - 1].to_u64()] | FLAGS[blocks[bidx + 1].to_u64()]
-                | FLAGS[blocks[bidx - USIDE].to_u64()] | FLAGS[blocks[bidx + USIDE].to_u64()]
-            w & F_WET != 0
+            (FLAGS[blocks[bidx - 1].to_u64()] | FLAGS[blocks[bidx + 1].to_u64()]
+                | FLAGS[blocks[bidx - side].to_u64()] | FLAGS[blocks[bidx + side].to_u64()]) & F_WET != 0
         }
     }
 }
 
-/// Unified 8-wide SoA patch search in ground or sky mode.
-/// Returns the number of matching cells in `hits`, or `u64.MAX` when the caller must run `patch_general` (leaving `r.state` unchanged).
+/// Probes `lanes` entries of one 8-try batch in sky or ground mode; returns true only when a cane hit requests fallback.
+@inline(always) @overflow(wrap)
+fn probe_lanes(
+    kind: SearchKind, sky: bool, lanes: u64,
+    dx: simd<u64, 8>, dy: simd<u64, 8>, dz: simd<u64, 8>,
+    blocks: [u16], tops: [u16], max_bidx: u64,
+    base_v: simd<u64, 8>, col_v: simd<u64, 8>, yv: simd<u64, 8>, oy: i64,
+    below_mask: u16, not_on: u16, replaces: bool, mut hits: [u32; 64], mut nhits: u64
+) -> bool {
+    let (c_side, c_layer) = (std.simd.u64x8.splat(bloodseed.scene.SIDE.to_u64()), std.simd.u64x8.splat(bloodseed.scene.LAYER.to_u64()))
+    let layer = bloodseed.scene.LAYER.to_u64()
+    if sky {
+        let cols = (col_v + dz * c_side + dx).to_array()
+        let tys = if kind == .Cane { [oy.to_u64(); 8] } else { (yv + dy).to_array() }
+        for lane in 0..lanes {
+            let col = cols[lane]
+            let ty = if kind == .Cane { oy } else { tys[lane].to_i64() }
+            if col < layer && ty <= tops[col].to_i64() {
+                let bidx = (ty - 1).to_u64() * layer + col
+                if cell_ok(kind, blocks, bidx, max_bidx, below_mask, not_on, replaces) {
+                    if kind == .Cane { return true }
+                    hits[nhits & 63] = (bidx + layer).to_u32(); nhits += 1
+                }
+            }
+        }
+    } else {
+        let bidxs = (base_v + (if kind == .Cane { std.simd.u64x8.splat(0) } else { dy * c_layer }) + dz * c_side + dx).to_array()
+        for lane in 0..lanes {
+            let bidx = bidxs[lane]
+            if cell_ok(kind, blocks, bidx, max_bidx, below_mask, not_on, replaces) {
+                if kind == .Cane { return true }
+                hits[nhits & 63] = (bidx + layer).to_u32(); nhits += 1
+            }
+        }
+    }
+    false
+}
+
+/// Returns true when every column in `[x - 7 ..= x + 7] x [z - 7 ..= z + 7]` has surface height `< limit`.
+@inline(never) @overflow(wrap)
+fn box_below(tops: [u16], x: i64, z: i64, limit: i64) -> bool {
+    if limit > 256 { return true }
+    let side = bloodseed.scene.SIDE.to_u64()
+    let col0 = bloodseed.scene.column(x - 7, z - 7)
+    if col0 + 14 * side + 16 > tops.len() { return false }
+    let hi = std.simd.u16x16.splat(0)
+    for dz in 0..15u64 {
+        let row = std.simd.u16x16.load_slice(tops, col0 + dz * side)
+        hi = std.simd.u16x16.select(row > hi, row, hi)
+    }
+    (std.simd.boolx16.bitmask(hi >= std.simd.u16x16.splat(limit.to_u16())) & 0x7fff) == 0
+}
+
+/// Unified 8-wide patch search in ground or sky mode.
+/// Returns hit count in `hits`, or `u64.MAX` to fall back to `patch_general` (leaving `r.state` unchanged).
 @inline(always) @overflow(wrap)
 fn search_patch(
-    kind: SearchKind, sky: bool,
-    below_mask: u16, not_on: u16, replaces: bool, tries: i32,
+    kind: SearchKind, sky: bool, below_mask: u16, not_on: u16, replaces: bool, tries: i32,
     s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random,
     x: i64, oy: i64, z: i64, mut hits: [u32; 64]
 ) -> u64 {
-    let blocks: [u16] = s.window()
-    if blocks.len() < WORLD_LEN { return 0 }
+    let layer = bloodseed.scene.LAYER.to_u64()
+    let blocks = s.window()
+    let tops = if sky { s.tops(.Surface) } else { blocks[0..0] }
+    if blocks.len() < bloodseed.scene.WORLD || (sky && tops.len() < layer) { return 0 }
+    let max_bidx = if kind == .Flower { 254 * layer } else { bloodseed.scene.WORLD - layer }
     let (a48, c48) = (std.simd.u64x8.splat(STEP48.0), std.simd.u64x8.splat(STEP48.1))
-    let (c_side, c_layer) = (std.simd.u64x8.splat(USIDE), std.simd.u64x8.splat(ULAYER))
-    let base_v = std.simd.u64x8.splat(bloodseed.scene.at(x, oy, z) - ULAYER)
-    let (xv, yv, zv) = (std.simd.u64x8.splat(x.to_u64()), std.simd.u64x8.splat(oy.to_u64()), std.simd.u64x8.splat(z.to_u64()))
+    let base_v = std.simd.u64x8.splat(bloodseed.scene.at(x, oy, z) - layer)
+    let col_v = std.simd.u64x8.splat(bloodseed.scene.column(x, z))
+    let yv = std.simd.u64x8.splat(oy.to_u64())
     let v0 = std.simd.u64x8.splat(r.state) * SOA6_A + SOA6_C
     let bmax = std.simd.u64x8.splat(0)
     let nhits: u64 = 0
     let final_st = r.state
-    let full = tries >> 3
-    for _ in 0..full {
+    for _ in 0..tries >> 3 {
         let (v5, dx, dy, dz) = step_batch(kind, v0, mut bmax)
         final_st = v5.lane(7) & LCG_MASK
         v0 = v0 * a48 + c48
-        if sky {
-            let txs = (xv + dx).to_array()
-            let tzs = (zv + dz).to_array()
-            let tys = if kind == .Cane { [oy.to_u64(); 8] } else { (yv + dy).to_array() }
-            for lane in 0..8u64 {
-                let (tx, tz) = (txs[lane].to_i64(), tzs[lane].to_i64())
-                let ty = if kind == .Cane { oy } else { tys[lane].to_i64() }
-                if ty <= s.height(.Surface, tx, tz) {
-                    let bidx = bloodseed.scene.at(tx, ty, tz) - ULAYER
-                    if cell_ok(kind, blocks, bidx, below_mask, not_on, replaces) {
-                        if kind == .Cane { return std.u64.MAX }
-                        hits[nhits] = (bidx + ULAYER).to_u32()
-                        nhits += 1
-                    }
-                }
-            }
-        } else {
-            let bidxs = (base_v + (if kind == .Cane { std.simd.u64x8.splat(0) } else { dy * c_layer }) + dz * c_side + dx).to_array()
-            for lane in 0..8u64 {
-                let bidx = bidxs[lane]
-                if cell_ok(kind, blocks, bidx, below_mask, not_on, replaces) {
-                    if kind == .Cane { return std.u64.MAX }
-                    hits[nhits] = (bidx + ULAYER).to_u32()
-                    nhits += 1
-                }
-            }
+        if probe_lanes(kind, sky, 8, dx, dy, dz, blocks, tops, max_bidx, base_v, col_v, yv, oy, below_mask, not_on, replaces, mut hits, mut nhits) {
+            return std.u64.MAX
         }
     }
-    let rem = (tries & 7).to_u64()
-    if rem > 0 {
-        let (v5, dx, dy, dz) = step_batch(kind, v0, mut bmax)
-        final_st = v5.lane(rem - 1) & LCG_MASK
-        if sky {
-            let txs = (xv + dx).to_array()
-            let tzs = (zv + dz).to_array()
-            let tys = if kind == .Cane { [oy.to_u64(); 8] } else { (yv + dy).to_array() }
-            for lane in 0..rem {
-                let (tx, tz) = (txs[lane].to_i64(), tzs[lane].to_i64())
-                let ty = if kind == .Cane { oy } else { tys[lane].to_i64() }
-                if ty <= s.height(.Surface, tx, tz) {
-                    let bidx = bloodseed.scene.at(tx, ty, tz) - ULAYER
-                    if cell_ok(kind, blocks, bidx, below_mask, not_on, replaces) {
-                        if kind == .Cane { return std.u64.MAX }
-                        hits[nhits] = (bidx + ULAYER).to_u32()
-                        nhits += 1
-                    }
-                }
-            }
-        } else {
-            let bidxs = (base_v + (if kind == .Cane { std.simd.u64x8.splat(0) } else { dy * c_layer }) + dz * c_side + dx).to_array()
-            for lane in 0..rem {
-                let bidx = bidxs[lane]
-                if cell_ok(kind, blocks, bidx, below_mask, not_on, replaces) {
-                    if kind == .Cane { return std.u64.MAX }
-                    hits[nhits] = (bidx + ULAYER).to_u32()
-                    nhits += 1
-                }
-            }
+    if kind == .Cane {
+        let (v5, dx, dy, dz) = step_batch(.Cane, v0, mut bmax)
+        final_st = v5.lane(3) & LCG_MASK
+        if probe_lanes(.Cane, sky, 4, dx, dy, dz, blocks, tops, max_bidx, base_v, col_v, yv, oy, below_mask, not_on, replaces, mut hits, mut nhits) {
+            return std.u64.MAX
         }
     }
     let lim = if kind == .Flower { 0x7ffffffeu64 } else { 0x7ffffffdu64 }
@@ -493,66 +370,58 @@ fn search_patch(
 }
 
 /// Places collected single or double plants after a read-only patch search.
-@inline(always) @overflow(wrap)
-fn place_hits(state: u16, dbl: bool, mut s: bloodseed.scene.Scene, hits: [u32; 64], nhits: u64) -> bool {
-    if nhits == 0 { return false }
+@inline(never) @overflow(wrap)
+fn place_hits(state: u16, dbl: bool, mut s: bloodseed.scene.Scene, hits: [u32]) -> bool {
+    let layer = bloodseed.scene.LAYER.to_u64()
     if dbl {
-        for k in 0..nhits {
+        for k in 0..hits.len() {
             let idx = hits[k].to_u64()
-            if k > 0 && (!is_air(s.window()[idx]) || !is_bush_ground(s.window()[idx - ULAYER])) { continue }
+            if k > 0 { let win = s.window(); if !is_air(win[idx]) || !is_bush_ground(win[idx - layer]) { continue } }
             let (tx, ty, tz) = bloodseed.scene.place(idx)
-            s.set(tx, ty, tz, state)
-            s.set(tx, ty + 1, tz, state - 1)
+            s.set(tx, ty, tz, state); s.set(tx, ty + 1, tz, state - 1)
         }
     } else {
-        for k in 0..nhits {
-            let (tx, ty, tz) = bloodseed.scene.place(hits[k].to_u64())
-            s.set(tx, ty, tz, state)
-        }
+        for k in 0..hits.len() { let (tx, ty, tz) = bloodseed.scene.place(hits[k].to_u64()); s.set(tx, ty, tz, state) }
     }
     true
 }
 
 @inline(never) @overflow(wrap)
-fn run_pow2(state: u16, below_mask: u16, not_on: u16, replaces: bool, dbl: bool, tries: i32, falls: bool, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    let oy = if falls { s.height(.OldSurface, x, z) } else { y }
-    if oy + 3 <= 0 {
-        let (a, c) = lcg_skip((tries * 6).to_u64())
-        r.state = (r.state * a + c) & LCG_MASK
-        return false
-    }
+fn scan_pow2_ground(state: u16, dbl: bool, below_mask: u16, not_on: u16, replaces: bool, tries: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, oy: i64, z: i64) -> bool {
     let hits: [u32; 64] = [0; 64]
-    let nhits = if !falls && s.height(.Surface, x, z) < oy - 3 {
-        search_patch(.Pow2, true, below_mask, not_on, replaces, tries, s, mut r, x, oy, z, mut hits)
-    } else {
-        search_patch(.Pow2, false, below_mask, not_on, replaces, tries, s, mut r, x, oy, z, mut hits)
-    }
-    place_hits(state, dbl, mut s, hits, nhits)
+    let n = search_patch(.Pow2, false, below_mask, not_on, replaces, tries, s, mut r, x, oy, z, mut hits)
+    n > 0 && place_hits(state, dbl, mut s, hits[0..n])
 }
-
 @inline(never) @overflow(wrap)
-fn run_flower(state: u16, tries: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> Option<bool> {
+fn scan_pow2_sky(state: u16, dbl: bool, below_mask: u16, not_on: u16, replaces: bool, tries: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, oy: i64, z: i64) -> bool {
     let hits: [u32; 64] = [0; 64]
-    let nhits = if s.height(.Surface, x, z) < y - 2 {
-        search_patch(.Flower, true, 0, 0xffff, false, tries, s, mut r, x, y, z, mut hits)
-    } else {
-        search_patch(.Flower, false, 0, 0xffff, false, tries, s, mut r, x, y, z, mut hits)
-    }
-    if nhits == std.u64.MAX { .None } else { .Some(place_hits(state, false, mut s, hits, nhits)) }
+    let n = search_patch(.Pow2, true, below_mask, not_on, replaces, tries, s, mut r, x, oy, z, mut hits)
+    n > 0 && place_hits(state, dbl, mut s, hits[0..n])
 }
-
 @inline(never) @overflow(wrap)
-fn run_cane(tries: i32, s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+fn scan_flower_ground(state: u16, tries: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> i8 {
+    let hits: [u32; 64] = [0; 64]
+    let n = search_patch(.Flower, false, 0, 0xffff, false, tries, s, mut r, x, y, z, mut hits)
+    if n == std.u64.MAX { -1 } else if n > 0 { let _ = place_hits(state, false, mut s, hits[0..n]); 1 } else { 0 }
+}
+@inline(never) @overflow(wrap)
+fn scan_flower_sky(state: u16, tries: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> i8 {
+    let hits: [u32; 64] = [0; 64]
+    let n = search_patch(.Flower, true, 0, 0xffff, false, tries, s, mut r, x, y, z, mut hits)
+    if n == std.u64.MAX { -1 } else if n > 0 { let _ = place_hits(state, false, mut s, hits[0..n]); 1 } else { 0 }
+}
+@inline(never) @overflow(wrap)
+fn scan_cane_ground(s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
     let dummy: [u32; 64] = [0; 64]
-    let res = if s.height(.Surface, x, z) < y {
-        search_patch(.Cane, true, 0, 0xffff, false, tries, s, mut r, x, y, z, mut dummy)
-    } else {
-        search_patch(.Cane, false, 0, 0xffff, false, tries, s, mut r, x, y, z, mut dummy)
-    }
-    res == std.u64.MAX
+    search_patch(.Cane, false, 0, 0xffff, false, 20, s, mut r, x, y, z, mut dummy) == std.u64.MAX
+}
+@inline(never) @overflow(wrap)
+fn scan_cane_sky(s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+    let dummy: [u32; 64] = [0; 64]
+    search_patch(.Cane, true, 0, 0xffff, false, 20, s, mut r, x, y, z, mut dummy) == std.u64.MAX
 }
 
-/// General fallback for columns, cactus, rejection retries, and any other patch geometry.
+/// General fallback for small patches, cactus, column placement, rejection retries, and edge coordinates.
 @cold @overflow(wrap)
 fn patch_general(state: u16, p: bloodseed.plans.Patch, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
     if p.flower {
@@ -561,10 +430,7 @@ fn patch_general(state: u16, p: bloodseed.plans.Patch, mut s: bloodseed.scene.Sc
             let tx = x + (r.below(p.dx) - r.below(p.dx)).to_i64()
             let ty = y + (r.below(p.dy) - r.below(p.dy)).to_i64()
             let tz = z + (r.below(p.dz) - r.below(p.dz)).to_i64()
-            if ty < 255 && s.is(tx, ty, tz, bloodseed.states.AIR) && is_bush_ground(s.get(tx, ty - 1, tz)) {
-                s.set(tx, ty, tz, state)
-                placed = true
-            }
+            if ty < 255 && s.is(tx, ty, tz, bloodseed.states.AIR) && is_bush_ground(s.get(tx, ty - 1, tz)) { s.set(tx, ty, tz, state); placed = true }
         }
         return placed
     }
@@ -590,10 +456,9 @@ fn patch_general(state: u16, p: bloodseed.plans.Patch, mut s: bloodseed.scene.Sc
                 if is_sugar_cane(below) { true }
                 else if FLAGS[below.to_u64()] & F_SUGAR == 0 { false }
                 else {
-                    let by = ty - 1
                     let found = false
                     for d in 0..4u64 {
-                        let nb = s.get(tx + HORIZ_DX[d], by, tz + HORIZ_DZ[d])
+                        let nb = s.get(tx + HORIZ_DX[d], ty - 1, tz + HORIZ_DZ[d])
                         if FLAGS[nb.to_u64()] & F_WET != 0 || is_frosted_ice(nb) { found = true; break }
                     }
                     found
@@ -611,10 +476,8 @@ fn patch_general(state: u16, p: bloodseed.plans.Patch, mut s: bloodseed.scene.Sc
         if !ok { continue }
         if p.needs_water {
             let by = ty - 1
-            if FLAGS[s.get(tx - 1, by, tz).to_u64()] & F_WET == 0
-                && FLAGS[s.get(tx + 1, by, tz).to_u64()] & F_WET == 0
-                && FLAGS[s.get(tx, by, tz - 1).to_u64()] & F_WET == 0
-                && FLAGS[s.get(tx, by, tz + 1).to_u64()] & F_WET == 0 { continue }
+            if (FLAGS[s.get(tx - 1, by, tz).to_u64()] | FLAGS[s.get(tx + 1, by, tz).to_u64()]
+                | FLAGS[s.get(tx, by, tz - 1).to_u64()] | FLAGS[s.get(tx, by, tz + 1).to_u64()]) & F_WET == 0 { continue }
         }
         match p.how {
             .Single => s.set(tx, ty, tz, state)
@@ -629,38 +492,62 @@ fn patch_general(state: u16, p: bloodseed.plans.Patch, mut s: bloodseed.scene.Sc
     placed
 }
 
+/// Ground flag mask for the fast power-of-2 patch search, or 0 when the patch needs `patch_general`.
+@inline(always)
+fn below_mask(state: u16, p: bloodseed.plans.Patch) -> u16 {
+    let dbl = p.how == .Double
+    if !dbl && p.only_on == .Some(GRASS_BLOCK) && !p.falls
+        && state != BROWN_MUSHROOM && state != RED_MUSHROOM && state != DEAD_BUSH
+        && state != LILY_PAD && state != SUGAR_CANE_FIRST && state != CACTUS_FIRST { return F_GRASS }
+    if p.only_on != .None || p.replaces || state == PUMPKIN || state == MELON
+        || state == SUGAR_CANE_FIRST || state == CACTUS_FIRST { return 0 }
+    if state == BROWN_MUSHROOM || state == RED_MUSHROOM { if dbl { 0 } else { F_MUSH } }
+    else if state == DEAD_BUSH { if dbl { 0 } else { F_DEAD } }
+    else if state == LILY_PAD { if dbl { 0 } else { F_LILY } }
+    else { F_BUSH }
+}
+
 /// Flowers, grass, mushrooms, sugar cane, cactus, pumpkins, melons, lily pads and berries.
 @overflow(wrap)
 pub fn patch(p: bloodseed.plans.Patch, info: bloodseed.noise.Octaves, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    let state = pick_state(p.what, mut s.turned, info, mut r, s.cx * 16 + x, s.cz * 16 + z)
+    let state = match p.what {
+        .One { state } => state
+        _ => pick_state(p.what, mut s.turned, info, mut r, s.cx * 16 + x, s.cz * 16 + z)
+    }
     if p.tries <= 0 { return false }
     if p.flower {
-        if p.dx == 7 && p.dy == 3 && p.dz == 7 && p.tries <= 64 && y + 2 > 0 && (y + 2).to_u64() <= 260 && has_margin(x, z, 6) {
-            if run_flower(state, p.tries, mut s, mut r, x, y, z) is .Some(placed) { return placed }
+        if p.dx == 7 && p.dy == 3 && p.dz == 7 && p.tries <= 64 && (p.tries & 7) == 0 && y + 2 > 0 && (y + 2).to_u64() <= 260 && has_margin(x, z, 6) {
+            let res = if s.height(.Surface, x, z) < y - 2 { scan_flower_sky(state, p.tries, mut s, mut r, x, y, z) }
+                else { scan_flower_ground(state, p.tries, mut s, mut r, x, y, z) }
+            if res >= 0 { return res != 0 }
         }
         return patch_general(state, p, mut s, mut r, x, y, z)
     }
-    if p.dx == 7 && p.dy == 3 && p.dz == 7 && !p.needs_water && p.tries <= 64 && has_margin(x, z, 7) {
-        if p.how == .Single || p.how == .Double {
-            let dbl = p.how == .Double
+    if p.dx == 7 && p.dy == 3 && p.dz == 7 && !p.needs_water && p.tries <= 64 && (p.tries & 7) == 0 && has_margin(x, z, 7) && (p.how == .Single || p.how == .Double) {
+        let mask = below_mask(state, p)
+        if mask != 0 {
+            let oy = if p.falls { s.height(.OldSurface, x, z) } else { y }
+            if oy + 3 <= 0 {
+                let (a, c) = if p.tries == 64 { SKIP_384 } else if p.tries == 32 { SKIP_192 } else { bloodseed.noise.lcg_step((p.tries * 6).to_u64()) }
+                r.state = (r.state * a + c) & LCG_MASK
+                return false
+            }
             let not_on = match p.not_on { .Some(v) => v, .None => 0xffffu16 }
-            let mask: u16 = if !dbl && p.only_on == .Some(GRASS_BLOCK) && !p.falls
-                && state != BROWN_MUSHROOM && state != RED_MUSHROOM && state != DEAD_BUSH && state != LILY_PAD
-                && state != SUGAR_CANE_FIRST && state != CACTUS_FIRST {
-                F_GRASS
-            } else if p.only_on == .None && !p.replaces && state != PUMPKIN && state != MELON
-                && state != SUGAR_CANE_FIRST && state != CACTUS_FIRST {
-                if state == BROWN_MUSHROOM || state == RED_MUSHROOM { if dbl { 0 } else { F_MUSH } }
-                else if state == DEAD_BUSH { if dbl { 0 } else { F_DEAD } }
-                else if state == LILY_PAD { if dbl { 0 } else { F_LILY } }
-                else { F_BUSH }
-            } else { 0 }
-            if mask != 0 { return run_pow2(state, mask, not_on, p.replaces, dbl, p.tries, p.falls, mut s, mut r, x, y, z) }
+            if !p.falls && s.height(.Surface, x, z) < oy - 3 {
+                if box_below(s.tops(.Surface), x, z, oy - 3) {
+                    let (a, c) = if p.tries == 64 { SKIP_384 } else if p.tries == 32 { SKIP_192 } else { bloodseed.noise.lcg_step((p.tries * 6).to_u64()) }
+                    r.state = (r.state * a + c) & LCG_MASK
+                    return false
+                }
+                return scan_pow2_sky(state, p.how == .Double, mask, not_on, p.replaces, p.tries, mut s, mut r, x, oy, z)
+            }
+            return scan_pow2_ground(state, p.how == .Double, mask, not_on, p.replaces, p.tries, mut s, mut r, x, oy, z)
         }
     }
-    if state == SUGAR_CANE_FIRST && p.dx == 4 && p.dy == 0 && p.dz == 4 && p.needs_water && !p.replaces && !p.falls
-        && p.only_on == .None && p.not_on == .None && p.tries <= 64 && (y - 1).to_u64() < 255 && has_margin(x, z, 5) {
-        if !run_cane(p.tries, s, mut r, x, y, z) { return false }
+    if state == SUGAR_CANE_FIRST && p.dx == 4 && p.dy == 0 && p.dz == 4 && p.tries == 20 && p.needs_water
+        && !p.replaces && !p.falls && p.only_on == .None && p.not_on == .None && (y - 1).to_u64() < 255 && has_margin(x, z, 5) {
+        let hit = if s.height(.Surface, x, z) < y { scan_cane_sky(s, mut r, x, y, z) } else { scan_cane_ground(s, mut r, x, y, z) }
+        if !hit { return false }
     }
     patch_general(state, p, mut s, mut r, x, y, z)
 }
@@ -676,17 +563,13 @@ fn cap_state(cap: u16, east: bool, north: bool, south: bool, up: bool, west: boo
 fn red_cap(cap: u16, rad: i64, h: i64, mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) {
     let inner = rad - 2
     for dy in h - 3..=h {
-        let rr = if dy < h { rad } else { rad - 1 }
-        let ty = y + dy
+        let (rr, ty) = (if dy < h { rad } else { rad - 1 }, y + dy)
         for dx in -rr..=rr {
             let x_edge = dx == -rr || dx == rr
             for dz in -rr..=rr {
                 let z_edge = dz == -rr || dz == rr
-                if dy >= h || x_edge != z_edge {
-                    let (tx, tz) = (x + dx, z + dz)
-                    if !bloodseed.states.is(s.window()[bloodseed.scene.at(tx, ty, tz)], bloodseed.states.SOLID_RENDER) {
-                        s.set(tx, ty, tz, cap_state(cap, dx > inner, dz < -inner, dz > inner, dy >= h - 1, dx < -inner))
-                    }
+                if (dy >= h || x_edge != z_edge) && !bloodseed.states.is(s.window()[bloodseed.scene.at(x + dx, ty, z + dz)], bloodseed.states.SOLID_RENDER) {
+                    s.set(x + dx, ty, z + dz, cap_state(cap, dx > inner, dz < -inner, dz > inner, dy >= h - 1, dx < -inner))
                 }
             }
         }
@@ -702,15 +585,8 @@ fn brown_cap(cap: u16, rad: i64, h: i64, mut s: bloodseed.scene.Scene, x: i64, y
         for dz in -rad..=rad {
             let (is_n, is_s) = (dz == -rad, dz == rad)
             let z_edge = is_n || is_s
-            if !x_edge || !z_edge {
-                let (tx, tz) = (x + dx, z + dz)
-                if !bloodseed.states.is(s.window()[bloodseed.scene.at(tx, ty, tz)], bloodseed.states.SOLID_RENDER) {
-                    let west = is_w || (z_edge && dx == 1 - rad)
-                    let east = is_e || (z_edge && dx == rad - 1)
-                    let north = is_n || (x_edge && dz == 1 - rad)
-                    let south = is_s || (x_edge && dz == rad - 1)
-                    s.set(tx, ty, tz, cap_state(cap, east, north, south, true, west))
-                }
+            if (!x_edge || !z_edge) && !bloodseed.states.is(s.window()[bloodseed.scene.at(x + dx, ty, z + dz)], bloodseed.states.SOLID_RENDER) {
+                s.set(x + dx, ty, z + dz, cap_state(cap, is_e || (z_edge && dx == rad - 1), is_n || (x_edge && dz == 1 - rad), is_s || (x_edge && dz == rad - 1), true, is_w || (z_edge && dx == 1 - rad)))
             }
         }
     }
@@ -719,31 +595,26 @@ fn brown_cap(cap: u16, rad: i64, h: i64, mut s: bloodseed.scene.Scene, x: i64, y
 /// A giant red or brown mushroom.
 @overflow(wrap)
 pub fn huge_mushroom(red: bool, cap: u16, stem: u16, radius: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    let st = r.state
-    let h = step_small(mut st, 3, RECIP_3) + 4
-    if step_small(mut st, 12, RECIP_12) == 0 { h *= 2 }
-    r.state = st
+    let h = r.below(3).to_i64() + 4
+    if r.below(12) == 0 { h *= 2 }
     if y < 1 || y + h + 1 >= 256 { return false }
-    let base = bloodseed.scene.at(x, y, z)
-    let rad = radius.to_i64()
+    let (base, layer, rad) = (bloodseed.scene.at(x, y, z), bloodseed.scene.LAYER.to_u64(), radius.to_i64())
     {
-        let blocks: [u16] = s.window()
-        let below = blocks[base - ULAYER]
+        let blocks = s.window()
+        let below = blocks[base - layer]
         if !is_dirt(below) && FLAGS[below.to_u64()] & F_MUSH == 0 { return false }
         for dy in 0..=h {
             let rr = if !red && dy > 3 { rad } else { 0 }
-            let layer = base + (dy * LAYER).to_u64()
-            for dx in -rr..=rr {
-                for dz in -rr..=rr {
-                    let b = blocks[(layer.to_i64() + dz * SIDE + dx).to_u64()]
-                    if !is_air(b) && !bloodseed.states.is(b, bloodseed.states.LEAVES) { return false }
-                }
-            }
+            let row0 = base + dy.to_u64() * layer
+            for dx in -rr..=rr { for dz in -rr..=rr {
+                let b = blocks[(row0.to_i64() + dz * bloodseed.scene.SIDE + dx).to_u64()]
+                if !is_air(b) && !bloodseed.states.is(b, bloodseed.states.LEAVES) { return false }
+            } }
         }
     }
     if red { red_cap(cap, rad, h, mut s, x, y, z) } else { brown_cap(cap, rad, h, mut s, x, y, z) }
     for dy in 0..h {
-        if !bloodseed.states.is(s.window()[base + (dy * LAYER).to_u64()], bloodseed.states.SOLID_RENDER) { s.set(x, y + dy, z, stem) }
+        if !bloodseed.states.is(s.window()[base + dy.to_u64() * layer], bloodseed.states.SOLID_RENDER) { s.set(x, y + dy, z, stem) }
     }
     true
 }
@@ -752,40 +623,26 @@ pub fn huge_mushroom(red: bool, cap: u16, stem: u16, radius: i32, mut s: bloodse
 @inline @overflow(wrap)
 pub fn seagrass(tall: f64, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
     let s0 = r.state
-    let s1 = s0 * STEP1.0 + STEP1.1
-    let s2 = s0 * STEP2.0 + STEP2.1
-    let s3 = s2 * STEP1.0 + STEP1.1
-    let s4 = s2 * STEP2.0 + STEP2.1
+    let (s1, s2) = (s0 * STEP1.0 + STEP1.1, s0 * STEP2.0 + STEP2.1)
+    let (s3, s4) = (s2 * STEP1.0 + STEP1.1, s2 * STEP2.0 + STEP2.1)
     let tx = x + ((s1 >> 45) & 7).to_i64() - ((s2 >> 45) & 7).to_i64()
     let tz = z + ((s3 >> 45) & 7).to_i64() - ((s4 >> 45) & 7).to_i64()
     let ty = s.height(.Floor, tx, tz)
     if ty > 255 { r.state = s4 & LCG_MASK; return false }
-    let idx = bloodseed.scene.at(tx, ty, tz)
-    let action: u8 = 0
+    let (idx, layer, action): (u64, u64, u8) = (bloodseed.scene.at(tx, ty, tz), bloodseed.scene.LAYER.to_u64(), 0)
     {
-        let blocks: [u16] = s.window()
-        if blocks.len() < WORLD_LEN || idx >= WORLD_LEN || !is_water(blocks[idx]) {
-            r.state = s4 & LCG_MASK
-            return false
-        }
-        let s5 = s4 * STEP1.0 + STEP1.1
-        let s6 = s4 * STEP2.0 + STEP2.1
+        let blocks = s.window()
+        if idx >= blocks.len() || !is_water(blocks[idx]) { r.state = s4 & LCG_MASK; return false }
+        let (s5, s6) = (s4 * STEP1.0 + STEP1.1, s4 * STEP2.0 + STEP2.1)
         r.state = s6 & LCG_MASK
-        if idx < ULAYER || FLAGS[blocks[idx - ULAYER].to_u64()] & F_SEAGRASS == 0 { return false }
-        let hi = ((s5 & LCG_MASK) >> 22).to_i64()
-        let lo = ((s6 & LCG_MASK) >> 21).to_i64()
+        if idx < layer || FLAGS[blocks[idx - layer].to_u64()] & F_SEAGRASS == 0 { return false }
+        let (hi, lo) = (((s5 & LCG_MASK) >> 22).to_i64(), ((s6 & LCG_MASK) >> 21).to_i64())
         if ((hi << 27) + lo).to_f64() < tall * 9007199254740992.0 {
-            if idx < TOP_LAYER && is_water(blocks[idx + ULAYER]) { action = 2 } else { return true }
-        } else {
-            action = 1
-        }
+            if ty < 255 && idx + layer < blocks.len() && is_water(blocks[idx + layer]) { action = 2 } else { return true }
+        } else { action = 1 }
     }
-    if action == 2 {
-        s.set(tx, ty, tz, TALL_SEAGRASS_LOWER)
-        s.set(tx, ty + 1, tz, TALL_SEAGRASS_UPPER)
-    } else {
-        s.set(tx, ty, tz, SEAGRASS)
-    }
+    if action == 2 { s.set(tx, ty, tz, TALL_SEAGRASS_LOWER); s.set(tx, ty + 1, tz, TALL_SEAGRASS_UPPER) }
+    else { s.set(tx, ty, tz, SEAGRASS) }
     true
 }
 
@@ -793,14 +650,12 @@ pub fn seagrass(tall: f64, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_r
 @inline(always) @overflow(wrap)
 pub fn cave_seagrass(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> bool {
     if (y - 1).to_u64() >= 254 { return false }
-    let bidx = bloodseed.scene.at(x, y, z) - ULAYER
-    let ok = false
-    {
-        let blocks: [u16] = s.window()
-        if blocks.len() >= WORLD_LEN && bidx < TOP_FLOWER
-            && blocks[bidx] == STONE && blocks[bidx + ULAYER] == WATER_FIRST && blocks[bidx + 2 * ULAYER] == WATER_FIRST {
-            ok = true
-        }
+    let layer = bloodseed.scene.LAYER.to_u64()
+    let bidx = bloodseed.scene.at(x, y, z) - layer
+    let ok = {
+        let blocks = s.window()
+        blocks.len() >= 2 * layer && bidx < blocks.len() - 2 * layer
+            && blocks[bidx] == STONE && blocks[bidx + layer] == WATER_FIRST && blocks[bidx + 2 * layer] == WATER_FIRST
     }
     if ok { s.set(x, y, z, SEAGRASS) }
     ok
@@ -811,42 +666,27 @@ pub fn cave_seagrass(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> bo
 pub fn kelp(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
     let ty = s.height(.Floor, x, z)
     if ty > 255 { return false }
-    let idx = bloodseed.scene.at(x, ty, z)
-    let st = r.state
+    let (idx, layer) = (bloodseed.scene.at(x, ty, z), bloodseed.scene.LAYER.to_u64())
     let (height, floor_flags, l): (i64, u16, i64) = (0, 0, 0)
     {
-        let blocks: [u16] = s.window()
-        if blocks.len() < WORLD_LEN || idx >= WORLD_LEN || !is_water(blocks[idx]) { return false }
-        height = 1 + step_small(mut st, 10, RECIP_10)
-        floor_flags = if idx >= ULAYER { FLAGS[blocks[idx - ULAYER].to_u64()] } else { 0u16 }
-        if floor_flags & F_KELP_PLANT != 0 && idx < TOP_LAYER && is_water(blocks[idx + ULAYER]) {
+        let blocks = s.window()
+        if idx >= blocks.len() || !is_water(blocks[idx]) { return false }
+        height = 1 + r.below(10).to_i64()
+        floor_flags = if idx >= layer { FLAGS[blocks[idx - layer].to_u64()] } else { 0u16 }
+        if floor_flags & F_KELP_PLANT != 0 && ty < 255 && idx + layer < blocks.len() && is_water(blocks[idx + layer]) {
             l = 1
-            let aidx = idx + 2 * ULAYER
+            let aidx = idx + 2 * layer
             let lim = if ty + height < 255 { height } else { 254 - ty }
-            while l <= lim && aidx < WORLD_LEN && is_water(blocks[aidx]) {
-                l += 1
-                aidx += ULAYER
-            }
+            while l <= lim && aidx < blocks.len() && is_water(blocks[aidx]) { l += 1; aidx += layer }
         }
     }
     if l == 0 {
-        if floor_flags & F_KELP_TOP != 0 {
-            let age = (step_pow2(mut st, 46) + 20).to_u16()
-            r.state = st
-            s.set(x, ty, z, KELP_FIRST + age)
-            return true
-        }
-        r.state = st
+        if floor_flags & F_KELP_TOP != 0 { s.set(x, ty, z, KELP_FIRST + (r.below(4) + 20).to_u16()); return true }
         return false
     }
-    if l == 1 && floor_flags & F_KELP_TOP == 0 {
-        r.state = st
-        s.set(x, ty, z, KELP_PLANT)
-        return false
-    }
+    if l == 1 && floor_flags & F_KELP_TOP == 0 { s.set(x, ty, z, KELP_PLANT); return false }
     let stem = if l > height { height } else { l - 1 }
-    let age = (step_pow2(mut st, 46) + 20).to_u16()
-    r.state = st
+    let age = (r.below(4) + 20).to_u16()
     for k in 0..stem { s.set(x, ty + k, z, KELP_PLANT) }
     s.set(x, ty + stem, z, KELP_FIRST + age)
     true
@@ -855,25 +695,25 @@ pub fn kelp(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x
 /// A stalk of bamboo, sometimes surrounded by a patch of podzol.
 @overflow(wrap)
 pub fn bamboo(podzol: f32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+    let layer = bloodseed.scene.LAYER.to_u64()
     let valid = false
     {
-        let blocks: [u16] = s.window()
-        if blocks.len() < WORLD_LEN { return false }
+        let blocks = s.window()
         if y.to_u64() <= 255 {
             let idx = bloodseed.scene.at(x, y, z)
-            if idx >= WORLD_LEN || !is_air(blocks[idx]) { return false }
-            valid = idx >= ULAYER && FLAGS[blocks[idx - ULAYER].to_u64()] & F_BAMBOO != 0
-        } else {
-            valid = y == 256 && FLAGS[blocks[bloodseed.scene.at(x, 255, z)].to_u64()] & F_BAMBOO != 0
+            if idx >= blocks.len() || !is_air(blocks[idx]) { return false }
+            valid = idx >= layer && FLAGS[blocks[idx - layer].to_u64()] & F_BAMBOO != 0
+        } else if y == 256 {
+            let b255 = bloodseed.scene.at(x, 255, z)
+            valid = b255 < blocks.len() && FLAGS[blocks[b255].to_u64()] & F_BAMBOO != 0
         }
     }
     if valid {
-        let st = r.state
-        let h = step_small(mut st, 12, RECIP_12) + 5
+        let h = r.below(12).to_i64() + 5
         if podzol == 0.0 {
-            st = (st * LCG_A + LCG_C) & LCG_MASK
-        } else if step_float(mut st) < podzol {
-            let rad = step_pow2(mut st, 46) + 1
+            r.state = (r.state * LCG_A + LCG_C) & LCG_MASK
+        } else if r.float() < podzol {
+            let rad = r.below(4).to_i64() + 1
             let rr = rad * rad
             for px in x - rad..=x + rad {
                 let dx2 = (px - x) * (px - x)
@@ -886,26 +726,16 @@ pub fn bamboo(podzol: f32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_r
                 }
             }
         }
-        r.state = st
         let k: i64 = 0
-        if y < 0 || y > 255 {
-            k = h
-        } else {
-            let blocks: [u16] = s.window()
-            if blocks.len() < WORLD_LEN { return false }
-            let cap = if y + h > 256 { 256 - y } else { h }
-            let cidx = bloodseed.scene.at(x, y, z)
-            while k < cap && cidx < WORLD_LEN && is_air(blocks[cidx]) {
-                cidx += ULAYER
-                k += 1
-            }
+        if y < 0 || y > 255 { k = h } else {
+            let blocks = s.window()
+            let (cap, cidx) = (if y + h > 256 { 256 - y } else { h }, bloodseed.scene.at(x, y, z))
+            while k < cap && cidx < blocks.len() && is_air(blocks[cidx]) { cidx += layer; k += 1 }
             if k == cap && y + k == 256 { k = h }
         }
         if k >= 3 {
             for j in 0..k - 2 { s.set(x, y + j, z, BAMBOO_TRUNK) }
-            s.set(x, y + k - 2, z, BAMBOO_TOP_SMALL)
-            s.set(x, y + k - 1, z, BAMBOO_TOP_LARGE)
-            s.set(x, y + k, z, BAMBOO_FINAL_LARGE)
+            s.set(x, y + k - 2, z, BAMBOO_TOP_SMALL); s.set(x, y + k - 1, z, BAMBOO_TOP_LARGE); s.set(x, y + k, z, BAMBOO_FINAL_LARGE)
         } else {
             for j in 0..k { s.set(x, y + j, z, BAMBOO_TRUNK) }
         }
@@ -918,25 +748,17 @@ pub fn bamboo(podzol: f32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_r
 pub fn sea_pickles(base: i32, spread: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
     let count = bloodseed.place.between(base, spread, mut r)
     if count <= 0 { return false }
-    let (a5, c5, mask) = (std.simd.u64x8.splat(STEP5.0), std.simd.u64x8.splat(STEP5.1), std.simd.u64x8.splat(LCG_MASK))
-    let v = std.simd.u64x8.splat(r.state) * JUMP_A + JUMP_C
-    let placed = false
-    let last = v
+    let (layer, placed) = (bloodseed.scene.LAYER.to_u64(), false)
     for _ in 0..count {
-        let a = ((v & mask) >> SHIFT_884).to_array()
-        last = v
-        v = v * a5 + c5
-        let tx = x + a[0].to_i64() - a[1].to_i64()
-        let tz = z + a[2].to_i64() - a[3].to_i64()
+        let tx = x + (r.below(8) - r.below(8)).to_i64()
+        let tz = z + (r.below(8) - r.below(8)).to_i64()
+        let pickles = r.below(4).to_u64()
         let ty = s.height(.Floor, tx, tz)
         if (ty - 1).to_u64() >= 255 { continue }
         let idx = bloodseed.scene.at(tx, ty, tz)
-        if is_water(s.window()[idx]) && FLAGS[s.window()[idx - ULAYER].to_u64()] & F_STURDY_UP != 0 {
-            s.set(tx, ty, tz, SEA_PICKLE_STATES[a[4]])
-            placed = true
-        }
+        let ok = { let blocks = s.window(); idx < blocks.len() && is_water(blocks[idx]) && FLAGS[blocks[idx - layer].to_u64()] & F_STURDY_UP != 0 }
+        if ok { s.set(tx, ty, tz, SEA_PICKLE_STATES[pickles]); placed = true }
     }
-    r.state = last.lane(4) & LCG_MASK
     placed
 }
 
@@ -951,26 +773,21 @@ pub fn vines(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, 
 
 /// Places one coral block and optionally decorates its top and sides with coral plants, pickles and wall fans.
 @overflow(wrap)
-fn place_coral_block(mut s: bloodseed.scene.Scene, mut st: u64, x: i64, y: i64, z: i64, block: u16) -> bool {
+fn place_coral_block(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64, block: u16) -> bool {
     if y.to_u64() >= 255 { return false }
-    let idx = bloodseed.scene.at(x, y, z)
+    let (idx, layer) = (bloodseed.scene.at(x, y, z), bloodseed.scene.LAYER.to_u64())
     {
-        let blocks: [u16] = s.window()
-        if blocks.len() < WORLD_LEN || idx >= TOP_LAYER
-            || !is_water(blocks[idx + ULAYER]) || FLAGS[blocks[idx].to_u64()] & F_CORAL_IN == 0 { return false }
+        let blocks = s.window()
+        if blocks.len() <= layer || idx >= blocks.len() - layer
+            || !is_water(blocks[idx + layer]) || FLAGS[blocks[idx].to_u64()] & F_CORAL_IN == 0 { return false }
     }
     s.set(x, y, z, block)
-    if step_f24_lt(mut st, F24_025) {
-        s.set(x, y + 1, z, CORALS[step_small(mut st, 10, RECIP_10).to_u64()])
-    } else if step_f24_lt(mut st, F24_005) {
-        s.set(x, y + 1, z, SEA_PICKLE_STATES[step_pow2(mut st, 46).to_u64()])
-    }
+    if f24_lt(mut r, F24_025) { s.set(x, y + 1, z, CORALS[r.below(10).to_u64()]) }
+    else if f24_lt(mut r, F24_005) { s.set(x, y + 1, z, SEA_PICKLE_STATES[r.below(4).to_u64()]) }
     for d in 0..4u64 {
-        if step_f24_lt(mut st, F24_020) {
+        if f24_lt(mut r, F24_020) {
             let nidx = (idx.to_i64() + HORIZ_OFF[d]).to_u64()
-            if is_water(s.window()[nidx]) {
-                s.set(x + HORIZ_DX[d], y, z + HORIZ_DZ[d], WALL_CORALS[step_small(mut st, 5, RECIP_5).to_u64()][d])
-            }
+            if is_water(s.window()[nidx]) { s.set(x + HORIZ_DX[d], y, z + HORIZ_DZ[d], WALL_CORALS[r.below(5).to_u64()][d]) }
         }
     }
     true
@@ -979,91 +796,64 @@ fn place_coral_block(mut s: bloodseed.scene.Scene, mut st: u64, x: i64, y: i64, 
 /// A branching coral tree.
 @overflow(wrap)
 pub fn coral_tree(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    let st = r.state
-    let block = CORAL_BLOCKS[step_small(mut st, 5, RECIP_5).to_u64()]
-    let trunk = step_small(mut st, 3, RECIP_3) + 1
+    let block = CORAL_BLOCKS[r.below(5).to_u64()]
+    let trunk = r.below(3).to_i64() + 1
     let cy = y
-    for _ in 0..trunk {
-        if !place_coral_block(mut s, mut st, x, cy, z, block) { r.state = st; return true }
-        cy += 1
-    }
-    let top_y = cy
-    let branches = (step_small(mut st, 3, RECIP_3) + 2).to_u64()
+    for _ in 0..trunk { if !place_coral_block(mut s, mut r, x, cy, z, block) { return true }; cy += 1 }
+    let (top_y, branches) = (cy, (r.below(3) + 2).to_u64())
     let dirs: [u64; 4] = [0, 1, 2, 3]
-    let j3 = step_pow2(mut st, 46).to_u64(); let t3 = dirs[3]; dirs[3] = dirs[j3]; dirs[j3] = t3
-    let j2 = step_small(mut st, 3, RECIP_3).to_u64(); let t2 = dirs[2]; dirs[2] = dirs[j2]; dirs[j2] = t2
-    let j1 = step_pow2(mut st, 47).to_u64(); let t1 = dirs[1]; dirs[1] = dirs[j1]; dirs[j1] = t1
+    let j3 = r.below(4).to_u64(); let t3 = dirs[3]; dirs[3] = dirs[j3]; dirs[j3] = t3
+    let j2 = r.below(3).to_u64(); let t2 = dirs[2]; dirs[2] = dirs[j2]; dirs[j2] = t2
+    let j1 = r.below(2).to_u64(); let t1 = dirs[1]; dirs[1] = dirs[j1]; dirs[j1] = t1
     for b in 0..branches {
-        let d = dirs[b]
-        let (dx, dz) = (HORIZ_DX[d], HORIZ_DZ[d])
+        let (dx, dz) = (HORIZ_DX[dirs[b]], HORIZ_DZ[dirs[b]])
         let (cx, by, cz) = (x + dx, top_y, z + dz)
-        let len = step_small(mut st, 5, RECIP_5) + 2
-        let steps: i64 = 0
+        let (len, steps) = (r.below(5).to_i64() + 2, 0i64)
         for n in 0..len {
-            if !place_coral_block(mut s, mut st, cx, by, cz, block) { break }
-            steps += 1
-            by += 1
-            if n == 0 || (steps >= 2 && step_f24_lt(mut st, F24_025)) {
-                cx += dx
-                cz += dz
-                steps = 0
-            }
+            if !place_coral_block(mut s, mut r, cx, by, cz, block) { break }
+            steps += 1; by += 1
+            if n == 0 || (steps >= 2 && f24_lt(mut r, F24_025)) { cx += dx; cz += dz; steps = 0 }
         }
     }
-    r.state = st
     true
 }
 
 /// A claw-shaped coral formation.
 @overflow(wrap)
 pub fn coral_claw(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    let st = r.state
-    let block = CORAL_BLOCKS[step_small(mut st, 5, RECIP_5).to_u64()]
-    if !place_coral_block(mut s, mut st, x, y, z, block) { r.state = st; return false }
-    let main = step_pow2(mut st, 46).to_u64()
-    let (mdx, mdz) = (HORIZ_DX[main], HORIZ_DZ[main])
-    let claws = (step_pow2(mut st, 47) + 2).to_u64()
+    let block = CORAL_BLOCKS[r.below(5).to_u64()]
+    if !place_coral_block(mut s, mut r, x, y, z, block) { return false }
+    let main = r.below(4).to_u64()
+    let (mdx, mdz, claws) = (HORIZ_DX[main], HORIZ_DZ[main], (r.below(2) + 2).to_u64())
     let dirs: [u64; 3] = [main, (main + 1) & 3, (main + 3) & 3]
-    let j2 = step_small(mut st, 3, RECIP_3).to_u64(); let t2 = dirs[2]; dirs[2] = dirs[j2]; dirs[j2] = t2
-    let j1 = step_pow2(mut st, 47).to_u64(); let t1 = dirs[1]; dirs[1] = dirs[j1]; dirs[j1] = t1
+    let j2 = r.below(3).to_u64(); let t2 = dirs[2]; dirs[2] = dirs[j2]; dirs[j2] = t2
+    let j1 = r.below(2).to_u64(); let t1 = dirs[1]; dirs[1] = dirs[j1]; dirs[j1] = t1
     for c in 0..claws {
         let d = dirs[c]
-        let len1 = step_pow2(mut st, 47) + 1
-        let (cx, cy, cz) = (x + HORIZ_DX[d], y, z + HORIZ_DZ[d])
-        let (mx, my, mz): (i64, i64, i64) = (0, 0, 0)
-        let len2: i64 = 0
-        if d == main {
-            mx = mdx; mz = mdz
-            len2 = step_small(mut st, 3, RECIP_3) + 2
-        } else {
+        let (len1, cx, cy, cz) = (r.below(2).to_i64() + 1, x + HORIZ_DX[d], y, z + HORIZ_DZ[d])
+        let (mx, my, mz, len2): (i64, i64, i64, i64) = (0, 0, 0, 0)
+        if d == main { mx = mdx; mz = mdz; len2 = r.below(3).to_i64() + 2 }
+        else {
             cy += 1
-            if step_pow2(mut st, 47) == 0 { mx = HORIZ_DX[d]; mz = HORIZ_DZ[d] } else { my = 1 }
-            len2 = step_small(mut st, 3, RECIP_3) + 3
+            if r.below(2) == 0 { mx = HORIZ_DX[d]; mz = HORIZ_DZ[d] } else { my = 1 }
+            len2 = r.below(3).to_i64() + 3
         }
-        for _ in 0..len1 {
-            if !place_coral_block(mut s, mut st, cx, cy, cz, block) { break }
-            cx += mx; cy += my; cz += mz
-        }
+        for _ in 0..len1 { if !place_coral_block(mut s, mut r, cx, cy, cz, block) { break }; cx += mx; cy += my; cz += mz }
         cx -= mx; cy = cy - my + 1; cz -= mz
         for _ in 0..len2 {
             cx += mdx; cz += mdz
-            if !place_coral_block(mut s, mut st, cx, cy, cz, block) { break }
-            if step_f24_lt(mut st, F24_025) { cy += 1 }
+            if !place_coral_block(mut s, mut r, cx, cy, cz, block) { break }
+            if f24_lt(mut r, F24_025) { cy += 1 }
         }
     }
-    r.state = st
     true
 }
 
 /// A hollow box-like coral mushroom.
 @overflow(wrap)
 pub fn coral_mushroom(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    let st = r.state
-    let block = CORAL_BLOCKS[step_small(mut st, 5, RECIP_5).to_u64()]
-    let ys = step_small(mut st, 3, RECIP_3) + 3
-    let xs = step_small(mut st, 3, RECIP_3) + 3
-    let zs = step_small(mut st, 3, RECIP_3) + 3
-    let yoff = step_small(mut st, 3, RECIP_3) + 1
+    let block = CORAL_BLOCKS[r.below(5).to_u64()]
+    let (ys, xs, zs, yoff) = (r.below(3).to_i64() + 3, r.below(3).to_i64() + 3, r.below(3).to_i64() + 3, r.below(3).to_i64() + 1)
     for dx in 0..=xs {
         let ex = dx == 0 || dx == xs
         for dy in 0..=ys {
@@ -1072,12 +862,9 @@ pub fn coral_mushroom(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random
             for dz in 0..=zs {
                 let ez = dz == 0 || dz == zs
                 if (ex && ez) || (ey && ez) || !(ex || ey || ez) { continue }
-                if !step_f24_lt(mut st, F24_010) {
-                    let _ = place_coral_block(mut s, mut st, x + dx, y + dy - yoff, z + dz, block)
-                }
+                if !f24_lt(mut r, F24_010) { let _ = place_coral_block(mut s, mut r, x + dx, y + dy - yoff, z + dz, block) }
             }
         }
     }
-    r.state = st
     true
 }

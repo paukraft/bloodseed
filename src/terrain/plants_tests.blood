@@ -1,0 +1,203 @@
+namespace bloodseed.plants
+
+priv fn fresh_scene(slot_i: i64, slot_j: i64) -> bloodseed.scene.Scene {
+    let s = bloodseed.scene.Scene.new()
+    s.enter(slot_i, slot_j, 3, -5)
+    s
+}
+
+/// Fills a flat floor `x, z in -16..32` at `y` with `state` via `s.set` so live heights stay valid.
+priv fn fill_floor(mut s: bloodseed.scene.Scene, y: i64, state: u16) {
+    for z in -16..32i64 { for x in -16..32i64 { s.set(x, y, z, state) } }
+    s.changes.clear()
+}
+
+/// Copies a scene window from slot `(1, 1)` to slot `(6, 6)` to check layout independence (`s.from > 0`).
+priv fn check_slot_invariant(run: (mut bloodseed.scene.Scene, mut bloodseed.java_random.Random) -> bool) needs { std.test.Asserts } {
+    let (s1, s6) = (fresh_scene(1, 1), fresh_scene(6, 6))
+    let (r1, r6) = (bloodseed.java_random.Random.new(99112233), bloodseed.java_random.Random.new(99112233))
+    let a = run(mut s1, mut r1)
+    let b = run(mut s6, mut r6)
+    std.test.assert_eq("placed matches across slots", a, b)
+    std.test.assert_eq("rng matches across slots", r1.state, r6.state)
+    let (t1, n1) = (s1.changes.len(), s6.changes.len())
+    std.test.assert_eq("change count matches across slots", t1, n1)
+    for k in 0..t1 {
+        std.test.assert_eq("change idx", s1.changes[k].0, s6.changes[k].0)
+        std.test.assert_eq("change old", s1.changes[k].1, s6.changes[k].1)
+        let idx = s1.changes[k].0.to_u64()
+        std.test.assert_eq("new block", s1.window()[idx], s6.window()[idx])
+    }
+}
+
+test "contiguous state ranges, flags and cap_state bits" {
+    // Air, water, dirt, farmland, sugar cane, frosted ice ranges.
+    assert is_air(bloodseed.states.of("air"))
+    assert is_air(bloodseed.states.of("void_air"))
+    assert is_air(bloodseed.states.of("cave_air"))
+    assert !is_air(STONE)
+    assert is_water(bloodseed.states.of("water[level=0]"))
+    assert is_water(bloodseed.states.of("water[level=15]"))
+    assert !is_water(bloodseed.states.of("lava[level=0]"))
+    assert is_dirt(GRASS_BLOCK) && is_dirt(GRASS_BLOCK_SNOWY) && is_dirt(PODZOL)
+    assert is_dirt(bloodseed.states.of("dirt")) && is_dirt(bloodseed.states.of("coarse_dirt")) && is_dirt(bloodseed.states.of("podzol[snowy=true]"))
+    assert !is_dirt(STONE) && !is_dirt(bloodseed.states.of("mycelium[snowy=false]"))
+    assert is_bush_ground(GRASS_BLOCK) && is_bush_ground(bloodseed.states.of("farmland[moisture=0]")) && is_bush_ground(bloodseed.states.of("farmland[moisture=7]"))
+    assert is_sugar_cane(bloodseed.states.of("sugar_cane[age=0]")) && is_sugar_cane(bloodseed.states.of("sugar_cane[age=15]"))
+    assert is_frosted_ice(bloodseed.states.of("frosted_ice[age=0]")) && is_frosted_ice(bloodseed.states.of("frosted_ice[age=3]"))
+
+    // Key FLAGS bits including the 1.16.5 magma_block kelp_plant vs kelp head rule.
+    let magma = bloodseed.states.of("magma_block").to_u64()
+    assert FLAGS[magma] & F_KELP_PLANT != 0
+    assert FLAGS[magma] & F_KELP_TOP == 0
+    assert FLAGS[magma] & F_SEAGRASS == 0
+    assert FLAGS[GRASS_BLOCK.to_u64()] & (F_GRASS | F_BUSH | F_SUGAR | F_BAMBOO) == (F_GRASS | F_BUSH | F_SUGAR | F_BAMBOO)
+    assert FLAGS[SUGAR_CANE_FIRST.to_u64()] & F_SUGAR != 0
+    assert FLAGS[bloodseed.states.of("mycelium[snowy=false]").to_u64()] & F_MUSH != 0
+    assert FLAGS[bloodseed.states.of("crimson_nylium").to_u64()] & F_MUSH != 0
+    assert FLAGS[bloodseed.states.of("sand").to_u64()] & (F_DEAD | F_SUGAR | F_CACTUS | F_BAMBOO) != 0
+
+    // All 32 directional mushroom cap combinations match states.of(...).
+    let base = bloodseed.states.of("red_mushroom_block[down=false,east=true,north=true,south=true,up=true,west=true]")
+    for bits in 0..32u64 {
+        let (e, n, so, u, w) = ((bits & 16) != 0, (bits & 8) != 0, (bits & 4) != 0, (bits & 2) != 0, (bits & 1) != 0)
+        let name = "red_mushroom_block[down=false,east=$e,north=$n,south=$so,up=$u,west=$w]"
+        std.test.assert_eq("cap bits", cap_state(base, e, n, so, u, w), bloodseed.states.of(name))
+    }
+}
+
+test "LCG skip, float thresholds and SIMD magic division are exact" {
+    let st0: u64 = 0x1234_5678_9abcu64
+    for n in [0u64, 1, 2, 3, 6, 48, 768] {
+        let s = st0
+        for _ in 0..n { s = (s.wrapping_mul(LCG_A).wrapping_add(LCG_C)) & LCG_MASK }
+        let (a, c) = bloodseed.noise.lcg_step(n)
+        std.test.assert_eq("lcg_step", (st0.wrapping_mul(a).wrapping_add(c)) & LCG_MASK, s)
+    }
+    for (lim, p) in [(F24_005, 0.05f32), (F24_010, 0.1f32), (F24_020, 0.2f32), (F24_025, 0.25f32)] {
+        assert ((lim - 1).to_u32().to_i32().to_f32() * 5.9604645e-8) < p
+        assert !(lim.to_u32().to_i32().to_f32() * 5.9604645e-8 < p)
+    }
+    for (n, mag, sh) in [(7u64, 2454267027u64, 34u64), (3u64, 2863311531u64, 33u64), (5u64, 3435973837u64, 34u64)] {
+        for b in [0u64, 1, n - 1, n, n + 1, 100000, 0x7ffffffcu64, 0x7ffffffdu64, 0x7ffffffeu64] {
+            std.test.assert_eq("magic div", (b * mag) >> sh, b / n)
+        }
+    }
+}
+
+test "weighted two-plant pick_state matches pow and tracks turned" {
+    let r_info = bloodseed.java_random.Random.new(2345)
+    let info = bloodseed.noise.Octaves.new(mut r_info, 1)
+    for (w1, w2) in [(2i32, 1i32), (1, 4), (3, 1)] {
+        let src = bloodseed.plans.Source.Two { first: DANDELION, weight: w1, second: DEAD_BUSH, other: w2 }
+        let (ra, rb) = (bloodseed.java_random.Random.new(777), bloodseed.java_random.Random.new(777))
+        let (ta, tb) = (false, false)
+        for _ in 0..200 {
+            let got = pick_state(src, mut ta, info, mut ra, 0, 0)
+            let (one, two) = if tb { ((DEAD_BUSH, w2), (DANDELION, w1)) } else { ((DANDELION, w1), (DEAD_BUSH, w2)) }
+            let a = -std.f64.pow(rb.float().to_f64(), (1.0f32 / one.1.to_f32()).to_f64())
+            let b = -std.f64.pow(rb.float().to_f64(), (1.0f32 / two.1.to_f32()).to_f64())
+            let want = if b < a { tb = !tb; two.0 } else { one.0 }
+            std.test.assert_eq("pick_state", got, want)
+            std.test.assert_eq("turned", ta, tb)
+        }
+    }
+}
+
+test "unified patch search matches patch_general across all 23 patches in ground and sky" {
+    let r_info = bloodseed.java_random.Random.new(2345)
+    let info = bloodseed.noise.Octaves.new(mut r_info, 1)
+    for pi in 0..23u64 {
+        let p = bloodseed.plans.PATCHES[pi]
+        for y in [64i64, 72i64] {
+            let (sa, sb) = (fresh_scene(6, 6), fresh_scene(6, 6))
+            let floor = if pi == 2 || pi == 3 { bloodseed.states.of("mycelium[snowy=false]") }
+                else if pi == 4 || pi == 8 || pi == 9 { bloodseed.states.of("sand") }
+                else if pi == 18 { WATER_FIRST }
+                else { GRASS_BLOCK }
+            fill_floor(mut sa, 63, floor)
+            fill_floor(mut sb, 63, floor)
+            if pi == 4 {
+                sa.set(8, 63, 8, WATER_FIRST); sb.set(8, 63, 8, WATER_FIRST)
+                sa.changes.clear(); sb.changes.clear()
+            }
+            if y == 72 && (pi & 1) == 1 {
+                // Corner pillar inside the 15x15 box: center is in the sky, box_below must return false.
+                sa.set(15, 70, 15, floor); sb.set(15, 70, 15, floor)
+                sa.changes.clear(); sb.changes.clear()
+            }
+            let (ra, rb) = (bloodseed.java_random.Random.new(1000 + pi * 37 + y.to_u64()), bloodseed.java_random.Random.new(1000 + pi * 37 + y.to_u64()))
+            let got = patch(p, info, mut sa, mut ra, 8, y, 8)
+            let st_b = pick_state(p.what, mut sb.turned, info, mut rb, sb.cx * 16 + 8, sb.cz * 16 + 8)
+            let want = patch_general(st_b, p, mut sb, mut rb, 8, y, 8)
+            std.test.assert_eq("patch placed", got, want)
+            std.test.assert_eq("patch rng", ra.state, rb.state)
+            std.test.assert_eq("patch turned", sa.turned, sb.turned)
+            assert sa.blocks == sb.blocks
+        }
+    }
+}
+
+test "kelp magma_block 1.16.5 quirk and height clamping" {
+    let magma = bloodseed.states.of("magma_block")
+    // 2-block water on magma_block: places 1 kelp_plant and returns false.
+    let s = fresh_scene(6, 6)
+    s.set(5, 60, 5, magma); s.set(5, 61, 5, WATER_FIRST); s.set(5, 62, 5, WATER_FIRST)
+    s.changes.clear()
+    let r = bloodseed.java_random.Random.new(42)
+    assert !kelp(mut s, mut r, 5, 61, 5)
+    std.test.assert_eq("magma 2-deep body", s.get(5, 61, 5), KELP_PLANT)
+    std.test.assert_eq("magma 2-deep top untouched", s.get(5, 62, 5), WATER_FIRST)
+    // 1-block water on magma_block: places nothing.
+    let s2 = fresh_scene(6, 6)
+    s2.set(5, 60, 5, magma); s2.set(5, 61, 5, WATER_FIRST)
+    s2.changes.clear()
+    assert !kelp(mut s2, mut r, 5, 61, 5)
+    std.test.assert_eq("magma 1-deep unchanged", s2.changes.len(), 0u64)
+}
+
+test "vines consumes 768 draws without placing blocks" {
+    let s = fresh_scene(6, 6)
+    let (r, ref_r) = (bloodseed.java_random.Random.new(12345), bloodseed.java_random.Random.new(12345))
+    assert vines(mut s, mut r, 4, 80, 4)
+    for _ in 0..768 { let _ = ref_r.below(4) }
+    std.test.assert_eq("vines rng", r.state, ref_r.state)
+    std.test.assert_eq("vines places nothing", s.changes.len(), 0u64)
+}
+
+test "all aquatic, bamboo, mushroom and coral features are slot-independent" {
+    check_slot_invariant { mut s, mut r =>
+        fill_floor(mut s, 50, STONE)
+        for y in 51..64i64 { fill_floor(mut s, y, WATER_FIRST) }
+        seagrass(0.6, mut s, mut r, 8, 51, 8)
+    }
+    check_slot_invariant { mut s, mut _r =>
+        s.set(4, 30, 4, STONE); s.set(4, 31, 4, WATER_FIRST); s.set(4, 32, 4, WATER_FIRST); s.changes.clear()
+        cave_seagrass(mut s, 4, 31, 4)
+    }
+    check_slot_invariant { mut s, mut r =>
+        fill_floor(mut s, 50, STONE)
+        for y in 51..64i64 { fill_floor(mut s, y, WATER_FIRST) }
+        kelp(mut s, mut r, 8, 51, 8)
+    }
+    check_slot_invariant { mut s, mut r =>
+        fill_floor(mut s, 63, GRASS_BLOCK)
+        bamboo(1.0, mut s, mut r, 8, 64, 8)
+    }
+    check_slot_invariant { mut s, mut r =>
+        fill_floor(mut s, 50, STONE)
+        for y in 51..64i64 { fill_floor(mut s, y, WATER_FIRST) }
+        sea_pickles(20, 0, mut s, mut r, 8, 51, 8)
+    }
+    check_slot_invariant { mut s, mut r =>
+        fill_floor(mut s, 63, GRASS_BLOCK)
+        let cap = bloodseed.states.of("red_mushroom_block[down=false,east=true,north=true,south=true,up=true,west=true]")
+        let stem = bloodseed.states.of("mushroom_stem[down=false,east=true,north=true,south=true,up=false,west=true]")
+        huge_mushroom(true, cap, stem, 2, mut s, mut r, 8, 64, 8)
+    }
+    check_slot_invariant { mut s, mut r =>
+        fill_floor(mut s, 50, STONE)
+        for y in 51..65i64 { fill_floor(mut s, y, WATER_FIRST) }
+        coral_tree(mut s, mut r, 8, 52, 8) && coral_claw(mut s, mut r, 10, 52, 6) && coral_mushroom(mut s, mut r, 4, 52, 10)
+    }
+}

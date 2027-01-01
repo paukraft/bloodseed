@@ -25,9 +25,13 @@ pub enum Structure {
     Monument(bloodseed.monuments.Monument)
     Mansion(bloodseed.mansions.Mansion)
     Village(bloodseed.villages.Village)
+    Igloo(bloodseed.ruins.Igloo)
+    Shipwreck(bloodseed.ruins.Shipwreck)
+    OceanRuin(bloodseed.ruins.OceanRuin)
+    RuinedPortal(bloodseed.ruins.RuinedPortal)
 }
 
-/// Lays out the structure that starts in chunk (`x`, `z`). `Nothing` for kinds that bloodseed cannot build yet.
+/// Lays out the structure that starts in chunk (`x`, `z`). `Nothing` if it needs the game's plans and there is no jar.
 pub fn Builder.make(mut b: Builder, kind: bloodseed.places.Kind, x: i64, z: i64) -> Structure fails { bloodseed.templates.NotTheGame } {
     match kind {
         .Mineshaft => .Mine(bloodseed.mines.make(b, x, z, b.places.biome(x, z)))
@@ -37,7 +41,10 @@ pub fn Builder.make(mut b: Builder, kind: bloodseed.places.Kind, x: i64, z: i64)
         .Mansion => if b.jar.is_some() { .Mansion(bloodseed.mansions.make(mut b, x, z)?) } else { .Nothing }
         .Village => if b.jar.is_some() { .Village(bloodseed.villages.make(mut b, x, z)?) } else { .Nothing }
         .Outpost => if b.jar.is_some() { .Village(bloodseed.villages.outpost(mut b, x, z)?) } else { .Nothing }
-        _ => .Nothing
+        .Igloo => if bloodseed.ruins.make_igloo(mut b, x, z)? is .Some(m) { .Igloo(m) } else { .Nothing }
+        .Shipwreck => if bloodseed.ruins.make_shipwreck(mut b, x, z)? is .Some(m) { .Shipwreck(m) } else { .Nothing }
+        .OceanRuin => if bloodseed.ruins.make_ocean_ruin(mut b, x, z)? is .Some(m) { .OceanRuin(m) } else { .Nothing }
+        .RuinedPortal => if bloodseed.ruins.make_ruined_portal(mut b, x, z)? is .Some(m) { .RuinedPortal(m) } else { .Nothing }
     }
 }
 
@@ -51,6 +58,10 @@ pub fn Structure.pieces(s: Structure) -> Vec<(str, bloodseed.pieces.Box)> {
         .Monument(m) => m.pieces()
         .Mansion(m) => m.pieces()
         .Village(v) => v.pieces()
+        .Igloo(m) => m.pieces()
+        .Shipwreck(m) => m.pieces()
+        .OceanRuin(m) => m.pieces()
+        .RuinedPortal(m) => m.pieces()
     }
 }
 
@@ -86,5 +97,9 @@ pub fn Builder.build(mut b: Builder, mut s: Structure, mut scene: bloodseed.scen
         .Monument(m) => m.build(mut scene, mut r)
         .Mansion(m) => m.build(mut scene, mut b, mut r)?
         .Village(v) => v.build(mut b, mut scene, mut r)?
+        .Igloo(m) => m.build(mut b, mut scene, mut r)?
+        .Shipwreck(m) => m.build(mut b, mut scene, mut r)?
+        .OceanRuin(m) => m.build(mut b, mut scene, mut r)?
+        .RuinedPortal(m) => m.build(mut b, mut scene, mut r)?
     }
 }
