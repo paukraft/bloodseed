@@ -38,16 +38,15 @@ fn entry(s: bloodseed.scene.Scene, step: u8, place: u8) -> Option<bloodseed.plan
     .None
 }
 
-/// Opens the 1.16.5 server jar from either the repo root or inside `truth/`.
-pub fn game_jar() -> bloodseed.templates.Jar needs { std.sys.Fs } fails { std.sys.IoError, bloodseed.templates.NotTheGame } {
-    let path = if std.sys.Fs.exists("truth/jars/1.16.5.jar") ?? false { "truth/jars/1.16.5.jar" } else { "jars/1.16.5.jar" }
-    bloodseed.templates.Jar.open(path)?
+/// The game itself, for fossils and for structures that follow its plans. None if it is not in `truth/jars`.
+pub fn game_jar() -> Option<bloodseed.templates.Jar> needs { std.sys.Fs } fails { std.sys.IoError, bloodseed.templates.NotTheGame } {
+    for path in ["truth/jars/1.16.5.jar", "jars/1.16.5.jar"] { if std.sys.Fs.exists(path)? { return .Some(bloodseed.templates.Jar.open(path)?) } }
+    .None
 }
 
 fn placer() -> bloodseed.place.Placer needs { std.sys.Fs } fails { std.sys.IoError, bloodseed.templates.NotTheGame } {
-    let jar = game_jar()?
     let p = bloodseed.place.Placer.new()
-    p.load_fossils(mut jar)?
+    if move game_jar()? is .Some(jar) { p.load_fossils(mut jar)? }
     p
 }
 

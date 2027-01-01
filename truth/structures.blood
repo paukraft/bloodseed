@@ -58,9 +58,6 @@ pub fn rare(path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
     missing + more
 }
 
-/// The game itself, for the structures that follow its plans.
-fn jar() -> Option<bloodseed.templates.Jar> needs { std.sys.Fs } fails { std.sys.IoError, bloodseed.templates.NotTheGame } { .Some(bloodseed.golden_features.game_jar()?) }
-
 /// FNV-1a over the 65,536 block state names of a chunk, one per line.
 fn hash_ground(c: bloodseed.chunk.Chunk, names: [str]) -> u64 {
     let h: u64 = 0xcbf29ce484222325
@@ -75,7 +72,7 @@ fn hash_ground(c: bloodseed.chunk.Chunk, names: [str]) -> u64 {
 /// Compares pieces, levelled ground and blocks with a file of `Structures.java blocks`. Kinds that bloodseed cannot build yet are left out.
 pub fn build(path: str, only: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer, bloodseed.templates.NotTheGame } {
     let (scene, chunk) = (bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new())
-    let builder = bloodseed.structures.Builder.new(0, jar()?)?
+    let builder = bloodseed.structures.Builder.new(0, bloodseed.golden_features.game_jar()?)?
     let (here, thing): (str, bloodseed.structures.Structure) = ("", .Nothing)
     let gnames: Vec<str> = [bloodseed.states.name(bloodseed.scene.GROUND[i]) for i in 0..28u64]
     // For each kind: structures, wrong pieces, ground chunks, wrong ground, block chunks, wrong blocks.
@@ -133,7 +130,7 @@ pub fn build(path: str, only: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fa
 
 /// Prints the pieces of a structure, or with a chunk the blocks that it changes there, like `Structures.java pieces` and `diff`.
 fn show(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer, bloodseed.templates.NotTheGame } {
-    let builder = bloodseed.structures.Builder.new(std.num.parse_i64(a[1])?.to_u64(), jar()?)?
+    let builder = bloodseed.structures.Builder.new(std.num.parse_i64(a[1])?.to_u64(), bloodseed.golden_features.game_jar()?)?
     let n: u64 = 0
     while n < 13 && bloodseed.places.KINDS[n].name() != a[4] { n += 1 }
     let thing = builder.make(bloodseed.places.KINDS[n], std.num.parse_i64(a[2])?, std.num.parse_i64(a[3])?)?

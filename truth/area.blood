@@ -5,7 +5,7 @@ fn bench(side: i64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError,
     for round in 0..5u64 {
         let total: u64 = 0
         for world in 0..4u64 {
-            let m = bloodseed.area.Maker.new(world * 977, .Some(bloodseed.golden_features.game_jar()?))?
+            let m = bloodseed.area.Maker.new(world * 977, bloodseed.golden_features.game_jar()?)?
             let t = std.perf.now_ns()
             m.make(world.to_i64() * 300 - 500, world.to_i64() * 1000 - 700, side, side, bloodseed.area.EVERYTHING, { _x, _z, blocks => sum += blocks[round].to_u64() })?
             total += std.perf.now_ns() - t
@@ -20,7 +20,7 @@ pub fn compare(path: str, seed: i64, x0: i64, z0: i64, w: i64, h: i64, without: 
     let wanted = bloodseed.area.EVERYTHING
     if without != "" { if without == "structures" { wanted.kinds = [false; 14] } else { wanted.things = [false; 9] } }
     let theirs = std.sys.Fs.read(path)?
-    let m = bloodseed.area.Maker.new(seed.to_u64(), .Some(bloodseed.golden_features.game_jar()?))?
+    let m = bloodseed.area.Maker.new(seed.to_u64(), bloodseed.golden_features.game_jar()?)?
     let (bad, chunks): (u64, u64) = (0, 0)
     let (missing, more): (Vec<u64>, Vec<u64>) = (Vec.filled(bloodseed.states.COUNT, 0), Vec.filled(bloodseed.states.COUNT, 0))
     m.make(x0, z0, w, h, wanted, { x, z, blocks =>

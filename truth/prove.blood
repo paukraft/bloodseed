@@ -182,6 +182,11 @@ fn verify() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoEr
         let path = std.path.join(gdir, name)
         let bad = if name.starts_with("terrain-") {
             bloodseed.golden_terrain.compare(path, "") catch { _ => { std.sys.Stdio.eprintln("$path: cannot read or compare"); status = 1; continue } }
+        } else if name.starts_with("features-") {
+            bloodseed.golden_features.compare(path, "") catch { _ => { std.sys.Stdio.eprintln("$path: cannot read or compare"); status = 1; continue } }
+        } else if name.starts_with("structures-") {
+            // Without the game's jar this leaves out the kinds that follow its plans.
+            bloodseed.golden_structures.build(path, "") catch { _ => { std.sys.Stdio.eprintln("$path: cannot read or compare"); status = 1; continue } }
         } else {
             let stem = name[0..name.len() - 4].clone()
             let ver = if stem.ends_with("-extra") { stem[0..stem.len() - 6].clone() } else { stem }
