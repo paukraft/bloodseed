@@ -1,7 +1,7 @@
 namespace bloodseed.golden_structures
 
 /// Compares the starts in the squares of chunks that the file covers, and looks for starts that the game does not have.
-fn compare(path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer } {
+pub fn compare(path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer } {
     let lines: Vec<(str, Vec<(i64, i64, str)>)> = []
     for line in std.sys.Fs.read_text(path)?.lines() {
         let f = line.split(" ")
@@ -33,7 +33,7 @@ fn compare(path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys
 
 /// The same for strongholds and mansions, which are too rare for squares of chunks: all strongholds, and the mansions of 24 x 24
 /// squares around the origin.
-fn rare(path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer } {
+pub fn rare(path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer } {
     let text = std.sys.Fs.read_text(path)?
     let theirs: std.Set<str> = std.Set.new()
     let seeds: Vec<str> = []
@@ -59,7 +59,7 @@ fn rare(path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.Io
 }
 
 /// The game itself, for the structures that follow its plans.
-fn jar() -> Option<bloodseed.templates.Jar> needs { std.sys.Fs } fails { std.sys.IoError, bloodseed.templates.NotTheGame } { .Some(bloodseed.templates.Jar.open("truth/jars/1.16.5.jar")?) }
+fn jar() -> Option<bloodseed.templates.Jar> needs { std.sys.Fs } fails { std.sys.IoError, bloodseed.templates.NotTheGame } { .Some(bloodseed.golden_features.game_jar()?) }
 
 /// FNV-1a over the 65,536 block state names of a chunk, one per line.
 fn hash_ground(c: bloodseed.chunk.Chunk, names: [str]) -> u64 {
@@ -73,7 +73,7 @@ fn hash_ground(c: bloodseed.chunk.Chunk, names: [str]) -> u64 {
 }
 
 /// Compares pieces, levelled ground and blocks with a file of `Structures.java blocks`. Kinds that bloodseed cannot build yet are left out.
-fn build(path: str, only: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer, bloodseed.templates.NotTheGame } {
+pub fn build(path: str, only: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer, bloodseed.templates.NotTheGame } {
     let (scene, chunk) = (bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new())
     let builder = bloodseed.structures.Builder.new(0, jar()?)?
     let (here, thing): (str, bloodseed.structures.Structure) = ("", .Nothing)

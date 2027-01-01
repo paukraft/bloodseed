@@ -7,21 +7,32 @@ checked against the seed state the game stored, so a wrong name stops the progra
 
 ## Check bloodseed
 
-    truth/verify.sh
+    blood run --release bloodseed.prove.main -- verify
 
-Compares bloodseed with every case here: 15 versions, 180,180 maps, 529 million cells, in a few
-seconds. Needs Blood only. The cases of `voronoi:1` are skipped, because bloodseed stops at cells of 4
-blocks. Versions with the same rules have the same maps. Beta 1.8.1 and 1.17.1 have no golden file here. We compared them
-once with the game's classes, 1,500 maps of `full:4` and 120 of every other layer each: none differ.
+Compares bloodseed with every case here: 15 versions, 180,180 maps, 529 million cells (plus any
+`terrain-*.txt` golden file), in a few seconds. Needs Blood only. The cases of `voronoi:1` are
+skipped, because bloodseed stops at cells of 4 blocks. Versions with the same rules have the same
+maps. Beta 1.8.1 and 1.17.1 have no golden file here. We compared them once with the game's classes,
+1,500 maps of `full:4` and 120 of every other layer each: none differ.
 
 ## Rebuild
 
-    ./generate.sh PATH_TO_CUBIOMES [VERSION...]
+    blood run --release bloodseed.prove.main -- generate PATH_TO_CUBIOMES [VERSION...]
 
-It downloads the jars from Mojang's version manifest (SHA-1 checked) into `jars/`, writes `golden/`,
-then runs `check` (cubiomes on the same cases) and keeps its report in `logs/VERSION.check`. The exit
-code is 1 if any case differs. Needs JDK 11, gcc, curl, jq and a built `libcubiomes.a`.
-The case list comes from a fixed random seed, so a rebuild gives the same files.
+It downloads the jars from Mojang's version manifest (SHA-1 checked in Blood) into `jars/`, writes
+`golden/`, then builds `check` from `check.blood` against `libcubiomes.a` (cubiomes on the same
+cases) and keeps its report in `logs/VERSION.check`. The exit code is 1 if any case differs. Needs
+Blood, JDK 11, curl and a built `libcubiomes.a`. The case list comes from a fixed random seed, so a
+rebuild gives the same files.
+
+To download official jars alone (SHA-1 checked):
+
+    blood run --release bloodseed.prove.main -- fetch server|client FOLDER VERSION...
+
+To build and check 1.16.5 world generation (terrain, features, structures and full areas) against
+Mojang's classes (`Terrain.java`, `Features.java`, `Structures.java`, `Area.java`):
+
+    blood run --release bloodseed.prove.main -- worldgen [terrain|features|structures|area...]
 
 Never ship or share `jars/`. Mojang does not list a server jar for 1.0 and 1.1, so those two use the
 official client jar. Everything else uses the server jar.

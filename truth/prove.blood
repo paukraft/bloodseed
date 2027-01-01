@@ -1,0 +1,271 @@
+/// Ground-truth helper for bloodseed: fetches Mojang jars, builds golden maps and checks bloodseed
+/// against Mojang's own classes and cubiomes.
+///   prove fetch server|client FOLDER VERSION...
+///   prove generate PATH_TO_CUBIOMES [VERSION...]
+///   prove verify
+///   prove worldgen [terrain|features|structures|area...]
+namespace bloodseed.prove
+
+const MANIFEST_URL: str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+
+const DEFAULT_VERSIONS: [str; 15] = [
+    "1.0", "1.1", "1.2.5", "1.3.2", "1.4.7", "1.5.2", "1.6.4", "1.7.10",
+    "1.8.9", "1.10.2", "1.12.2", "1.13.2", "1.14.4", "1.15.2", "1.16.5",
+]
+
+struct Stop { message: str }
+
+fn truth_dir() -> str needs { std.sys.Fs } {
+    if std.sys.Fs.exists("truth/Truth.java") ?? false { "truth" } else { "." }
+}
+
+fn cmd(prog: str, args: Vec<str>, dir: str) -> std.sys.Command {
+    let c = std.sys.command(prog)
+    for a in args { std.sys.arg(mut c, a) }
+    if dir != "" { std.sys.in_dir(mut c, dir) }
+    c
+}
+
+fn run_ok(prog: str, args: Vec<str>, dir: str) -> std.sys.Output needs { std.sys.Process } fails { Stop, std.sys.IoError } {
+    let out = std.sys.Process.run_status(cmd(prog, args, dir))?
+    if out.status is .Code(0) { return out }
+    let detail = tail_lines(if out.stderr.trim() != "" { out.stderr } else { out.stdout }, 5)
+    fail Stop { message: if detail != "" { detail } else { "$prog exited with ${out.status}" } }
+}
+
+fn tail_lines(text: str, n: u64) -> str {
+    let lines = text.lines()
+    let end = lines.len()
+    while end > 0 && lines[end - 1] == "" { end -= 1 }
+    if end == 0 { return "" }
+    let start = if end > n { end - n } else { 0 }
+    std.text.join([lines[i].clone() for i in start..end], "\n")
+}
+
+fn json_str(v: std.json.Value, key: str) -> Option<str> {
+    if v.get_view(key) is .Some(f) { f.as_str() } else { .None }
+}
+
+/// Fetches a file over HTTPS with `curl` (the standard library has no TLS client).
+fn curl_text(url: str) -> str needs { std.sys.Process } fails { Stop, std.sys.IoError } {
+    run_ok("curl", ["-sSfL", url.clone()], "")?.stdout
+}
+
+fn sha1_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let h = std.crypto.Sha1.new()
+    h.update(std.sys.Fs.read(path)?)
+    std.enc.hex_str(h.finish())
+}
+
+/// Downloads one Mojang artifact (such as `server`, `client` or `server_mappings`) and checks its SHA-1.
+fn fetch_one(manifest: std.json.Value, kind: str, target: str, version: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let url = ""
+    if manifest.get_view("versions") is .Some(vers) {
+        for i in 0..vers.len() {
+            if vers.at_view(i) is .Some(item) && json_str(item, "id") == .Some(version.clone()) {
+                url = json_str(item, "url") ?? ""
+                break
+            }
+        }
+    }
+    if url == "" { fail Stop { message: "$version is not in the manifest" } }
+    let meta = std.json.decode<std.json.Value>(curl_text(url)?) catch { _ => fail Stop { message: "bad metadata for $version" } }
+    let (sha, dl) = match meta.get_view("downloads") {
+        .Some(d) => match d.get_view(kind) {
+            .Some(entry) => (json_str(entry, "sha1") ?? "", json_str(entry, "url") ?? "")
+            .None => ("", "")
+        }
+        .None => ("", "")
+    }
+    if sha == "" || dl == "" { fail Stop { message: "no $kind jar for $version" } }
+    if !(std.sys.Fs.exists(target) ?? false) {
+        let _ = run_ok("curl", ["-sSfL", "-o", target.clone(), dl], "")?
+    }
+    let got = sha1_file(target)?
+    if got != sha {
+        std.sys.Stdio.eprintln("$target: FAILED (got $got, want $sha)")
+        fail Stop { message: "$target failed SHA-1 check" }
+    }
+    std.sys.Stdio.write_out("$target: OK\n")?
+}
+
+fn load_manifest() -> std.json.Value needs { std.sys.Process } fails { Stop, std.sys.IoError } {
+    std.json.decode<std.json.Value>(curl_text(MANIFEST_URL)?) catch { _ => fail Stop { message: "cannot parse Mojang manifest" } }
+}
+
+fn fetch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    if args.len < 3 { fail Stop { message: "usage: prove fetch server|client FOLDER VERSION..." } }
+    let (kind, out) = (args[0].clone(), args[1].clone())
+    std.sys.Fs.make_dir_all(out)?
+    let manifest = load_manifest()?
+    for i in 2..args.len {
+        let v = args[i].clone()
+        fetch_one(manifest, kind, std.path.join(out, "$v.jar"), v)?
+    }
+    0
+}
+
+/// Builds `truth/check` from `truth/check.blood` against `cubiomes/libcubiomes.a`.
+fn build_check(root: str, cubiomes: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let lib = std.path.join(cubiomes, "libcubiomes.a")
+    if !(std.sys.Fs.exists(lib) ?? false) { fail Stop { message: "missing $lib" } }
+    let abs_root = std.sys.Fs.resolve(root)?
+    let pkg = std.path.join(abs_root, "logs/check-pkg")
+    let out = std.path.join(abs_root, "check")
+    let _ = try std.sys.Fs.remove_tree(pkg)
+    std.sys.Fs.make_dir_all(std.path.join(pkg, "vendor/lib"))?
+    std.sys.Fs.write(std.path.join(pkg, "vendor/lib/libcubiomes.a"), std.sys.Fs.read(lib)?)?
+    std.sys.Fs.write(std.path.join(pkg, "check.blood"), std.sys.Fs.read(std.path.join(abs_root, "check.blood"))?)?
+    std.sys.write_text(std.path.join(pkg, "package.blood"), r#"Package {
+    name: "bloodseed.cubiomes_check"
+    entry: "bloodseed.cubiomes_check.main"
+    ffi: Ffi {
+        symbols: ["str2mc", "setupLayerStack", "setLayerSeed", "getMinLayerCacheSize", "genArea"]
+        common: Link { lib_dirs: ["vendor/lib"], libs: ["cubiomes", "m"] }
+    }
+}
+"#)?
+    defer { let _ = try std.sys.Fs.remove_tree(pkg) }
+    let _ = run_ok("blood", ["build", "-o", out.clone()], pkg)?
+    out
+}
+
+/// Runs a compiled Java tool from `truth/logs` (where the game writes its own log folder).
+fn run_java(root: str, name: str, args: Vec<str>, log_prefix: str) needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let logs = std.path.join(root, "logs")
+    let argv: Vec<str> = ["--illegal-access=permit", "-Xmx2g", "-XX:ActiveProcessorCount=2", "-cp", "../classes", name.clone()]
+    for a in args { argv.push(a.clone()) }
+    let out = std.sys.Process.run_status(cmd("java", argv, logs))?
+    std.sys.write_text(std.path.join(logs, "$log_prefix.out"), out.stdout)?
+    std.sys.write_text(std.path.join(logs, "$log_prefix.err"), out.stderr)?
+    if !(out.status is .Code(0)) {
+        let tail = tail_lines(out.stderr, 5)
+        fail Stop { message: if tail != "" { tail } else { "$name failed with ${out.status}" } }
+    }
+}
+
+fn generate(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    if args.len < 1 { fail Stop { message: "usage: prove generate PATH_TO_CUBIOMES [VERSION...]" } }
+    let root = truth_dir()
+    let cubiomes = std.sys.Fs.resolve(args[0])?
+    let versions: Vec<str> = if args.len > 1 {
+        [args[i].clone() for i in 1..args.len]
+    } else {
+        [v.clone() for v in DEFAULT_VERSIONS]
+    }
+    for sub in ["jars", "classes", "golden", "logs"] { std.sys.Fs.make_dir_all(std.path.join(root, sub))? }
+    let _ = run_ok("javac", ["-d", "classes", "Truth.java"], root)?
+    let check_bin = build_check(root, cubiomes)?
+    let manifest = load_manifest()?
+    let status: u8 = 0
+    for v in versions {
+        // The manifest has no server jar before 1.2.5. The client jar holds the same classes.
+        let kind = if v == "1.0" || v == "1.1" { "client" } else { "server" }
+        fetch_one(manifest, kind, std.path.join(root, "jars/$v.jar"), v)?
+        run_java(root, "Truth", ["golden", v.clone(), "../jars/$v.jar", "../golden/$v.txt", "../golden/$v-extra.txt"], v)?
+        let chk = std.sys.Process.run_status(cmd(check_bin, [v.clone(), "golden/$v.txt", "golden/$v-extra.txt"], root))?
+        std.sys.write_text(std.path.join(root, "logs/$v.check"), chk.stdout)?
+        if !(chk.status is .Code(0)) { status = 1 }
+        let last = tail_lines(chk.stdout, 1)
+        if last != "" { std.sys.Stdio.write_out("$last\n")? }
+    }
+    status
+}
+
+fn verify() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let gdir = std.path.join(truth_dir(), "golden")
+    let entries = std.sys.Fs.list(gdir)?
+    let names = [e.name.clone() for e in entries if e.name.ends_with(".txt")]
+    names.sort()
+    let status: u8 = 0
+    for name in names {
+        let path = std.path.join(gdir, name)
+        let bad = if name.starts_with("terrain-") {
+            bloodseed.golden_terrain.compare(path, "") catch { _ => { std.sys.Stdio.eprintln("$path: cannot read or compare"); status = 1; continue } }
+        } else {
+            let stem = name[0..name.len() - 4].clone()
+            let ver = if stem.ends_with("-extra") { stem[0..stem.len() - 6].clone() } else { stem }
+            bloodseed.golden.compare(ver, path) catch { _ => { std.sys.Stdio.eprintln("$path: cannot read or compare"); status = 1; continue } }
+        }
+        if bad > 0 { status = 1 }
+    }
+    status
+}
+
+/// Makes 1.16.5 worldgen truth files with Mojang's own classes and compares them with bloodseed.
+fn worldgen(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let root = truth_dir()
+    for sub in ["jars", "classes", "logs"] { std.sys.Fs.make_dir_all(std.path.join(root, sub))? }
+    let jar = std.path.join(root, "jars/1.16.5.jar")
+    let map = std.path.join(root, "jars/1.16.5.map")
+    if !(std.sys.Fs.exists(jar) ?? false) || !(std.sys.Fs.exists(map) ?? false) {
+        let manifest = load_manifest()?
+        if !(std.sys.Fs.exists(jar) ?? false) { fetch_one(manifest, "server", jar, "1.16.5")? }
+        if !(std.sys.Fs.exists(map) ?? false) { fetch_one(manifest, "server_mappings", map, "1.16.5")? }
+    }
+    let _ = run_ok("javac", ["-d", "classes", "Terrain.java", "Features.java", "Structures.java", "Area.java"], root)?
+
+    let parts: Vec<str> = if args.len > 0 {
+        [args[i].clone() for i in 0..args.len]
+    } else {
+        ["terrain", "features", "structures", "area"]
+    }
+    let logs = std.path.join(root, "logs")
+    let status: u8 = 0
+    for part in parts {
+        match part {
+            "terrain" => {
+                run_java(root, "Terrain", ["golden", "../jars/1.16.5.jar", "../jars/1.16.5.map", "worldgen-terrain.txt", "12", "10", "1"], "worldgen-terrain")?
+                let bad = bloodseed.golden_terrain.compare(std.path.join(logs, "worldgen-terrain.txt"), "") catch { _ => fail Stop { message: "cannot compare terrain" } }
+                if bad > 0 { status = 1 }
+            }
+            "features" => {
+                run_java(root, "Features", ["golden", "../jars/1.16.5.jar", "../jars/1.16.5.map", "worldgen-features.txt", "3", "3", "1"], "worldgen-features")?
+                let bad = bloodseed.golden_features.compare(std.path.join(logs, "worldgen-features.txt"), "") catch { _ => fail Stop { message: "cannot compare features" } }
+                if bad > 0 { status = 1 }
+            }
+            "structures" => {
+                run_java(root, "Structures", ["golden", "../jars/1.16.5.jar", "../jars/1.16.5.map", "worldgen-structures.txt", "3", "32", "1"], "worldgen-structures")?
+                let b1 = bloodseed.golden_structures.compare(std.path.join(logs, "worldgen-structures.txt")) catch { _ => fail Stop { message: "cannot compare structures" } }
+                run_java(root, "Structures", ["rare", "../jars/1.16.5.jar", "../jars/1.16.5.map", "worldgen-rare.txt", "2", "1"], "worldgen-rare")?
+                let b2 = bloodseed.golden_structures.rare(std.path.join(logs, "worldgen-rare.txt")) catch { _ => fail Stop { message: "cannot compare rare structures" } }
+                let joined = std.sys.Fs.read_text(std.path.join(logs, "worldgen-structures.txt")) catch { _ => fail Stop { message: "cannot read structures" } }
+                let rare_txt = std.sys.Fs.read_text(std.path.join(logs, "worldgen-rare.txt")) catch { _ => fail Stop { message: "cannot read rare structures" } }
+                joined.push(rare_txt)
+                std.sys.write_text(std.path.join(logs, "worldgen-starts.txt"), joined)?
+                run_java(root, "Structures", ["blocks", "../jars/1.16.5.jar", "../jars/1.16.5.map", "worldgen-starts.txt", "worldgen-blocks.txt", "2", "1"], "worldgen-blocks")?
+                let b3 = bloodseed.golden_structures.build(std.path.join(logs, "worldgen-blocks.txt"), "") catch { _ => fail Stop { message: "cannot compare structure blocks" } }
+                if b1 + b2 + b3 > 0 { status = 1 }
+            }
+            "area" => {
+                run_java(root, "Area", ["golden", "../jars/1.16.5.jar", "../jars/1.16.5.map", "worldgen-area.bin", "1", "0", "0", "6", "6"], "worldgen-area")?
+                let bad = bloodseed.golden_area.compare(std.path.join(logs, "worldgen-area.bin"), 1, 0, 0, 6, 6, "", false) catch { _ => fail Stop { message: "cannot compare area" } }
+                if bad > 0 { status = 1 }
+            }
+            _ => fail Stop { message: "unknown worldgen part $part (use terrain, features, structures, area)" }
+        }
+    }
+    status
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        if a.len() == 0 {
+            std.sys.Stdio.eprintln("usage: prove fetch|generate|verify|worldgen ...")
+            return 2
+        }
+        try {
+            match a[0] {
+                "fetch" => fetch(a[1..a.len()])?
+                "generate" => generate(a[1..a.len()])?
+                "verify" => verify()?
+                "worldgen" => worldgen(a[1..a.len()])?
+                _ => { std.sys.Stdio.eprintln("usage: prove fetch|generate|verify|worldgen ..."); 2 }
+            }
+        } catch {
+            Stop { message } => { std.sys.Stdio.eprintln(message); 1 }
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$path: $kind"); 1 }
+        }
+    }
+}

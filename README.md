@@ -103,7 +103,7 @@ Biomes only: no structures, terrain or spawn point. No 1.18 or later, no large b
 
 ## Contributing
 
-Run `blood test` and `truth/verify.sh`. Check changes to the solver against brute force, never against an older solver.
+Run `blood test` and `blood run --release bloodseed.prove.main -- verify`. Check changes to the solver against brute force, never against an older solver.
 
 MIT, see [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Not an official Minecraft product. Not
 approved by or associated with Mojang or Microsoft.

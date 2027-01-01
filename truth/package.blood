@@ -2,4 +2,5 @@ Package {
     name: "bloodseed.golden"
     entry: "bloodseed.golden.main"
     deps: [Dep { name: "bloodseed" }]
+    unloaded: ["truth/check.blood"]
 }

@@ -2,7 +2,7 @@ namespace bloodseed.golden
 
 /// golden VERSION FILE: compares the generator with golden data made by Mojang's own code. Exit code 1 if a case differs.
 /// Files named `-extra` hold the layers after `zoom:64`, which `bloodseed.fine` makes. Single blocks are not supported.
-fn compare(version: str, path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownVersion, bloodseed.version.UnknownLayer } {
+pub fn compare(version: str, path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownVersion, bloodseed.version.UnknownLayer } {
     let (v, release) = (bloodseed.version.Version.parse(version)?, bloodseed.fine.Release.parse(version)?)
     let extra = path.ends_with("-extra.txt")
     let text = std.sys.Fs.read_text(path)?

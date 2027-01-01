@@ -1,0 +1,5 @@
+Package {
+    name: "bloodseed.bench_run"
+    entry: "bloodseed.bench_run.main"
+    deps: [Dep { name: "bloodseed" }]
+}

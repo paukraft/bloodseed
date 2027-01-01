@@ -1,0 +1,166 @@
+/// Runs cubiomes on the cases of golden files and reports every difference to the real game.
+///   check VERSION FILE...
+/// Prints one line per layer, and the first differing cell of each failing case.
+namespace bloodseed.cubiomes_check
+
+const LAYERS: [(str, u64); 38] = [
+    ("continent", 0), ("zoom:2048", 3), ("land:2048", 4), ("zoom:1024", 5),
+    ("land:1024", 6), ("land:1024b", 7), ("land:1024c", 8), ("island:1024", 9),
+    ("snow:1024", 10), ("land:1024d", 11), ("cool:1024", 12), ("heat:1024", 13),
+    ("special:1024", 14), ("zoom:512", 15), ("land:512", 16), ("zoom:256", 17),
+    ("land:256", 18), ("mushroom:256", 19), ("deepocean:256", 20), ("biome:256", 21),
+    ("bamboo:256", 22), ("zoom:128", 23), ("zoom:64", 24), ("edge:64", 25),
+    ("hills:64", 29), ("sunflower:64", 30), ("zoom:32", 31), ("land:32", 32),
+    ("shore:32", 34), ("zoom:16", 33), ("shore:16", 34), ("swampriver:16", 35),
+    ("zoom:8", 36), ("zoom:4", 37), ("smooth:4", 38), ("rivermix:4", 47),
+    ("oceanmix:4", 55), ("voronoi:1", 56),
+]
+
+@repr(C) @derive(Copy)
+struct Layer {
+    get_map: u64
+    mc: i8
+    zoom: i8
+    edge: i8
+    pad: u8
+    scale: i32
+    layer_salt: u64
+    start_salt: u64
+    start_seed: u64
+    noise: u64
+    data: u64
+    p: u64
+    p2: u64
+}
+
+@repr(C) @derive(Copy)
+struct LayerStack {
+    layers: [Layer; 61]
+    entries: [u64; 5]
+    ocean_rnd: [u64; 40]
+}
+
+extern service Cubiomes {
+    fn str2mc(@ptr s: [u8]) -> i32 = "str2mc"
+    fn setup_layer_stack(mut g: LayerStack, mc: i32, large: i32) = "setupLayerStack"
+    fn set_layer_seed(mut l: Layer, seed: u64) = "setLayerSeed"
+    fn get_min_cache(l: Layer, w: i32, h: i32) -> std.ffi.CSize = "getMinLayerCacheSize"
+    fn gen_area(l: Layer, @ptr mut out: [i32], x: i32, z: i32, w: i32, h: i32) -> i32 = "genArea"
+}
+
+fn zero_layer() -> Layer {
+    Layer { get_map: 0, mc: 0, zoom: 0, edge: 0, pad: 0, scale: 0, layer_salt: 0, start_salt: 0, start_seed: 0, noise: 0, data: 0, p: 0, p2: 0 }
+}
+
+fn zero_stack() -> LayerStack { LayerStack { layers: [zero_layer(); 61], entries: [0; 5], ocean_rnd: [0; 40] } }
+
+@overflow(wrap)
+fn fnv(v: [i32], n: u64) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..n {
+        let x = v[i].to_i64().to_u64()
+        h = (h ^ (x & 255)) * 0x100000001b3
+        h = (h ^ ((x >> 8) & 255)) * 0x100000001b3
+    }
+    h
+}
+
+fn find_layer(name: str) -> Option<u64> {
+    for i in 0..LAYERS.len() { if LAYERS[i].0 == name { return .Some(i) } }
+    .None
+}
+
+fn pad_right(s: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_end(mut out, s, width, std.text.Char(32))
+    out
+}
+
+fn pad_left(s: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_start(mut out, s, width, std.text.Char(32))
+    out
+}
+
+fn run(a: Vec<str>) -> u8 needs { Cubiomes, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if a.len() < 2 { std.sys.Stdio.eprintln("usage: check VERSION FILE..."); return 2 }
+    let ver = a[0].clone()
+    let cver = std.bytes.Bytes.new()
+    cver.push_str(ver)
+    cver.push_byte(0)
+    let mc = Cubiomes.str2mc(cver.view_of())
+    if mc == 0 { std.sys.Stdio.eprintln("usage: check VERSION FILE..."); return 2 }
+
+    let g = zero_stack()
+    let (cases, bad, cells): ([u64; 38], [u64; 38], [u64; 38]) = ([0; 38], [0; 38], [0; 38])
+
+    for fi in 1..a.len() {
+        let path = a[fi].clone()
+        let text = std.sys.Fs.read_text(path) catch { _ => { std.sys.Stdio.eprintln("cannot read $path"); return 2 } }
+        let no: u64 = 0
+        for line in text.lines() {
+            no += 1
+            let f = line.split(" ")
+            if f.len() < 8 { std.sys.Stdio.eprintln("$path:$no: cannot read"); return 2 }
+            let seed = std.num.parse_i64(f[0]) catch { _ => { std.sys.Stdio.eprintln("$path:$no: cannot read"); return 2 } }
+            let name = f[1].clone()
+            let (x, z, w, h) = try {
+                (std.num.parse_i64(f[2])?.to_i32(), std.num.parse_i64(f[3])?.to_i32(), std.num.parse_i64(f[4])?.to_i32(), std.num.parse_i64(f[5])?.to_i32())
+            } catch { _ => { std.sys.Stdio.eprintln("$path:$no: cannot read"); return 2 } }
+            let .Some(i) = find_layer(name) else { std.sys.Stdio.eprintln("$path:$no: unknown layer $name"); return 2 }
+            let id = LAYERS[i].1
+
+            // A fresh stack per case: setLayerSeed only seeds the layers above the one it is given.
+            Cubiomes.setup_layer_stack(mut g, mc, 0)
+            Cubiomes.set_layer_seed(mut g.layers[id], seed.to_u64())
+            let cap = Cubiomes.get_min_cache(g.layers[id], w, h).to_u64()
+            let v = Vec.filled(cap, 0i32)
+            if g.layers[id].get_map == 0 || Cubiomes.gen_area(g.layers[id], mut v, x, z, w, h) != 0 {
+                std.sys.Stdio.eprintln("$path:$no: cubiomes has no $name")
+                return 2
+            }
+
+            let (wu, hu) = (w.to_i64().to_u64(), h.to_i64().to_u64())
+            let count = wu * hu
+            let failed = false
+            if f[6] == "raw" {
+                if f.len() < 7 + count { std.sys.Stdio.eprintln("$path:$no: too few values"); return 2 }
+                for k in 0..count {
+                    let want = std.num.parse_i64(f[7 + k]) catch { _ => { std.sys.Stdio.eprintln("$path:$no: too few values"); return 2 } }
+                    if want.to_i32() != v[k] && !failed {
+                        failed = true
+                        let cx = x.to_i64() + (k % wu).to_i64()
+                        let cz = z.to_i64() + (k / wu).to_i64()
+                        std.sys.Stdio.write_out("DIFF $ver seed $seed $name cell ($cx, $cz): game $want, cubiomes ${v[k]}\n")?
+                    }
+                }
+            } else {
+                let got = std.text.fmt_hex_u64(fnv(v, count), 16)
+                if got != f[7] {
+                    failed = true
+                    std.sys.Stdio.write_out("DIFF $ver seed $seed $name region $x $z $w $h: hash differs\n")?
+                }
+            }
+            cases[i] += 1
+            cells[i] += count
+            if failed { bad[i] += 1 }
+        }
+    }
+
+    let (all, wrong): (u64, u64) = (0, 0)
+    for i in 0..LAYERS.len() {
+        if cases[i] > 0 {
+            std.sys.Stdio.write_out("${pad_right(ver, 8)}${pad_right(LAYERS[i].0, 15)}${pad_left("${cases[i]}", 6)} cases ${pad_left("${cells[i]}", 9)} cells ${pad_left("${bad[i]}", 5)} cases differ\n")?
+            all += cases[i]
+            wrong += bad[i]
+        }
+    }
+    std.sys.Stdio.write_out("${pad_right(ver, 8)}${pad_right("total", 15)}${pad_left("$all", 6)} cases, $wrong differ\n")?
+    if wrong > 0 { 1 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Cubiomes } {
+        run(std.os.args()) catch { _ => 2 }
+    }
+}

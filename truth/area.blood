@@ -5,7 +5,7 @@ fn bench(side: i64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError,
     for round in 0..5u64 {
         let total: u64 = 0
         for world in 0..4u64 {
-            let m = bloodseed.area.Maker.new(world * 977, .Some(bloodseed.templates.Jar.open("truth/jars/1.16.5.jar")?))?
+            let m = bloodseed.area.Maker.new(world * 977, .Some(bloodseed.golden_features.game_jar()?))?
             let t = std.perf.now_ns()
             m.make(world.to_i64() * 300 - 500, world.to_i64() * 1000 - 700, side, side, bloodseed.area.EVERYTHING, { _x, _z, blocks => sum += blocks[round].to_u64() })?
             total += std.perf.now_ns() - t
@@ -13,6 +13,34 @@ fn bench(side: i64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError,
         best = std.num.min(best, total / 4 / (side * side).to_u64())
     }
     std.sys.Stdio.write_out("$best ns for a finished chunk ($sum)\n")?
+}
+
+/// Compares a generated area against a binary file written by `Area.java golden`.
+pub fn compare(path: str, seed: i64, x0: i64, z0: i64, w: i64, h: i64, without: str, verbose: bool) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, bloodseed.version.UnknownLayer, bloodseed.templates.NotTheGame } {
+    let wanted = bloodseed.area.EVERYTHING
+    if without != "" { if without == "structures" { wanted.kinds = [false; 14] } else { wanted.things = [false; 9] } }
+    let theirs = std.sys.Fs.read(path)?
+    let m = bloodseed.area.Maker.new(seed.to_u64(), .Some(bloodseed.golden_features.game_jar()?))?
+    let (bad, chunks): (u64, u64) = (0, 0)
+    let (missing, more): (Vec<u64>, Vec<u64>) = (Vec.filled(bloodseed.states.COUNT, 0), Vec.filled(bloodseed.states.COUNT, 0))
+    m.make(x0, z0, w, h, wanted, { x, z, blocks =>
+        let at = ((z - z0) * w + x - x0).to_u64() * 131072
+        let here: u64 = 0
+        for i in 0..65536u64 {
+            let t = theirs[at + 2 * i].to_u16() | theirs[at + 2 * i + 1].to_u16() << 8
+            if t == blocks[i] { continue }
+            here += 1
+            missing[t.to_u64()] += 1
+            more[blocks[i].to_u64()] += 1
+            if bad + here < 6 { std.sys.Stdio.eprintln("${x * 16 + (i & 15).to_i64()} ${i >> 8} ${z * 16 + (i >> 4 & 15).to_i64()}: ${bloodseed.states.name(blocks[i])} instead of ${bloodseed.states.name(t)}") }
+        }
+        bad += here
+        if here > 0 { chunks += 1 }
+        if verbose { std.sys.Stdio.eprintln("chunk ${x - x0} ${z - z0} $here") }
+    })?
+    std.sys.Stdio.write_out("${w * h} chunks, $chunks differ, in $bad blocks\n")?
+    for s in 0..bloodseed.states.COUNT { if missing[s] + more[s] > bad / 20 { std.sys.Stdio.write_out("  ${bloodseed.states.name(s.to_u16())}: ${missing[s]} missing, ${more[s]} too many\n")? } }
+    bad
 }
 
 /// area FILE SEED X Z W H [WITHOUT]: makes an area and compares it with what `Area.java golden` wrote. Says for each kind of block
@@ -27,30 +55,8 @@ pub fn main() -> u8 {
                 return 0
             }
             let n = [std.num.parse_i64(v)? for v in a[1..6]]
-            let wanted = bloodseed.area.EVERYTHING
-            if a.len() > 6 { if a[6] == "structures" { wanted.kinds = [false; 14] } else { wanted.things = [false; 9] } }
-            let theirs = std.sys.Fs.read(a[0])?
-            let m = bloodseed.area.Maker.new(n[0].to_u64(), .Some(bloodseed.templates.Jar.open("truth/jars/1.16.5.jar")?))?
-            let (bad, chunks): (u64, u64) = (0, 0)
-            let (missing, more): (Vec<u64>, Vec<u64>) = (Vec.filled(bloodseed.states.COUNT, 0), Vec.filled(bloodseed.states.COUNT, 0))
-            m.make(n[1], n[2], n[3], n[4], wanted, { x, z, blocks =>
-                let at = ((z - n[2]) * n[3] + x - n[1]).to_u64() * 131072
-                let here: u64 = 0
-                for i in 0..65536u64 {
-                    let t = theirs[at + 2 * i].to_u16() | theirs[at + 2 * i + 1].to_u16() << 8
-                    if t == blocks[i] { continue }
-                    here += 1
-                    missing[t.to_u64()] += 1
-                    more[blocks[i].to_u64()] += 1
-                    if bad + here < 6 { std.sys.Stdio.eprintln("${x * 16 + (i & 15).to_i64()} ${i >> 8} ${z * 16 + (i >> 4 & 15).to_i64()}: ${bloodseed.states.name(blocks[i])} instead of ${bloodseed.states.name(t)}") }
-                }
-                bad += here
-                if here > 0 { chunks += 1 }
-                if a.len() > 7 { std.sys.Stdio.eprintln("chunk ${x - n[1]} ${z - n[2]} $here") }
-            })?
-            std.sys.Stdio.write_out("${n[3] * n[4]} chunks, $chunks differ, in $bad blocks\n")?
-            for s in 0..bloodseed.states.COUNT { if missing[s] + more[s] > bad / 20 { std.sys.Stdio.write_out("  ${bloodseed.states.name(s.to_u16())}: ${missing[s]} missing, ${more[s]} too many\n")? } }
-            if bad > 0 { 1 } else { 0 }
+            let without = if a.len() > 6 { a[6].clone() } else { "" }
+            if compare(a[0], n[0], n[1], n[2], n[3], n[4], without, a.len() > 7)? > 0 { 1 } else { 0 }
         } catch { _ => { std.sys.Stdio.eprintln("cannot read or compare ${a[0]}"); 2 } }
     }
 }

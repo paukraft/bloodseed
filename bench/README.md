@@ -101,7 +101,7 @@ sea around the island. So this is a race of map generators.
 
 ## Same answers
 
-`table.sh` stops with "DIFFERENT ANSWERS" if two tools disagree. All agree on:
+`blood run --release bloodseed.bench_run.main -- table` stops with "DIFFERENT ANSWERS" if two tools disagree. All agree on:
 - A and C: a hash over the first 200 maps, the same seeds for all.
 - B: tools that take one seed after the other find the same counts in the first 5 million seeds. Tools with the low bit
   trick, and bloodseed, find the same 701 seeds (count and sum) among the 2^28 seeds behind the first good low part.
@@ -137,16 +137,17 @@ it for a single draw. bloodseed does it for many draws together.
 
 ## Repeat it
 
-    ./bench.sh 9
+    blood build bloodseed.bench_run.main -o build/bench-run
+    build/bench-run 9
 
 Starts nine large Boat machines ([boat.dev](https://boat.dev), costs money, needs its command line), measures one round on
 each, brings back `results.tsv` and `machine.txt`, and deletes the machines. It takes about 20 minutes. `LIBRARY` names other
 bloodseed sources than the folder above.
 
-- `bench.c`: cubiomes. `Bench.java`: Minecraft's classes, found by [`Truth.java`](../truth/Truth.java).
+- `bench.c`: cubiomes (kept in C so GCC compiles cubiomes's inline filters fairly). `Bench.java`: Minecraft's classes, found by [`Truth.java`](../truth/Truth.java).
   `Direct.java`: one of them called directly. `Finder.java`:
-  mc_biome. `bench.blood`: bloodseed. `viewer-session.c`: the search for Cubiomes Viewer.
-- `build-bloodseed.sh` runs here, `setup.sh` and `run.sh` on the machines. `table.sh` prints the table of `results.tsv`.
+  mc_biome. `bench.blood`: bloodseed.
+- `run.blood` (`bloodseed.bench_run`): builds bloodseed (`build`), sets up and runs the tools on each machine (`setup`, `round`, `machine`, `viewer-session`), drives the machines (`all`), and prints the table of `results.tsv` (`table`).
 - Versions: cubiomes e61f905, cubiomes-viewer 3acc863, mc_biome_java 17af8cb, mc_core_java 0edc47a, mc_seed_java 55f6242,
   mc_noise_java dbab399, mc_math_java 851e9d0.
 

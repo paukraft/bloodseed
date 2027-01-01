@@ -1,0 +1,14 @@
+namespace bloodseed.prove
+
+test "tail_lines keeps the last n non-empty trailing lines" {
+    assert tail_lines("a\nb\nc\nd\n\n", 2) == "c\nd"
+    assert tail_lines("only\n", 5) == "only"
+    assert tail_lines("", 3) == ""
+}
+
+test "sha1_file computes the expected hex digest" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/sample.bin", std.bytes.of_str("abc"))?
+        assert sha1_file("/sample.bin")? == "a9993e364706816aba3e25717850c26c9cd0d89d"
+    }
+}

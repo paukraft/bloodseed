@@ -18,6 +18,6 @@ jobs:
       - run: blood test
       - run: blood build -o build/bloodseed
       - name: Compare the maps with the real game
-        run: truth/verify.sh
+        run: blood run --release bloodseed.prove.main -- verify
       - name: One search
         run: build/bloodseed find --mushroom 0,0 --land 1,0 --seconds 10

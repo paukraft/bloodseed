@@ -1,0 +1,629 @@
+/// Benchmark runner, setup, local round driver, Cubiomes Viewer session writer and table summary.
+///   bench-run [all] [MACHINES]              run on Boat machines, collect results.tsv and machine.txt
+///   bench-run build LIBRARY OUT [CPU]       build bench.blood against LIBRARY
+///   bench-run setup                         install and compile the other tools inside work/
+///   bench-run round ROUNDS                  time every tool on this machine, appending to work/results.tsv
+///   bench-run table [RESULTS]               median, low and high per question, tool and threads
+///   bench-run viewer-session LAST THREADS   write a Cubiomes Viewer 4 session for the mushroom question
+///   bench-run machine                       print CPU, kernel, gcc and Java versions
+namespace bloodseed.bench_run
+
+const REPOS: [(str, str); 7] = [
+    ("Cubitect/cubiomes", "e61f90580cbdd883214a8054670dacae655e59c0"),
+    ("Cubitect/cubiomes-viewer", "3acc863"),
+    ("SeedFinding/mc_biome_java", "17af8cb"),
+    ("SeedFinding/mc_core_java", "0edc47a"),
+    ("SeedFinding/mc_seed_java", "55f6242"),
+    ("SeedFinding/mc_noise_java", "dbab399"),
+    ("SeedFinding/mc_math_java", "851e9d0"),
+]
+
+const SECOND: u64 = 1000000000
+
+struct Stop { message: str }
+
+fn cmd(prog: str, args: Vec<str>, dir: str) -> std.sys.Command {
+    let c = std.sys.command(prog)
+    for a in args { std.sys.arg(mut c, a) }
+    if dir != "" { std.sys.in_dir(mut c, dir) }
+    c
+}
+
+/// Returns the current environment with one variable replaced or added.
+fn env_with(key: str, val: str) -> Vec<str> needs { std.sys.Env } {
+    let prefix = "$key="
+    let out: Vec<str> = []
+    let set = false
+    for (k, v) in std.sys.Env.vars() {
+        if k == key { out.push("$prefix$val"); set = true } else { out.push("$k=$v") }
+    }
+    if !set { out.push("$prefix$val") }
+    out
+}
+
+fn boat_cmd(boat: str, args: Vec<str>) -> std.sys.Command {
+    let words = [w.clone() for w in boat.split(" ") if w != ""]
+    let c = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut c, words[i]) }
+    for a in args { std.sys.arg(mut c, a) }
+    c
+}
+
+fn run_ok(prog: str, args: Vec<str>, dir: str) -> std.sys.Output needs { std.sys.Process } fails { Stop, std.sys.IoError } {
+    let out = std.sys.Process.run_status(cmd(prog, args, dir))?
+    if out.status is .Code(0) { return out }
+    let detail = tail_lines(if out.stderr.trim() != "" { out.stderr } else { out.stdout }, 5)
+    fail Stop { message: if detail != "" { detail } else { "$prog exited with ${out.status}" } }
+}
+
+fn tail_lines(text: str, n: u64) -> str {
+    let lines = text.lines()
+    let end = lines.len()
+    while end > 0 && lines[end - 1] == "" { end -= 1 }
+    if end == 0 { return "" }
+    let start = if end > n { end - n } else { 0 }
+    std.text.join([lines[i].clone() for i in start..end], "\n")
+}
+
+/// Finds the `bench/` folder from either the binary's own folder (on a remote machine) or the workspace.
+fn bench_dir() -> str needs { std.sys.Fs, std.sys.Process } {
+    if (try std.sys.Process.self_path()) is .Ok(self_p) {
+        if (try std.path.parent(self_p)) is .Ok(dir) {
+            if std.sys.Fs.exists(std.path.join(dir, "Bench.java")) ?? false { return dir }
+        }
+    }
+    if std.sys.Fs.exists("bench/Bench.java") ?? false { "bench" } else { "." }
+}
+
+/// Resolves a path whose file may not exist yet (like `realpath -m`).
+fn resolve_out(path: str) -> str needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let dir = std.path.parent(path) catch { _ => "." }
+    let base = std.path.file_name(path) catch { _ => fail Stop { message: "bad output path $path" } }
+    std.sys.Fs.make_dir_all(dir)?
+    std.path.join(std.sys.Fs.resolve(dir)?, base)
+}
+
+/// Recursively collects file paths under `dir` whose names match `suffix` and do not end with `skip`.
+fn collect_files(dir: str, suffix: str, skip: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        let full = std.path.join(dir, e.name)
+        if e.kind is .Dir {
+            collect_files(full, suffix, skip, mut out)?
+        } else if e.name.ends_with(suffix) && (skip == "" || !e.name.ends_with(skip)) {
+            out.push(full)
+        }
+    }
+}
+
+fn sha1_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let h = std.crypto.Sha1.new()
+    h.update(std.sys.Fs.read(path)?)
+    std.enc.hex_str(h.finish())
+}
+
+/// Formats `x` like C's `%.*g` with `sig` significant digits.
+pub fn fmt_g(x: f64, sig: u64) -> str {
+    if x == 0.0 { return "0" }
+    let neg = x < 0.0
+    let ax = if neg { -x } else { x }
+    let sci = std.text.fmt_f64_sci(ax, sig - 1)
+    let pair = sci.split_once("e") catch { _ => return sci }
+    let exp = std.num.parse_i64(pair.after) catch { _ => return sci }
+    let digits = ""
+    for b in std.bytes.of_str(pair.before) { if b != 46 { digits.push_byte(b) } }
+    let sign = if neg { "-" } else { "" }
+    if exp < -4 || exp >= sig.to_i64() {
+        let end = digits.len()
+        while end > 1 && std.bytes.of_str(digits)[end - 1] == 48 { end -= 1 }
+        let body = if end == 1 { digits[0..1].clone() } else { "${digits[0..1]}.${digits[1..end]}" }
+        let esgn = if exp < 0 { "-" } else { "+" }
+        let ae = if exp < 0 { -exp } else { exp }
+        let epad = if ae < 10 { "0$ae" } else { "$ae" }
+        return "${sign}${body}e${esgn}${epad}"
+    }
+    if exp < 0 {
+        let end = digits.len()
+        while end > 0 && std.bytes.of_str(digits)[end - 1] == 48 { end -= 1 }
+        let out = "${sign}0."
+        for _ in 0..(-exp - 1).to_u64() { out.push("0") }
+        out.push(digits[0..end])
+        return out
+    }
+    let cut = (exp + 1).to_u64()
+    let end = digits.len()
+    while end > cut && std.bytes.of_str(digits)[end - 1] == 48 { end -= 1 }
+    if end == cut { "${sign}${digits[0..cut]}" } else { "${sign}${digits[0..cut]}.${digits[cut..end]}" }
+}
+
+/// Writes a Cubiomes Viewer 4 session for the mushroom question: mushroom fields at cell 10, -5 (1:256).
+/// The 320-byte condition layout follows `struct Condition` in Cubiomes Viewer's `search.h`.
+pub fn viewer_session(last_seed: str, threads: str) -> str {
+    let c = std.bytes.Bytes.zeroed(320)
+    c.put_u16_le(0, 7)
+    c.put_u32_le(4, 2560)
+    c.put_u32_le(8, (-1280i32).to_u32())
+    c.put_u32_le(12, 2815)
+    c.put_u32_le(16, (-1025i32).to_u32())
+    c.put_u32_le(20, 1)
+    c.put_u64_le(96, 1u64 << 14)
+    c.put_u16_le(124, 256)
+    c.put_u16_le(126, 4)
+    let hex = std.enc.hex_str(c.view_of())
+    "#Version:  4.1.2\n#MC:       1.12\n#Large:    0\n#Search:   0\n#Progress: 0\n#Threads:  $threads\n#ResStop:  0\n#SMax:     $last_seed\n#Cond: $hex\n"
+}
+
+/// Builds `bench.blood` with the sources of `library` in a standalone package.
+fn build_bloodseed(here: str, library_arg: str, out_arg: str, cpu_override: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let library = std.sys.Fs.resolve(library_arg)?
+    let out = resolve_out(out_arg)?
+    let out_dir = std.path.parent(out) catch { _ => "." }
+    let work = std.path.join(out_dir, "bloodseed-package")
+    let _ = try std.sys.Fs.remove_tree(work)
+    std.sys.Fs.make_dir_all(work)?
+    let srcs: Vec<str> = []
+    collect_files(std.path.join(library, "src"), ".blood", "_tests.blood", mut srcs)?
+    for f in srcs {
+        let name = std.path.file_name(f) catch { _ => continue }
+        std.sys.Fs.write(std.path.join(work, name), std.sys.Fs.read(f)?)?
+    }
+    std.sys.Fs.write(std.path.join(work, "package.lock"), std.sys.Fs.read(std.path.join(library, "package.lock"))?)?
+    std.sys.Fs.write(std.path.join(work, "bench.blood"), std.sys.Fs.read(std.path.join(here, "bench.blood"))?)?
+    std.sys.write_text(std.path.join(work, "package.blood"), "Package { name: \"bloodseed\", entry: \"bench.main\", deps: [Dep { name: \"image\", source: .Blood }] }\n")?
+    let cpu = if cpu_override != "" { cpu_override } else { std.sys.Env.var("BLOOD_CPU") ?? "x86-64-v4" }
+    let c = cmd("blood", ["build", "-o", out], work)
+    c.env = .Some(env_with("BLOOD_CPU", cpu))
+    let res = std.sys.Process.run_status(c)?
+    if !(res.status is .Code(0)) {
+        let detail = tail_lines(if res.stderr.trim() != "" { res.stderr } else { res.stdout }, 5)
+        fail Stop { message: if detail != "" { detail } else { "blood build failed with ${res.status}" } }
+    }
+}
+
+/// Builds the other tools inside `work/` on a fresh Ubuntu machine.
+fn setup() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let base = bench_dir()
+    let work = std.path.join(base, "work")
+    std.sys.Fs.make_dir_all(work)?
+    let _ = run_ok("sudo", ["apt-get", "update", "-q"], work)?
+    let _ = run_ok("sudo", ["apt-get", "install", "-qy", "openjdk-11-jdk-headless", "gcc", "g++", "make", "git", "curl", "qtbase5-dev", "qt5-qmake", "qttools5-dev-tools"], work)?
+    for (repo, rev) in REPOS {
+        let name = std.path.file_name(repo) catch { _ => repo.clone() }
+        let _ = run_ok("git", ["clone", "-q", "https://github.com/$repo"], work)?
+        let _ = run_ok("git", ["-C", name, "checkout", "-q", rev.clone()], work)?
+    }
+    let _ = run_ok("make", ["-C", "cubiomes", "native", "CC=gcc", "-j"], work)?
+    let _ = run_ok("gcc", ["-O3", "-march=native", "-fwrapv", "-fopenmp", "-Wall", "-Wextra", "-Icubiomes", "-o", "bench-cubiomes", "../bench.c", "cubiomes/libcubiomes.a", "-lm"], work)?
+    let viewer_dir = std.path.join(work, "cubiomes-viewer")
+    let _ = run_ok("git", ["submodule", "update", "-q", "--init"], viewer_dir)?
+    let _ = run_ok("qmake", ["-qt=5", "QMAKE_CXXFLAGS+=-march=native", "QMAKE_CFLAGS+=-march=native"], viewer_dir)?
+    let _ = run_ok("make", ["-j"], viewer_dir)?
+    let _ = run_ok("curl", ["-sfLo", "annotations.jar", "https://repo1.maven.org/maven2/org/jetbrains/annotations/24.1.0/annotations-24.1.0.jar"], work)?
+    for sub in ["finder", "mojang", "jars", "direct"] { std.sys.Fs.make_dir_all(std.path.join(work, sub))? }
+    let mc_java: Vec<str> = ["-nowarn", "-encoding", "UTF-8", "-cp", "annotations.jar", "-d", "finder"]
+    for e in std.sys.Fs.list(work)? {
+        if e.name.starts_with("mc_") && e.name.ends_with("_java") {
+            let main_dir = std.path.join(std.path.join(work, e.name), "src/main")
+            if std.sys.Fs.exists(main_dir) ?? false { collect_files(main_dir, ".java", "", mut mc_java)? }
+        }
+    }
+    mc_java.push("../Common.java")
+    mc_java.push("../Finder.java")
+    let _ = run_ok("javac", mc_java, work)?
+    let _ = run_ok("javac", ["-d", "mojang", "Truth.java", "../Common.java", "../Bench.java"], work)?
+    fetch_jar(work, "1.6.4", "050f93c1f3fe9e2052398f7bd6aca10c63d64a87")?
+    let _ = run_ok("javac", ["-cp", "jars/1.6.4.jar", "-d", "direct", "../Common.java", "../Direct.java"], work)?
+    fetch_jar(work, "1.12.2", "886945bfb2b978778c3a0288fd7fab09d315b25f")?
+}
+
+fn fetch_jar(work: str, ver: str, sha: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let rel = "jars/$ver.jar"
+    let _ = run_ok("curl", ["-sfLo", rel.clone(), "https://launcher.mojang.com/v1/objects/$sha/server.jar"], work)?
+    let full = std.path.join(work, rel)
+    let got = sha1_file(full)?
+    if got != sha { fail Stop { message: "$rel failed SHA-1 (got $got, want $sha)" } }
+    std.sys.Stdio.write_out("$rel: OK\n")?
+}
+
+/// Prints CPU, kernel, gcc and Java version lines for `machine.txt`.
+fn machine_info() -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let out = ""
+    let cpu = std.sys.Process.run_status(cmd("lscpu", [], ""))?
+    for line in cpu.stdout.lines() {
+        if line.starts_with("Model:") || line.starts_with("Model name:") || line.starts_with("CPU(s):") || line.starts_with("L3 cache:") {
+            out.push(line)
+            out.push("\n")
+        }
+    }
+    let u = std.sys.Process.run_status(cmd("uname", ["-sr"], ""))?
+    if u.stdout.lines().len() > 0 { out.push(u.stdout.lines()[0]); out.push("\n") }
+    let g = std.sys.Process.run_status(cmd("gcc", ["--version"], ""))?
+    if g.stdout.lines().len() > 0 { out.push(g.stdout.lines()[0]); out.push("\n") }
+    let j = std.sys.Process.run_status(cmd("java", ["-version"], ""))?
+    let jtext = if j.stderr.trim() != "" { j.stderr } else { j.stdout }
+    if jtext.lines().len() > 0 { out.push(jtext.lines()[0]); out.push("\n") }
+    out
+}
+
+fn append_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if text == "" { return }
+    let prev = std.sys.Fs.read_text(path) catch { _ => "" }
+    let next = prev
+    next.push(text)
+    std.sys.write_text(path, next)?
+}
+
+fn emit_result(results_path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if text == "" { return }
+    std.sys.Stdio.write_out(text)?
+    append_text(results_path, text)?
+}
+
+/// Times every tool once per round on this machine, appending to `work/results.tsv`.
+fn run_rounds(rounds: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    let work = std.path.join(bench_dir(), "work")
+    let logs = std.path.join(work, "logs")
+    std.sys.Fs.make_dir_all(logs)?
+    let results_path = std.path.join(work, "results.tsv")
+    let notes_path = std.path.join(logs, "notes")
+    let all = std.tasks.Tasks.width()
+
+    for _ in 0..rounds {
+        for (ver, q) in [("1.6.4", "map-1.6"), ("1.12.2", "map-1.12"), ("1.6.4", "land"), ("1.6.4", "continents"), ("1.12.2", "mushroom")] {
+            let o = std.sys.Process.run_status(cmd("java", ["--illegal-access=permit", "-Xmx2g", "-cp", "../mojang", "Bench", ver.clone(), "../jars/$ver.jar", q.clone()], logs))?
+            emit_result(results_path, o.stdout)?
+        }
+        for q in ["map-1.6", "map-1.12", "land", "continents", "mushroom"] {
+            let o = std.sys.Process.run_status(cmd("java", ["-Xmx2g", "-cp", "finder", "Finder", q.clone()], work))?
+            emit_result(results_path, o.stdout)?
+        }
+        let thread_counts: Vec<u64> = [1, all]
+        for n in thread_counts {
+            let ns = "$n"
+            for q in ["map-1.6", "map-1.12", "fine-1.6", "fine-1.12", "land", "continents", "mushroom"] {
+                let runs: Vec<(str, Vec<str>)> = [
+                    ("./bench-cubiomes", [q.clone(), "normal", ns.clone()]),
+                    ("./bench-bloodseed", [q.clone(), ns.clone()]),
+                    ("./bench-bloodseed-avx2", [q.clone(), ns.clone(), "AVX2"]),
+                ]
+                for (prog, argv) in runs {
+                    let o = std.sys.Process.run_status(cmd(prog, argv, work))?
+                    emit_result(results_path, o.stdout)?
+                    append_text(notes_path, o.stderr)?
+                }
+            }
+            // Direct: n separate JVMs run at once, summing column 4.
+            let outs = std.tasks.for_n_bounded(n, n) { _k =>
+                let r = try std.sys.Process.run_status(cmd("java", ["-Xmx1g", "-XX:+UseSerialGC", "-cp", "../direct:../jars/1.6.4.jar", "Direct", ns.clone()], logs))
+                match r { .Ok(o) => o.stdout, .Err(_) => "" }
+            }
+            let sum: f64 = 0.0
+            let last_fields: Vec<str> = []
+            for text in outs {
+                for line in text.lines() {
+                    let f = line.split("\t")
+                    if f.len() >= 6 {
+                        sum += std.num.parse_f64(f[3]) ?? 0.0
+                        last_fields = f
+                    }
+                }
+            }
+            if last_fields.len() >= 6 {
+                last_fields[3] = fmt_g(sum, 6)
+                emit_result(results_path, "${std.text.join(last_fields, "\t")}\n")?
+            }
+            for (q, way) in [("continents", "cells"), ("continents", "filter"), ("continents", "vectors"), ("mushroom", "search"), ("mushroom", "filter")] {
+                let o = std.sys.Process.run_status(cmd("./bench-cubiomes", [q.clone(), way.clone(), ns.clone()], work))?
+                emit_result(results_path, o.stdout)?
+                append_text(notes_path, o.stderr)?
+            }
+            run_viewer(work, n, results_path, notes_path)?
+        }
+        // All 2^64 seeds at once. Only bloodseed can do this.
+        let full_runs: Vec<(str, Vec<str>)> = [("./bench-bloodseed", ["continents-all", "$all"]), ("./bench-bloodseed-avx2", ["continents-all", "$all", "AVX2"])]
+        for (prog, argv) in full_runs {
+            let o = std.sys.Process.run_status(cmd(prog, argv, work))?
+            emit_result(results_path, o.stdout)?
+        }
+    }
+}
+
+/// Times Cubiomes Viewer headless over seeds 0 to 2^24 - 1 and checks seeds below 2^19.
+@overflow(wrap)
+fn run_viewer(work: str, threads: u64, results_path: str, notes_path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.write_text(std.path.join(work, "viewer.session"), viewer_session("16777215", "$threads"))?
+    let c = cmd("./cubiomes-viewer/cubiomes-viewer", ["--nogui", "--reset", "--session=viewer.session", "--out=viewer.out"], work)
+    c.env = .Some(env_with("QT_QPA_PLATFORM", "offscreen"))
+    let start = std.perf.now_ns()
+    let o = std.sys.Process.run_status(c)?
+    let elapsed = std.perf.now_ns() - start
+    append_text(notes_path, o.stderr)?
+    let text = std.sys.Fs.read_text(std.path.join(work, "viewer.out")) catch { _ => "" }
+    let (k, c_cnt, s): (u64, u64, u64) = (0, 0, 0)
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed == "" || trimmed.starts_with("#") { continue }
+        let seed = std.num.parse_i64(trimmed) catch { _ => continue }
+        k += 1
+        if seed >= 0 && seed < 524288 { c_cnt += 1; s = s + seed.to_u64() }
+    }
+    let rate = if elapsed > 0 { k.to_f64() / elapsed.to_f64() * 1.0e9 } else { 0.0 }
+    emit_result(results_path, "mushroom\tCubiomes Viewer\t$threads\t${fmt_g(rate, 6)}\thits\tone by one: $c_cnt seeds, sum ${std.text.fmt_hex_u64(s, 16)}\n")?
+}
+
+struct Row { q: str, tool: str, threads: str, val: f64, unit: str, check: str, raw: str }
+
+fn pad_right(s: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_end(mut out, s, width, std.text.Char(32))
+    out
+}
+
+fn pad_left(s: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_start(mut out, s, width, std.text.Char(32))
+    out
+}
+
+fn cmp_row(a: Row, b: Row) -> Ordering {
+    let c = a.q.cmp(b.q)
+    if c != .Equal { return c }
+    let c2 = a.tool.cmp(b.tool)
+    if c2 != .Equal { return c2 }
+    let c3 = a.threads.cmp(b.threads)
+    if c3 != .Equal { return c3 }
+    a.val.cmp(b.val)
+}
+
+/// Formats the summary table of a `results.tsv` file. Returns `(output, ok)`.
+pub fn format_table(text: str) -> (str, bool) {
+    let rows: Vec<Row> = []
+    for line in text.lines() {
+        if line == "" { continue }
+        let f = line.split("\t")
+        if f.len() < 6 { continue }
+        let val = std.num.parse_f64(f[3]) ?? 0.0
+        rows.push(Row { q: f[0].clone(), tool: f[1].clone(), threads: f[2].clone(), val, unit: f[4].clone(), check: f[5].clone(), raw: line.clone() })
+    }
+    rows.sort_by(cmp_row)
+    let checks: std.Map<str, str> = std.Map.new()
+    let out = ""
+    let bad = false
+    let i: u64 = 0
+    while i < rows.len() {
+        let j = i
+        let vals: Vec<f64> = []
+        while j < rows.len() && rows[j].q == rows[i].q && rows[j].tool == rows[i].tool && rows[j].threads == rows[i].threads {
+            vals.push(rows[j].val)
+            let kind = if (try rows[j].check.split_once(":")) is .Ok(p) { p.before } else { "map" }
+            let ckey = "${rows[j].q}\t$kind"
+            if checks.get_view(ckey) is .Some(prev) {
+                if prev != rows[j].check {
+                    out.push("DIFFERENT ANSWERS: ${rows[j].raw}\n")
+                    bad = true
+                }
+            } else {
+                let _ = checks.insert(ckey, rows[j].check.clone())
+            }
+            j += 1
+        }
+        let n = vals.len()
+        let med = if n % 2 == 1 { vals[n / 2] } else { (vals[n / 2 - 1] + vals[n / 2]) / 2.0 }
+        let r = rows[i]
+        out.push("${pad_right(r.q, 11)} ${pad_right(r.tool, 44)} ${pad_left(r.threads, 2)} threads  median ${pad_right(fmt_g(med, 4), 12)} low ${pad_right(fmt_g(vals[0], 4), 12)} high ${pad_right(fmt_g(vals[n - 1], 4), 12)} ${r.unit}, $n rounds\n")
+        i = j
+    }
+    if !bad { out.push("all answers are equal\n") }
+    (out, !bad)
+}
+
+fn table(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Stop { message: "cannot read $path" } }
+    let (out, ok) = format_table(text)
+    std.sys.Stdio.write_out(out)?
+    if ok { 0 } else { 1 }
+}
+
+/// Counts duplicate lines like `sort | uniq -c | sort -rn`.
+pub fn count_lines(text: str) -> str {
+    let counts: std.Map<str, u64> = std.Map.new()
+    for line in text.lines() {
+        if line == "" { continue }
+        let n = (counts.get(line) ?? 0) + 1
+        let _ = counts.insert(line.clone(), n)
+    }
+    let pairs: Vec<(u64, str)> = []
+    for k in counts.keys_view() { pairs.push((counts.get(k) ?? 0, k.clone())) }
+    pairs.sort_by({ (a: (u64, str), b: (u64, str)) -> Ordering =>
+        let c = b.0.cmp(a.0)
+        if c != .Equal { c } else { a.1.cmp(b.1) }
+    })
+    let out = ""
+    for (n, line) in pairs { out.push("${pad_left("$n", 7)} $line\n") }
+    out
+}
+
+fn hash_sources(here: str, library: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<str> = []
+    collect_files(std.path.join(library, "src"), ".blood", "", mut files)?
+    files.sort()
+    let local: Vec<str> = []
+    for e in std.sys.Fs.list(here)? {
+        if e.name.starts_with("bench.") || e.name == "run.blood" || e.name.ends_with(".java") {
+            local.push(std.path.join(here, e.name))
+        }
+    }
+    local.sort()
+    let h = std.crypto.Sha256.new()
+    for f in files { h.update(std.sys.Fs.read(f)?) }
+    for f in local { h.update(std.sys.Fs.read(f)?) }
+    std.enc.hex_32(h.finish())[0..16].clone()
+}
+
+fn json_id(text: str) -> str {
+    for line in text.lines() {
+        if (try std.json.decode<std.json.Value>(line)) is .Ok(v) {
+            if v.get_view("id") is .Some(id) && id.as_str() is .Some(s) { return s }
+        }
+    }
+    ""
+}
+
+fn boat_left(boat: str, label: str) -> u64 needs { std.sys.Process } {
+    let o = std.sys.Process.run_status(boat_cmd(boat, ["list", "--label", label.clone(), "--json"])) catch { _ => return 0 }
+    for line in o.stdout.lines() {
+        if (try std.json.decode<std.json.Value>(line)) is .Ok(v) {
+            if v.get_view("sandboxes") is .Some(s) { return s.len() }
+        }
+    }
+    0
+}
+
+fn utc_stamp() -> str needs { std.sys.Clock } {
+    let dt = std.time.utc(std.sys.Clock.wall())
+    let (dn, hn, mn) = (dt.date.day.to_u64(), dt.time.hour.to_u64(), dt.time.minute.to_u64())
+    let d = if dn < 10 { "0$dn" } else { "$dn" }
+    let h = if hn < 10 { "0$hn" } else { "$hn" }
+    let m = if mn < 10 { "0$mn" } else { "$mn" }
+    "$d ${std.time.month_long(dt.date.month)} ${dt.date.year}, $h:$m UTC"
+}
+
+fn one_machine(boat: str, label: str, work: str, tgz: str, n: u64) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let log = std.path.join(work, "$n.log")
+    let buf = ""
+    let res = try {
+        let created = std.sys.Process.run_status(boat_cmd(boat, ["new", "--json", "--no-env", "--no-snapshots", "--type", "large", "--ttl", "7200", "--name", "bloodseed-bench-$n", "--label", label.clone()]))?
+        buf.push(created.stdout); buf.push(created.stderr)
+        let id = json_id(created.stdout)
+        if !(created.status is .Code(0)) || id == "" { fail Stop { message: "machine $n failed to start" } }
+        let put = std.sys.Process.run_status(boat_cmd(boat, ["files", "put", id.clone(), tgz.clone(), "/home/user/up.tgz"]))?
+        buf.push(put.stderr)
+        if !(put.status is .Code(0)) { fail Stop { message: "upload failed on $id" } }
+        for script in [
+            "mkdir bench && tar xzf up.tgz -C bench && chmod +x bench/bench-run bench/work/bench-bloodseed bench/work/bench-bloodseed-avx2 && bench/bench-run setup > setup.log 2>&1 || { tail setup.log; exit 1; }",
+            "bench/bench-run machine > bench/work/machine.txt",
+            "sleep 20 && bench/bench-run round 1 > run.log",
+        ] {
+            let step = std.sys.Process.run_status(boat_cmd(boat, ["exec", id.clone(), "--timeout", "0", "--", "sh", "-c", script.clone()]))?
+            buf.push(step.stdout); buf.push(step.stderr)
+            if !(step.status is .Code(0)) { fail Stop { message: "remote step failed on $id" } }
+        }
+        for fname in ["results.tsv", "machine.txt"] {
+            let got = std.sys.Process.run_status(boat_cmd(boat, ["files", "get", id.clone(), "/home/user/bench/work/$fname", std.path.join(work, "$n.$fname")]))?
+            buf.push(got.stderr)
+            if !(got.status is .Code(0)) { fail Stop { message: "download of $fname failed on $id" } }
+        }
+        true
+    } catch {
+        Stop { message } => { buf.push("$message\n"); false }
+        std.sys.IoError { kind, path } => { buf.push("$path: $kind\n"); false }
+    }
+    let _ = try std.sys.write_text(log, buf)
+    res
+}
+
+/// Runs the whole benchmark on `machines` Boat machines at once and collects `results.tsv` and `machine.txt`.
+fn run_all(machines: u64) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    if machines == 0 { fail Stop { message: "MACHINES must be at least 1" } }
+    let here = std.sys.Fs.resolve(bench_dir())?
+    let boat_raw = std.sys.Env.var("BOAT") ?? "boat"
+    let boat = if boat_raw.trim() == "" { "boat" } else { boat_raw }
+    let library = std.sys.Env.var("LIBRARY") ?? std.path.join(here, "..")
+    let truth = std.sys.Env.var("TRUTH") ?? std.path.join(here, "../truth")
+    let stamp = std.sys.Clock.wall().ns / SECOND.to_i64()
+    let pid = std.sys.Process.pid()
+    let label = "bloodseed-bench=run-$pid-$stamp"
+    let work = "/tmp/bloodseed-bench-$pid-$stamp"
+    let up = std.path.join(work, "up")
+    let up_work = std.path.join(up, "work")
+    std.sys.Fs.make_dir_all(up_work)?
+    defer {
+        let _ = try std.sys.Process.run_status(boat_cmd(boat, ["delete", "--label", label.clone(), "--yes", "--json"]))
+        let _ = try std.sys.Stdio.write_out("machines left: ${boat_left(boat, label)}\n")
+        let _ = try std.sys.Fs.remove_tree(work)
+    }
+
+    build_bloodseed(here, library, std.path.join(up_work, "bench-bloodseed"), "x86-64-v4")?
+    build_bloodseed(here, library, std.path.join(up_work, "bench-bloodseed-avx2"), "x86-64-v3")?
+    let _ = try std.sys.Fs.remove_tree(std.path.join(up_work, "bloodseed-package"))
+    let sources = hash_sources(here, library)?
+    let self_bin = std.sys.Process.self_path()?
+    std.sys.Fs.write(std.path.join(up, "bench-run"), std.sys.Fs.read(self_bin)?)?
+    for e in std.sys.Fs.list(here)? {
+        if e.name.ends_with(".java") || e.name == "bench.c" {
+            std.sys.Fs.write(std.path.join(up, e.name), std.sys.Fs.read(std.path.join(here, e.name))?)?
+        }
+    }
+    std.sys.Fs.write(std.path.join(up_work, "Truth.java"), std.sys.Fs.read(std.path.join(truth, "Truth.java"))?)?
+    let tgz = std.path.join(work, "up.tgz")
+    let _ = run_ok("tar", ["czf", tgz.clone(), "-C", up, "."], "")?
+
+    let oks = std.tasks.for_n_bounded(machines, machines) { i => one_machine(boat, label, work, tgz, i + 1) }
+    let failed: u64 = 0
+    for ok in oks { if !ok { failed += 1 } }
+    if failed > 0 {
+        std.sys.Stdio.write_out("$failed of $machines machines failed\n")?
+        for n in 1..=machines {
+            let log = std.sys.Fs.read_text(std.path.join(work, "$n.log")) catch { _ => "" }
+            let tail = tail_lines(log, 5)
+            if tail != "" { std.sys.Stdio.write_out("==> $n.log <==\n$tail\n")? }
+        }
+    }
+
+    let all_results = ""
+    let all_machines = ""
+    for n in 1..=machines {
+        if oks[n - 1] {
+            all_results.push(std.sys.Fs.read_text(std.path.join(work, "$n.results.tsv")) catch { _ => "" })
+            all_machines.push(std.sys.Fs.read_text(std.path.join(work, "$n.machine.txt")) catch { _ => "" })
+        }
+    }
+    let res_file = std.path.join(here, "results.tsv")
+    let mach_file = std.path.join(here, "machine.txt")
+    std.sys.write_text(res_file, all_results)?
+    let mtxt = "${machines - failed} Boat machines of type large, one round each, ${utc_stamp()}\nbloodseed and benchmark sources: sha256 $sources\n${count_lines(all_machines)}"
+    std.sys.write_text(mach_file, mtxt)?
+    std.sys.Stdio.write_out(mtxt)?
+    table(res_file)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let a = std.os.args()
+        try {
+            if a.len() == 0 { return run_all(7)? }
+            match a[0] {
+                "all" => run_all(if a.len() > 1 { std.num.parse_u64(a[1]) catch { _ => fail Stop { message: "bad MACHINES: ${a[1]}" } } } else { 7 })?
+                "build" => {
+                    if a.len() < 3 { fail Stop { message: "usage: bench-run build LIBRARY OUT [CPU]" } }
+                    build_bloodseed(bench_dir(), a[1], a[2], if a.len() > 3 { a[3].clone() } else { "" })?
+                    0
+                }
+                "setup" => { setup()?; 0 }
+                "round" => {
+                    let n = if a.len() > 1 { std.num.parse_u64(a[1]) catch { _ => fail Stop { message: "bad ROUNDS: ${a[1]}" } } } else { 1 }
+                    run_rounds(n)?
+                    0
+                }
+                "table" => table(if a.len() > 1 { a[1].clone() } else { std.path.join(bench_dir(), "results.tsv") })?
+                "viewer-session" => {
+                    if a.len() != 3 { return 2 }
+                    std.sys.Stdio.write_out(viewer_session(a[1], a[2]))?
+                    0
+                }
+                "machine" => { std.sys.Stdio.write_out(machine_info()?)?; 0 }
+                _ => {
+                    let parsed: Option<u64> = try std.num.parse_u64(a[0])
+                    if parsed is .Some(m) && a.len() == 1 {
+                        run_all(m)?
+                    } else {
+                        std.sys.Stdio.eprintln("usage: bench-run [all [MACHINES] | build LIBRARY OUT [CPU] | setup | round ROUNDS | table [RESULTS] | viewer-session LAST THREADS | machine]")
+                        2
+                    }
+                }
+            }
+        } catch {
+            Stop { message } => { std.sys.Stdio.eprintln(message); 1 }
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$path: $kind"); 1 }
+        }
+    }
+}

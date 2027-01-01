@@ -1,0 +1,43 @@
+namespace bloodseed.bench_run
+
+test "fmt_g matches C %g formatting" {
+    assert fmt_g(0.0, 4) == "0"
+    assert fmt_g(46751.96, 4) == "4.675e+04"
+    assert fmt_g(2875.92, 4) == "2876"
+    assert fmt_g(58.1859, 4) == "58.19"
+    assert fmt_g(7.3166, 4) == "7.317"
+    assert fmt_g(1.2e12, 4) == "1.2e+12"
+    assert fmt_g(60.0, 4) == "60"
+    assert fmt_g(0.005, 4) == "0.005"
+    assert fmt_g(0.00005, 4) == "5e-05"
+}
+
+test "viewer_session writes the exact Cubiomes Viewer 4 header and 320-byte condition" {
+    let s = viewer_session("16777215", "8")
+    let lines = s.lines()
+    assert lines[0] == "#Version:  4.1.2"
+    assert lines[5] == "#Threads:  8"
+    assert lines[7] == "#SMax:     16777215"
+    assert lines[8].starts_with("#Cond: 07000000000a000000fbffff")
+    assert lines[8].len() == 7 + 640
+}
+
+test "format_table computes median, low, high and flags disagreeing answers" {
+    let good = "map-1.6\tcubiomes\t1\t5000\tmaps\td4c4451bd5cb5a59\nmap-1.6\tcubiomes\t1\t6000\tmaps\td4c4451bd5cb5a59\nmap-1.6\tcubiomes\t1\t7000\tmaps\td4c4451bd5cb5a59\n"
+    let (out, ok) = format_table(good)
+    assert ok
+    assert out.contains("median 6000")
+    assert out.contains("low 5000")
+    assert out.contains("high 7000")
+    assert out.contains("3 rounds")
+    assert out.contains("all answers are equal")
+
+    let bad = "map-1.6\tcubiomes\t1\t5000\tmaps\taaaa\nmap-1.6\tbloodseed\t1\t9000\tmaps\tbbbb\n"
+    let (bout, bok) = format_table(bad)
+    assert !bok
+    assert bout.contains("DIFFERENT ANSWERS:")
+}
+
+test "count_lines tallies duplicates descending" {
+    assert count_lines("a\nb\na\nc\na\nb\n") == "      3 a\n      2 b\n      1 c\n"
+}

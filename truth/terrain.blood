@@ -17,7 +17,7 @@ fn hash(c: bloodseed.chunk.Chunk) -> u64 {
     h
 }
 
-fn compare(path: str, only: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer } {
+pub fn compare(path: str, only: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer } {
     let c = bloodseed.chunk.Chunk.new()
     let (seed, world): (u64, bloodseed.terrain.World) = (0, bloodseed.terrain.World.new(0)?)
     let (all, bad): ([u64; 4], [u64; 4]) = ([0; 4], [0; 4])
