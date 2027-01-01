@@ -39,6 +39,9 @@ public class Features extends Terrain {
         return list == null ? Collections.emptyList() : (List<?>) list;
     }
 
+    /** Gives the ground of a chunk. */
+    interface Maker { Object make(int cx, int cz) throws Exception; }
+
     /** Finished ground around a chunk, and what the game needs to change it. */
     class Ground {
         final int cx, cz, reach;
@@ -48,7 +51,9 @@ public class Features extends Terrain {
         Ground(int cx, int cz) throws Exception { this(cx, cz, 1); }
 
         /** With the ground of `reach` chunks in each direction. */
-        Ground(int cx, int cz, int reach) throws Exception {
+        Ground(int cx, int cz, int reach) throws Exception { this(cx, cz, reach, Features.this::carved); }
+
+        Ground(int cx, int cz, int reach, Maker maker) throws Exception {
             this.cx = cx;
             this.cz = cz;
             this.reach = reach;
@@ -57,7 +62,7 @@ public class Features extends Terrain {
             String wr = "net.minecraft.server.level.WorldGenRegion";
             Object status = field(C + "ChunkStatus", "LIQUID_CARVERS").get(null);
             for (int k = 0; k < side * side; k++) {
-                chunks[k] = Features.this.carved(cx - reach + k % side, cz - reach + k / side);
+                chunks[k] = maker.make(cx - reach + k % side, cz - reach + k / side);
                 method(C + "ProtoChunk", "setStatus(" + C + "ChunkStatus)").invoke(chunks[k], status);
             }
             region = unsafe.allocateInstance(type(wr));
