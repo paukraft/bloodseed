@@ -1,13 +1,838 @@
 /// Lakes, springs, icebergs, rocks, dungeons, fossils, wells, and snow on top.
 namespace bloodseed.rocks
 
-pub fn lake(state: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
-pub fn spring(state: u16, mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> bool { false }
-pub fn iceberg(state: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
-pub fn forest_rock(state: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
-pub fn monster_room(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+const AIR: u16 = bloodseed.states.of("air")
+const CAVE_AIR: u16 = bloodseed.states.of("cave_air")
+const STONE: u16 = bloodseed.states.of("stone")
+const GRANITE: u16 = bloodseed.states.of("granite")
+const DIORITE: u16 = bloodseed.states.of("diorite")
+const ANDESITE: u16 = bloodseed.states.of("andesite")
+const GRASS_BLOCK: u16 = bloodseed.states.of("grass_block[snowy=false]")
+const GRASS_SNOWY: u16 = bloodseed.states.of("grass_block[snowy=true]")
+const DIRT: u16 = bloodseed.states.of("dirt")
+const COARSE_DIRT: u16 = bloodseed.states.of("coarse_dirt")
+const PODZOL: u16 = bloodseed.states.of("podzol[snowy=false]")
+const PODZOL_SNOWY: u16 = bloodseed.states.of("podzol[snowy=true]")
+const MYCELIUM: u16 = bloodseed.states.of("mycelium[snowy=false]")
+const MYCELIUM_SNOWY: u16 = bloodseed.states.of("mycelium[snowy=true]")
+const COBBLESTONE: u16 = bloodseed.states.of("cobblestone")
+const MOSSY_COBBLESTONE: u16 = bloodseed.states.of("mossy_cobblestone")
+const WATER: u16 = bloodseed.states.of("water[level=0]")
+const WATER_LAST: u16 = bloodseed.states.of("water[level=15]")
+const SAND: u16 = bloodseed.states.of("sand")
+const SANDSTONE: u16 = bloodseed.states.of("sandstone")
+const SANDSTONE_SLAB: u16 = bloodseed.states.of("sandstone_slab[type=bottom,waterlogged=false]")
+const SPAWNER: u16 = bloodseed.states.of("spawner")
+const CHEST_FIRST: u16 = bloodseed.states.of("chest[facing=north,type=single,waterlogged=true]")
+const CHEST_LAST: u16 = bloodseed.states.of("chest[facing=east,type=right,waterlogged=false]")
+const CHEST_NORTH: u16 = bloodseed.states.of("chest[facing=north,type=single,waterlogged=false]")
+const CHEST_SOUTH: u16 = bloodseed.states.of("chest[facing=south,type=single,waterlogged=false]")
+const CHEST_WEST: u16 = bloodseed.states.of("chest[facing=west,type=single,waterlogged=false]")
+const CHEST_EAST: u16 = bloodseed.states.of("chest[facing=east,type=single,waterlogged=false]")
+const SNOW: u16 = bloodseed.states.of("snow[layers=1]")
+const SNOW_FULL: u16 = bloodseed.states.of("snow[layers=8]")
+const ICE: u16 = bloodseed.states.of("ice")
+const SNOW_BLOCK: u16 = bloodseed.states.of("snow_block")
+const PACKED_ICE: u16 = bloodseed.states.of("packed_ice")
+const BLUE_ICE: u16 = bloodseed.states.of("blue_ice")
+const SOUL_SAND: u16 = bloodseed.states.of("soul_sand")
+const BARRIER: u16 = bloodseed.states.of("barrier")
+const HONEY_BLOCK: u16 = bloodseed.states.of("honey_block")
+
+const SEA: i64 = bloodseed.chunk.SEA.to_i64()
+
+/// Shared climate noise, identical in every world and built at compile time.
+struct ClimateNoise {
+    temp: bloodseed.noise.Octave
+    info: bloodseed.noise.Octave
+    frozen: [bloodseed.noise.Octave; 3]
+}
+
+const NOISE: ClimateNoise = make_noise()
+
+fn make_noise() -> ClimateNoise {
+    let t = bloodseed.java_random.Random.new(1234)
+    let a = bloodseed.java_random.Random.new(2345)
+    let b = bloodseed.java_random.Random.new(3456)
+    let temp = bloodseed.noise.Octave.new(mut t)
+    let info = bloodseed.noise.Octave.new(mut a)
+    let frozen = [
+        bloodseed.noise.Octave.new(mut b),
+        bloodseed.noise.Octave.new(mut b),
+        bloodseed.noise.Octave.new(mut b),
+    ]
+    ClimateNoise { temp, info, frozen }
+}
+
+@inline(always)
+fn is_air(state: u16) -> bool { bloodseed.states.is(state, bloodseed.states.AIR) }
+
+@inline(always)
+fn is_solid(state: u16) -> bool { bloodseed.states.is(state, bloodseed.states.SOLID) }
+
+@inline(always)
+fn is_solid_render(state: u16) -> bool { bloodseed.states.is(state, bloodseed.states.SOLID_RENDER) }
+
+@inline(always)
+fn is_water(state: u16) -> bool { state >= WATER && state <= WATER_LAST }
+
+@inline(always)
+fn is_snow_layer(state: u16) -> bool { state >= SNOW && state <= SNOW_FULL }
+
+@inline(always)
+fn is_chest(state: u16) -> bool { state >= CHEST_FIRST && state <= CHEST_LAST }
+
+@inline(always)
+fn is_stone(state: u16) -> bool { state == STONE || state == GRANITE || state == DIORITE || state == ANDESITE }
+
+@inline(always)
+fn is_dirt(state: u16) -> bool {
+    state == DIRT || state == COARSE_DIRT
+        || state == GRASS_BLOCK || state == GRASS_SNOWY
+        || state == PODZOL || state == PODZOL_SNOWY
+        || state == MYCELIUM || state == MYCELIUM_SNOWY
+}
+
+@inline(always)
+fn is_iceberg_block(state: u16) -> bool { state == PACKED_ICE || state == SNOW_BLOCK || state == BLUE_ICE }
+
+@inline(always)
+fn biome_at(s: bloodseed.scene.Scene, x: i64, z: i64) -> bloodseed.climate.Climate {
+    bloodseed.climate.OF[s.biomes[((z + bloodseed.scene.BEFORE) * bloodseed.scene.SIDE + x + bloodseed.scene.BEFORE).to_u64()].to_u64()]
+}
+
+@inline(always)
+fn simplex3(octaves: [bloodseed.noise.Octave; 3], x: f64, z: f64) -> f64 {
+    let (sum, size, weight) = (0.0f64, 1.0f64, 1.0f64 / 7.0)
+    for q in octaves {
+        sum += q.simplex(x * size, z * size) * weight
+        size /= 2.0
+        weight *= 2.0
+    }
+    sum
+}
+
+/// Height-adjusted temperature of a biome at world block (`wx`, `y`, `wz`).
+fn temperature(b: bloodseed.climate.Climate, wx: i64, y: i64, wz: i64) -> f32 {
+    let base = b.temperature
+    if b.builder == .FrozenOcean {
+        let (fx, fz) = (wx.to_f64(), wz.to_f64())
+        let warm = simplex3(NOISE.frozen, fx * 0.05, fz * 0.05) * 7.0 + NOISE.info.simplex(fx * 0.2, fz * 0.2)
+        if warm < 0.3 && NOISE.info.simplex(fx * 0.09, fz * 0.09) < 0.8 { base = 0.2 }
+    }
+    if y > 64 {
+        let n = (NOISE.temp.simplex((wx.to_f32() / 8.0).to_f64(), (wz.to_f32() / 8.0).to_f64()) * 4.0).to_f32()
+        return base - (n + y.to_f32() - 64.0) * 0.05 / 30.0
+    }
+    base
+}
+
+/// Whether water at (`x`, `y`, `z`) freezes during worldgen (block light is dark).
+fn should_freeze(s: bloodseed.scene.Scene, b: bloodseed.climate.Climate, x: i64, y: i64, z: i64) -> bool {
+    if y < 0 || y >= 256 || s.get(x, y, z) != WATER { return false }
+    temperature(b, s.cx * 16 + x, y, s.cz * 16 + z) < 0.15
+}
+
+/// Whether a snow layer can sit on `below`.
+@inline(always)
+fn snow_survives(below: u16) -> bool {
+    if below == ICE || below == PACKED_ICE || below == BARRIER { return false }
+    if below == HONEY_BLOCK || below == SOUL_SAND || below == SNOW_FULL { return true }
+    bloodseed.states.is(below, bloodseed.states.FULL_BLOCK | bloodseed.states.STURDY_UP)
+}
+
+/// Whether snow lands at (`x`, `y`, `z`) during worldgen (block light is dark).
+fn should_snow(s: bloodseed.scene.Scene, b: bloodseed.climate.Climate, x: i64, y: i64, z: i64) -> bool {
+    if y < 0 || y >= 256 || !is_air(s.get(x, y, z)) { return false }
+    if !snow_survives(s.get(x, y - 1, z)) { return false }
+    temperature(b, s.cx * 16 + x, y, s.cz * 16 + z) < 0.15
+}
+
+/// A small pond of water or lava carved into the ground.
+pub fn lake(state: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y_in: i64, z: i64) -> bool {
+    let y = y_in
+    while y > 5 && is_air(s.get(x, y, z)) { y -= 1 }
+    if y <= 4 { return false }
+    y -= 4
+
+    // Each entry holds 8 bits for dy = 0..8 at column (dx, dz).
+    let mask: [u8; 256] = [0; 256]
+    let blobs = r.below(4) + 4
+    for _ in 0..blobs {
+        let sx = r.double() * 6.0 + 3.0
+        let sy = r.double() * 4.0 + 2.0
+        let sz = r.double() * 6.0 + 3.0
+        let cx = r.double() * (16.0 - sx - 2.0) + 1.0 + sx / 2.0
+        let cy = r.double() * (8.0 - sy - 4.0) + 2.0 + sy / 2.0
+        let cz = r.double() * (16.0 - sz - 2.0) + 1.0 + sz / 2.0
+        let (rx, ry, rz) = (sx / 2.0, sy / 2.0, sz / 2.0)
+        for dx in 1..15u64 {
+            let ex = (dx.to_f64() - cx) / rx
+            let ex2 = ex * ex
+            for dz in 1..15u64 {
+                let ez = (dz.to_f64() - cz) / rz
+                let ez2 = ez * ez
+                let bits: u8 = 0
+                for dy in 1..7u64 {
+                    let ey = (dy.to_f64() - cy) / ry
+                    if ex2 + ey * ey + ez2 < 1.0 { bits |= (1u64 << dy).to_u8() }
+                }
+                mask[dx * 16 + dz] |= bits
+            }
+        }
+    }
+
+    // Check the shell around the carved volume: no liquid above water line, solid or matching liquid below.
+    for dx in 0..16u64 {
+        for dz in 0..16u64 {
+            let m = mask[dx * 16 + dz]
+            let nbr = ((m.to_u64() >> 1) | ((m.to_u64() << 1) & 255))
+                | (if dx < 15 { mask[(dx + 1) * 16 + dz].to_u64() } else { 0 })
+                | (if dx > 0 { mask[(dx - 1) * 16 + dz].to_u64() } else { 0 })
+                | (if dz < 15 { mask[dx * 16 + dz + 1].to_u64() } else { 0 })
+                | (if dz > 0 { mask[dx * 16 + dz - 1].to_u64() } else { 0 })
+            let shell = (~m.to_u64()) & nbr & 255
+            if shell == 0 { continue }
+            let bx = x + dx.to_i64()
+            let bz = z + dz.to_i64()
+            let low = shell & 15
+            while low != 0 {
+                let dy = std.u64.trailing_zeros(low)
+                low &= low - 1
+                let st = s.get(bx, y + dy.to_i64(), bz)
+                if !is_solid(st) && st != state { return false }
+            }
+            let high = shell & 240
+            while high != 0 {
+                let dy = std.u64.trailing_zeros(high)
+                high &= high - 1
+                if bloodseed.states.is(s.get(bx, y + dy.to_i64(), bz), bloodseed.states.LIQUID) { return false }
+            }
+        }
+    }
+
+    // Carve cave air above and fill with fluid below.
+    for dx in 0..16u64 {
+        for dz in 0..16u64 {
+            let m = mask[dx * 16 + dz].to_u64()
+            if m == 0 { continue }
+            let bx = x + dx.to_i64()
+            let bz = z + dz.to_i64()
+            while m != 0 {
+                let dy = std.u64.trailing_zeros(m)
+                m &= m - 1
+                s.set(bx, y + dy.to_i64(), bz, if dy >= 4 { CAVE_AIR } else { state })
+            }
+        }
+    }
+
+    // Turn newly exposed dirt beneath the carved air into grass or mycelium (sky is full light).
+    for dx in 0..16u64 {
+        for dz in 0..16u64 {
+            let high = mask[dx * 16 + dz].to_u64() & 240
+            if high == 0 { continue }
+            let bx = x + dx.to_i64()
+            let bz = z + dz.to_i64()
+            while high != 0 {
+                let dy = std.u64.trailing_zeros(high)
+                high &= high - 1
+                let by = y + dy.to_i64() - 1
+                if is_dirt(s.get(bx, by, bz)) {
+                    let top = if biome_at(s, bx, bz).top == bloodseed.blocks.MYCELIUM { MYCELIUM } else { GRASS_BLOCK }
+                    s.set(bx, by, bz, top)
+                }
+            }
+        }
+    }
+
+    // Lava lakes form a stone crust on surrounding solid blocks.
+    if bloodseed.states.is(state, bloodseed.states.LAVA) {
+        for dx in 0..16u64 {
+            for dz in 0..16u64 {
+                let m = mask[dx * 16 + dz]
+                let nbr = ((m.to_u64() >> 1) | ((m.to_u64() << 1) & 255))
+                    | (if dx < 15 { mask[(dx + 1) * 16 + dz].to_u64() } else { 0 })
+                    | (if dx > 0 { mask[(dx - 1) * 16 + dz].to_u64() } else { 0 })
+                    | (if dz < 15 { mask[dx * 16 + dz + 1].to_u64() } else { 0 })
+                    | (if dz > 0 { mask[dx * 16 + dz - 1].to_u64() } else { 0 })
+                let shell = (~m.to_u64()) & nbr & 255
+                if shell == 0 { continue }
+                let bx = x + dx.to_i64()
+                let bz = z + dz.to_i64()
+                while shell != 0 {
+                    let dy = std.u64.trailing_zeros(shell)
+                    shell &= shell - 1
+                    if (dy < 4 || r.below(2) != 0) && is_solid(s.get(bx, y + dy.to_i64(), bz)) {
+                        s.set(bx, y + dy.to_i64(), bz, STONE)
+                    }
+                }
+            }
+        }
+    }
+
+    // Water lakes freeze water at dy = 4 in cold biomes.
+    if bloodseed.states.is(state, bloodseed.states.WET) {
+        let by = y + 4
+        for dx in 0..16i64 {
+            for dz in 0..16i64 {
+                let bx = x + dx
+                let bz = z + dz
+                if should_freeze(s, biome_at(s, bx, bz), bx, by, bz) {
+                    s.set(bx, by, bz, ICE)
+                }
+            }
+        }
+    }
+
+    true
+}
+
+/// A single-block water or lava source set into a rock wall with one air opening.
+pub fn spring(state: u16, mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> bool {
+    if !is_stone(s.get(x, y + 1, z)) { return false }
+    if !is_stone(s.get(x, y - 1, z)) { return false }
+    let here = s.get(x, y, z)
+    if !is_air(here) && !is_stone(here) { return false }
+    let (rocks, holes): (i32, i32) = (1, 0)
+    let w = s.get(x - 1, y, z)
+    if is_stone(w) { rocks += 1 } else if is_air(w) { holes += 1 } else { return false }
+    let e = s.get(x + 1, y, z)
+    if is_stone(e) { rocks += 1 } else if is_air(e) { holes += 1 } else { return false }
+    let n = s.get(x, y, z - 1)
+    if is_stone(n) { rocks += 1 } else if is_air(n) { holes += 1 } else { return false }
+    let so = s.get(x, y, z + 1)
+    if is_stone(so) { rocks += 1 } else if is_air(so) { holes += 1 } else { return false }
+    if rocks == 4 && holes == 1 {
+        s.set(x, y, z, state)
+        return true
+    }
+    false
+}
+
+/// Radius of a round iceberg at height `dy` above sea level.
+fn round_radius(mut r: bloodseed.java_random.Random, dy: i64, height: i64, width: i64) -> i64 {
+    let f = 3.5f32 - r.float()
+    let f1 = (1.0f32 - (dy * dy).to_f32() / (height.to_f32() * f)) * width.to_f32()
+    if height > 15 + r.below(5).to_i64() {
+        let k = if dy < 3 + r.below(6).to_i64() { dy / 2 } else { dy }
+        f1 = (1.0f32 - k.to_f32() / (height.to_f32() * f * 0.4)) * width.to_f32()
+    }
+    std.f32.ceil(f1 / 2.0).to_i64()
+}
+
+/// Radius of an elliptical iceberg at height `dy`.
+fn ellipse_radius(dy: i64, height: i64, width: i64) -> i64 {
+    let f1 = (1.0f32 - (dy * dy).to_f32() / (height.to_f32() * 1.0)) * width.to_f32()
+    std.f32.ceil(f1 / 2.0).to_i64()
+}
+
+/// Steeply tapering radius used for the underwater keel.
+fn steep_radius(mut r: bloodseed.java_random.Random, depth_step: i64, depth: i64, width: i64) -> i64 {
+    let f = 1.0f32 + r.float() / 2.0
+    let f1 = (1.0f32 - depth_step.to_f32() / (depth.to_f32() * f)) * width.to_f32()
+    std.f32.ceil(f1 / 2.0).to_i64()
+}
+
+fn ellipse_minor(dy: i64, height: i64, minor: i64) -> i64 {
+    if dy > 0 && height - dy <= 3 { minor - (4 - (height - dy)) } else { minor }
+}
+
+fn circle_dist(dx: i64, dz: i64, radius: i64, mut r: bloodseed.java_random.Random) -> f64 {
+    let f = 10.0f32 * std.f32.clamp(r.float(), 0.2, 0.8) / radius.to_f32()
+    f.to_f64() + (dx * dx).to_f64() + (dz * dz).to_f64() - (radius * radius).to_f64()
+}
+
+fn ellipse_dist(dx: i64, dz: i64, cx: i64, cz: i64, a: i64, c: i64, cos_a: f64, sin_a: f64) -> f64 {
+    let (rx, rz) = ((dx - cx).to_f64(), (dz - cz).to_f64())
+    let u = (rx * cos_a - rz * sin_a) / a.to_f64()
+    let v = (rx * sin_a + rz * cos_a) / c.to_f64()
+    u * u + v * v - 1.0
+}
+
+fn place_iceberg_block(
+    mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random,
+    x: i64, y: i64, z: i64, height: i64,
+    dx: i64, dy: i64, dz: i64, radius: i64, bound: i64,
+    is_ellipse: bool, minor: i64, cos_a: f64, sin_a: f64,
+    snow_on_top: bool, state: u16
+) {
+    let d = if is_ellipse {
+        ellipse_dist(dx, dz, 0, 0, bound, ellipse_minor(dy, height, minor), cos_a, sin_a)
+    } else {
+        circle_dist(dx, dz, radius, mut r)
+    }
+    if d < 0.0 {
+        let thresh = if is_ellipse { -0.5 } else { (-6 - r.below(3)).to_f64() }
+        if d > thresh && r.double() > 0.9 { return }
+        let (px, py, pz) = (x + dx, y + dy, z + dz)
+        let cur = s.get(px, py, pz)
+        if is_air(cur) || cur == SNOW_BLOCK || cur == ICE || is_water(cur) {
+            let keep_snow = !is_ellipse || r.double() > 0.05
+            let div: i64 = if is_ellipse { 3 } else { 2 }
+            let rem = height - dy
+            let snow_cap = snow_on_top && !is_water(cur)
+                && rem.to_f64() <= r.below(std.num.max(1i64, height / div).to_i32()).to_f64() + height.to_f64() * 0.6
+                && keep_snow
+            s.set(px, py, pz, if snow_cap { SNOW_BLOCK } else { state })
+        }
+    }
+}
+
+fn smooth_iceberg(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, width: i64, height: i64, is_ellipse: bool, ell_a: i64) {
+    let rad = if is_ellipse { ell_a } else { width / 2 }
+    for dx in -rad..=rad {
+        for dz in -rad..=rad {
+            for dy in 0..=height {
+                let (px, py, pz) = (x + dx, y + dy, z + dz)
+                let cur = s.get(px, py, pz)
+                if is_iceberg_block(cur) || is_snow_layer(cur) {
+                    if is_air(s.get(px, py - 1, pz)) {
+                        s.set(px, py, pz, AIR)
+                        s.set(px, py + 1, pz, AIR)
+                    } else if is_iceberg_block(cur) {
+                        let open: i32 = 0
+                        if !is_iceberg_block(s.get(px - 1, py, pz)) { open += 1 }
+                        if !is_iceberg_block(s.get(px + 1, py, pz)) { open += 1 }
+                        if !is_iceberg_block(s.get(px, py, pz - 1)) { open += 1 }
+                        if !is_iceberg_block(s.get(px, py, pz + 1)) { open += 1 }
+                        if open >= 3 { s.set(px, py, pz, AIR) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn carve_iceberg_slice(
+    mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64,
+    radius: i64, dy: i64, place_water: bool, cos_a: f64, sin_a: f64,
+    cut_x: i64, cut_z: i64, ell_a: i64, ell_b: i64
+) {
+    let a = radius + 1 + ell_a / 3
+    let c = std.num.min(radius - 3, 3) + ell_b / 2 - 1
+    let py = y + dy
+    for dx in -a..a {
+        for dz in -a..a {
+            if ellipse_dist(dx, dz, cut_x, cut_z, a, c, cos_a, sin_a) < 0.0 {
+                let (px, pz) = (x + dx, z + dz)
+                if is_iceberg_block(s.get(px, py, pz)) {
+                    if place_water {
+                        s.set(px, py, pz, WATER)
+                    } else {
+                        s.set(px, py, pz, AIR)
+                        if is_snow_layer(s.get(px, py + 1, pz)) { s.set(px, py + 1, pz, AIR) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A floating iceberg of packed or blue ice in frozen oceans.
+pub fn iceberg(state: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, _y: i64, z: i64) -> bool {
+    let y = SEA
+    let snow_on_top = r.double() > 0.7
+    let angle = r.double() * 2.0 * std.f64.PI
+    let (sin_a, cos_a) = (std.f64.sin(angle), std.f64.cos(angle))
+    let ell_a = (11 - r.below(5)).to_i64()
+    let ell_b = (3 + r.below(3)).to_i64()
+    let is_ellipse = r.double() > 0.7
+    let height: i64 = if is_ellipse { (r.below(6) + 6).to_i64() } else { (r.below(15) + 3).to_i64() }
+    if !is_ellipse && r.double() > 0.9 { height += (r.below(19) + 7).to_i64() }
+    let depth = std.num.min(height + r.below(11).to_i64(), 18)
+    let width = std.num.min(height + r.below(7).to_i64() - r.below(5).to_i64(), 11)
+    let bound = if is_ellipse { ell_a } else { 11 }
+
+    // Above sea level.
+    for dx in -bound..bound {
+        for dz in -bound..bound {
+            for dy in 0..height {
+                let rad = if is_ellipse { ellipse_radius(dy, height, width) } else { round_radius(mut r, dy, height, width) }
+                if is_ellipse || dx < rad {
+                    place_iceberg_block(mut s, mut r, x, y, z, height, dx, dy, dz, rad, bound, is_ellipse, ell_b, cos_a, sin_a, snow_on_top, state)
+                }
+            }
+        }
+    }
+
+    smooth_iceberg(mut s, x, y, z, width, height, is_ellipse, ell_a)
+
+    // Underwater keel.
+    for dx in -bound..bound {
+        for dz in -bound..bound {
+            let dy: i64 = -1
+            while dy > -depth {
+                let bnd = if is_ellipse {
+                    std.f32.ceil(bound.to_f32() * (1.0f32 - (dy * dy).to_f32() / (depth.to_f32() * 8.0))).to_i64()
+                } else { bound }
+                let rad = steep_radius(mut r, -dy, depth, width)
+                if dx < rad {
+                    place_iceberg_block(mut s, mut r, x, y, z, depth, dx, dy, dz, rad, bnd, is_ellipse, ell_b, cos_a, sin_a, snow_on_top, state)
+                }
+                dy -= 1
+            }
+        }
+    }
+
+    // Optional cut-out notch on one side.
+    let do_cut = if is_ellipse { r.double() > 0.1 } else { r.double() > 0.7 }
+    if do_cut {
+        let sx: i64 = if r.next(1) != 0 { -1 } else { 1 }
+        let sz: i64 = if r.next(1) != 0 { -1 } else { 1 }
+        let kx = r.below(std.num.max(width / 2 - 2, 1).to_i32()).to_i64()
+        if r.next(1) != 0 { kx = width / 2 + 1 - r.below(std.num.max(width - width / 2 - 1, 1).to_i32()).to_i64() }
+        let kz = r.below(std.num.max(width / 2 - 2, 1).to_i32()).to_i64()
+        if r.next(1) != 0 { kz = width / 2 + 1 - r.below(std.num.max(width - width / 2 - 1, 1).to_i32()).to_i64() }
+        if is_ellipse {
+            let k = r.below(std.num.max(ell_a - 5, 1).to_i32()).to_i64()
+            kx = k; kz = k
+        }
+        let (cut_x, cut_z) = (sx * kx, sz * kz)
+        let cut_angle = if is_ellipse { angle + std.f64.HALF_PI } else { r.double() * 2.0 * std.f64.PI }
+        let (csin, ccos) = (std.f64.sin(cut_angle), std.f64.cos(cut_angle))
+
+        for dy in 0..height - 3 {
+            let rad = round_radius(mut r, dy, height, width)
+            carve_iceberg_slice(mut s, x, y, z, rad, dy, false, ccos, csin, cut_x, cut_z, ell_a, ell_b)
+        }
+        let dy: i64 = -1
+        while dy > -height + r.below(5).to_i64() {
+            let rad = steep_radius(mut r, -dy, height, width)
+            carve_iceberg_slice(mut s, x, y, z, rad, dy, true, ccos, csin, cut_x, cut_z, ell_a, ell_b)
+            dy -= 1
+        }
+    }
+
+    true
+}
+
+/// A cluster of mossy boulders on the forest floor.
+pub fn forest_rock(state: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x_in: i64, y_in: i64, z_in: i64) -> bool {
+    let (x, y, z) = (x_in, y_in, z_in)
+    while y > 3 {
+        let below = s.get(x, y - 1, z)
+        if !is_air(below) && (is_dirt(below) || is_stone(below)) { break }
+        y -= 1
+    }
+    if y <= 3 { return false }
+    for _ in 0..3u64 {
+        let rx = r.below(2).to_i64()
+        let ry = r.below(2).to_i64()
+        let rz = r.below(2).to_i64()
+        let f = (rx + ry + rz).to_f32() * 0.333 + 0.5
+        let f2 = (f * f).to_f64()
+        for dx in -rx..=rx {
+            let fx = dx.to_f64() + 0.5
+            for dy in -ry..=ry {
+                let fy = dy.to_f64() + 0.5
+                for dz in -rz..=rz {
+                    let fz = dz.to_f64() + 0.5
+                    if fx * fx + fy * fy + fz * fz <= f2 {
+                        s.set(x + dx, y + dy, z + dz, state)
+                    }
+                }
+            }
+        }
+        x += -1 + r.below(2).to_i64()
+        y += -r.below(2).to_i64()
+        z += -1 + r.below(2).to_i64()
+    }
+    true
+}
+
+/// Turns a dungeon chest away from a single solid wall, matching `StructurePiece.reorient`.
+fn chest_facing(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> u16 {
+    // Horizontal order: north (0), east (1), south (2), west (3).
+    let dirs: [(i64, i64); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)]
+    let wall: i32 = -1
+    let multi = false
+    for i in 0..4u64 {
+        let st = s.get(x + dirs[i].0, y, z + dirs[i].1)
+        if is_chest(st) { return CHEST_NORTH }
+        if is_solid_render(st) {
+            if wall != -1 { multi = true; break }
+            wall = i.to_i32()
+        }
+    }
+    if wall != -1 && !multi {
+        return match wall {
+            0 => CHEST_SOUTH
+            1 => CHEST_WEST
+            2 => CHEST_NORTH
+            _ => CHEST_EAST
+        }
+    }
+    let dir: i32 = 0 // start north
+    if is_solid_render(s.get(x, y, z - 1)) {
+        dir = 2 // opposite: south
+        if is_solid_render(s.get(x, y, z + 1)) {
+            dir = 3 // clockwise from south: west
+            if is_solid_render(s.get(x - 1, y, z)) {
+                dir = 1 // opposite: east
+            }
+        }
+    }
+    match dir {
+        0 => CHEST_NORTH
+        1 => CHEST_EAST
+        2 => CHEST_SOUTH
+        _ => CHEST_WEST
+    }
+}
+
+/// An underground dungeon room with a mob spawner and up to two loot chests.
+pub fn monster_room(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+    let rx = (r.below(2) + 2).to_i64()
+    let (xmin, xmax) = (-rx - 1, rx + 1)
+    let rz = (r.below(2) + 2).to_i64()
+    let (zmin, zmax) = (-rz - 1, rz + 1)
+
+    // Floor and ceiling must be completely solid.
+    for dx in xmin..=xmax {
+        for dz in zmin..=zmax {
+            if !is_solid(s.get(x + dx, y - 1, z + dz)) { return false }
+            if !is_solid(s.get(x + dx, y + 4, z + dz)) { return false }
+        }
+    }
+
+    // Count two-high air openings around the perimeter at floor level.
+    let openings: i32 = 0
+    for dx in xmin..=xmax {
+        for dz in zmin..=zmax {
+            if (dx == xmin || dx == xmax || dz == zmin || dz == zmax)
+                && is_air(s.get(x + dx, y, z + dz))
+                && is_air(s.get(x + dx, y + 1, z + dz)) {
+                openings += 1
+            }
+        }
+    }
+    if openings < 1 || openings > 5 { return false }
+
+    // Carve the room and line floor and walls with cobblestone and mossy cobblestone.
+    for dx in xmin..=xmax {
+        let dy: i64 = 3
+        while dy >= -1 {
+            for dz in zmin..=zmax {
+                let (px, py, pz) = (x + dx, y + dy, z + dz)
+                let st = s.get(px, py, pz)
+                if dx != xmin && dy != -1 && dz != zmin && dx != xmax && dy != 4 && dz != zmax {
+                    if !is_chest(st) { s.set(px, py, pz, CAVE_AIR) }
+                } else if py >= 0 && !is_solid(s.get(px, py - 1, pz)) {
+                    s.set(px, py, pz, CAVE_AIR)
+                } else if is_solid(st) && !is_chest(st) {
+                    if dy == -1 && r.below(4) != 0 {
+                        s.set(px, py, pz, MOSSY_COBBLESTONE)
+                    } else {
+                        s.set(px, py, pz, COBBLESTONE)
+                    }
+                }
+            }
+            dy -= 1
+        }
+    }
+
+    // Place up to two chests against walls, drawing each loot-table seed.
+    let wx = (rx * 2 + 1).to_i32()
+    let wz = (rz * 2 + 1).to_i32()
+    for _ in 0..2u64 {
+        for _ in 0..3u64 {
+            let cx = x + r.below(wx).to_i64() - rx
+            let cz = z + r.below(wz).to_i64() - rz
+            if is_air(s.get(cx, y, cz)) {
+                let walls: i32 = 0
+                if is_solid(s.get(cx, y, cz - 1)) { walls += 1 }
+                if is_solid(s.get(cx + 1, y, cz)) { walls += 1 }
+                if is_solid(s.get(cx, y, cz + 1)) { walls += 1 }
+                if is_solid(s.get(cx - 1, y, cz)) { walls += 1 }
+                if walls == 1 {
+                    s.set(cx, y, cz, chest_facing(s, cx, y, cz))
+                    let _ = r.long()
+                    break
+                }
+            }
+        }
+    }
+
+    // Place the spawner and draw its monster kind.
+    s.set(x, y, z, SPAWNER)
+    let _ = r.below(4)
+    true
+}
+
 pub fn fossil(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
-pub fn desert_well(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> bool { false }
-pub fn ice_spike(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
-pub fn blue_ice(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
-pub fn freeze_top(mut s: bloodseed.scene.Scene) -> bool { false }
+
+/// A sandstone well in the desert.
+pub fn desert_well(mut s: bloodseed.scene.Scene, x: i64, y_in: i64, z: i64) -> bool {
+    let y = y_in + 1
+    while y > 2 && is_air(s.get(x, y, z)) { y -= 1 }
+    if s.get(x, y, z) != SAND { return false }
+
+    for dx in -2..=2i64 {
+        for dz in -2..=2i64 {
+            if is_air(s.get(x + dx, y - 1, z + dz)) && is_air(s.get(x + dx, y - 2, z + dz)) {
+                return false
+            }
+        }
+    }
+
+    for dy in -1..=0i64 {
+        for dx in -2..=2i64 {
+            for dz in -2..=2i64 {
+                s.set(x + dx, y + dy, z + dz, SANDSTONE)
+            }
+        }
+    }
+
+    s.set(x, y, z, WATER)
+    s.set(x - 1, y, z, WATER)
+    s.set(x + 1, y, z, WATER)
+    s.set(x, y, z - 1, WATER)
+    s.set(x, y, z + 1, WATER)
+
+    for dx in -2..=2i64 {
+        for dz in -2..=2i64 {
+            if dx == -2 || dx == 2 || dz == -2 || dz == 2 {
+                s.set(x + dx, y + 1, z + dz, SANDSTONE)
+            }
+        }
+    }
+    s.set(x + 2, y + 1, z, SANDSTONE_SLAB)
+    s.set(x - 2, y + 1, z, SANDSTONE_SLAB)
+    s.set(x, y + 1, z + 2, SANDSTONE_SLAB)
+    s.set(x, y + 1, z - 2, SANDSTONE_SLAB)
+
+    for dx in -1..=1i64 {
+        for dz in -1..=1i64 {
+            s.set(x + dx, y + 4, z + dz, if dx == 0 && dz == 0 { SANDSTONE } else { SANDSTONE_SLAB })
+        }
+    }
+
+    for dy in 1..=3i64 {
+        s.set(x - 1, y + dy, z - 1, SANDSTONE)
+        s.set(x - 1, y + dy, z + 1, SANDSTONE)
+        s.set(x + 1, y + dy, z - 1, SANDSTONE)
+        s.set(x + 1, y + dy, z + 1, SANDSTONE)
+    }
+
+    true
+}
+
+/// A tall spire of packed ice in the ice-spikes biome.
+pub fn ice_spike(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y_in: i64, z: i64) -> bool {
+    let y = y_in
+    while y > 2 && is_air(s.get(x, y, z)) { y -= 1 }
+    if s.get(x, y, z) != SNOW_BLOCK { return false }
+
+    y += r.below(4).to_i64()
+    let h = (r.below(4) + 7).to_i64()
+    let w = h / 4 + r.below(2).to_i64()
+    if w > 1 && r.below(60) == 0 { y += (10 + r.below(30)).to_i64() }
+
+    for k in 0..h {
+        let f = (1.0f32 - k.to_f32() / h.to_f32()) * w.to_f32()
+        let l = std.f32.ceil(f).to_i64()
+        let f2 = f * f
+        for dx in -l..=l {
+            let fx = (if dx < 0 { -dx } else { dx }).to_f32() - 0.25
+            let fx2 = fx * fx
+            for dz in -l..=l {
+                let fz = (if dz < 0 { -dz } else { dz }).to_f32() - 0.25
+                if (dx == 0 && dz == 0 || fx2 + fz * fz <= f2)
+                    && ((dx != -l && dx != l && dz != -l && dz != l) || r.float() <= 0.75) {
+                    let st = s.get(x + dx, y + k, z + dz)
+                    if is_air(st) || is_dirt(st) || st == SNOW_BLOCK || st == ICE {
+                        s.set(x + dx, y + k, z + dz, PACKED_ICE)
+                    }
+                    if k != 0 && l > 1 {
+                        let st2 = s.get(x + dx, y - k, z + dz)
+                        if is_air(st2) || is_dirt(st2) || st2 == SNOW_BLOCK || st2 == ICE {
+                            s.set(x + dx, y - k, z + dz, PACKED_ICE)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let root = std.num.clamp(w - 1, 0, 1)
+    for dx in -root..=root {
+        for dz in -root..=root {
+            let py = y - 1
+            let left: i32 = if (dx == -1 || dx == 1) && (dz == -1 || dz == 1) { r.below(5) } else { 50 }
+            while py > 50 {
+                let st = s.get(x + dx, py, z + dz)
+                if !is_air(st) && !is_dirt(st) && st != SNOW_BLOCK && st != ICE && st != PACKED_ICE { break }
+                s.set(x + dx, py, z + dz, PACKED_ICE)
+                py -= 1
+                left -= 1
+                if left <= 0 {
+                    py -= (r.below(5) + 1).to_i64()
+                    left = r.below(5)
+                }
+            }
+        }
+    }
+
+    true
+}
+
+/// An underwater patch of blue ice hanging beneath packed ice.
+pub fn blue_ice(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+    if y > SEA - 1 { return false }
+    if !is_water(s.get(x, y, z)) && !is_water(s.get(x, y - 1, z)) { return false }
+    if s.get(x, y + 1, z) != PACKED_ICE
+        && s.get(x, y, z - 1) != PACKED_ICE
+        && s.get(x, y, z + 1) != PACKED_ICE
+        && s.get(x - 1, y, z) != PACKED_ICE
+        && s.get(x + 1, y, z) != PACKED_ICE {
+        return false
+    }
+
+    s.set(x, y, z, BLUE_ICE)
+    for _ in 0..200u64 {
+        let dy = r.below(5) - r.below(6)
+        let k: i32 = 3 + (if dy < 2 { dy / 2 } else { 0 })
+        if k >= 1 {
+            let bx = x + (r.below(k) - r.below(k)).to_i64()
+            let by = y + dy.to_i64()
+            let bz = z + (r.below(k) - r.below(k)).to_i64()
+            let st = s.get(bx, by, bz)
+            if is_air(st) || is_water(st) || st == PACKED_ICE || st == ICE {
+                if s.get(bx, by - 1, bz) == BLUE_ICE
+                    || s.get(bx, by + 1, bz) == BLUE_ICE
+                    || s.get(bx, by, bz - 1) == BLUE_ICE
+                    || s.get(bx, by, bz + 1) == BLUE_ICE
+                    || s.get(bx - 1, by, bz) == BLUE_ICE
+                    || s.get(bx + 1, by, bz) == BLUE_ICE {
+                    s.set(bx, by, bz, BLUE_ICE)
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Freezes surface water and lays snow across the middle chunk.
+pub fn freeze_top(mut s: bloodseed.scene.Scene) -> bool {
+    for dx in 0..16i64 {
+        for dz in 0..16i64 {
+            let y = s.height(.Blocking, dx, dz)
+            let b = biome_at(s, dx, dz)
+            if should_freeze(s, b, dx, y - 1, dz) {
+                s.set(dx, y - 1, dz, ICE)
+            }
+            if should_snow(s, b, dx, y, dz) {
+                s.set(dx, y, dz, SNOW)
+                let below = s.get(dx, y - 1, dz)
+                if below == GRASS_BLOCK {
+                    s.set(dx, y - 1, dz, GRASS_SNOWY)
+                } else if below == PODZOL {
+                    s.set(dx, y - 1, dz, PODZOL_SNOWY)
+                } else if below == MYCELIUM {
+                    s.set(dx, y - 1, dz, MYCELIUM_SNOWY)
+                }
+            }
+        }
+    }
+    true
+}

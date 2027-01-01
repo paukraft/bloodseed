@@ -90,7 +90,7 @@ public class Features extends Terrain {
                 for (int k = 0; k < list.size(); k++) {
                     if (only != null && (only[0] != s || only[1] != k)) continue;
                     setFeatureSeed.invoke(random, own, k, s);
-                    place.invoke(((java.util.function.Supplier<?>) list.get(k)).get(), region, generator, random, pos);
+                    place.invoke(fresh(((java.util.function.Supplier<?>) list.get(k)).get()), region, generator, random, pos);
                 }
             }
         }
@@ -160,6 +160,24 @@ public class Features extends Terrain {
         Object templates = make(G + "structure.templatesystem.StructureManager", new Class<?>[] { type("net.minecraft.server.packs.resources.ResourceManager"), type(storage + "$LevelStorageAccess"), Class.forName("com.mojang.datafixers.DataFixer", true, loader) }, resources, access, fixer);
         set(s, "net.minecraft.server.MinecraftServer", "structureManager", templates);
         return theServer = s;
+    }
+
+    static final Map<Object, Object> texts = new IdentityHashMap<>();
+
+    /**
+     * A new copy of a feature. The game sorts its lists of weighted blocks again at every draw and never puts them back, so
+     * whether it places grass or fern depends on all chunks it made before. Here every feature starts with the list as written.
+     */
+    static Object fresh(Object feature) throws Exception {
+        Object codec = field(G + "feature.ConfiguredFeature", "DIRECT_CODEC").get(null);
+        Class<?> ops = Class.forName("com.mojang.serialization.DynamicOps", true, loader);
+        Object json = Class.forName("com.mojang.serialization.JsonOps", true, loader).getField("INSTANCE").get(null);
+        if (!texts.containsKey(feature)) {
+            Object r = Class.forName("com.mojang.serialization.Encoder", true, loader).getMethod("encodeStart", ops, Object.class).invoke(codec, json, feature);
+            texts.put(feature, ((Optional<?>) r.getClass().getMethod("result").invoke(r)).get());
+        }
+        Object r = Class.forName("com.mojang.serialization.Decoder", true, loader).getMethod("parse", ops, Object.class).invoke(codec, json, texts.get(feature));
+        return ((Optional<?>) r.getClass().getMethod("result").invoke(r)).get();
     }
 
     static final Map<Object, String> full = new IdentityHashMap<>();

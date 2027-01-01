@@ -1,4 +1,1086 @@
-/// Trees.
+/// All Minecraft 1.16.5 trees: trunks, crowns, decorators, leaf distances and edge shape updates.
 namespace bloodseed.trees
 
-pub fn tree(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+const AIR: u16 = bloodseed.states.of("air")
+const DIRT: u16 = bloodseed.states.of("dirt")
+const COARSE_DIRT: u16 = bloodseed.states.of("coarse_dirt")
+const GRASS_SNOWY: u16 = bloodseed.states.of("grass_block[snowy=true]")
+const GRASS_PLAIN: u16 = bloodseed.states.of("grass_block[snowy=false]")
+const PODZOL_SNOWY: u16 = bloodseed.states.of("podzol[snowy=true]")
+const PODZOL_PLAIN: u16 = bloodseed.states.of("podzol[snowy=false]")
+const MYCELIUM_SNOWY: u16 = bloodseed.states.of("mycelium[snowy=true]")
+const MYCELIUM_PLAIN: u16 = bloodseed.states.of("mycelium[snowy=false]")
+const FARMLAND_FIRST: u16 = bloodseed.states.of("farmland[moisture=0]")
+const FARMLAND_LAST: u16 = bloodseed.states.of("farmland[moisture=7]")
+const WATER_FIRST: u16 = bloodseed.states.of("water[level=0]")
+const WATER_LAST: u16 = bloodseed.states.of("water[level=15]")
+const SNOW_FIRST: u16 = bloodseed.states.of("snow[layers=1]")
+const SNOW_LAST: u16 = bloodseed.states.of("snow[layers=8]")
+const SNOW_BLOCK: u16 = bloodseed.states.of("snow_block")
+
+const LEAVES_FIRST: u16 = bloodseed.states.of("oak_leaves[distance=1,persistent=true]")
+const LEAVES_LAST: u16 = bloodseed.states.of("dark_oak_leaves[distance=7,persistent=false]")
+const JUNGLE_LOG_X: u16 = bloodseed.states.of("jungle_log[axis=x]")
+const JUNGLE_LOG_Z: u16 = bloodseed.states.of("jungle_log[axis=z]")
+const STRIPPED_JUNGLE_LOG_X: u16 = bloodseed.states.of("stripped_jungle_log[axis=x]")
+const STRIPPED_JUNGLE_LOG_Z: u16 = bloodseed.states.of("stripped_jungle_log[axis=z]")
+const JUNGLE_WOOD_X: u16 = bloodseed.states.of("jungle_wood[axis=x]")
+const JUNGLE_WOOD_Z: u16 = bloodseed.states.of("jungle_wood[axis=z]")
+const STRIPPED_JUNGLE_WOOD_X: u16 = bloodseed.states.of("stripped_jungle_wood[axis=x]")
+const STRIPPED_JUNGLE_WOOD_Z: u16 = bloodseed.states.of("stripped_jungle_wood[axis=z]")
+
+const GRASS: u16 = bloodseed.states.of("grass")
+const DEAD_BUSH: u16 = bloodseed.states.of("dead_bush")
+const SUNFLOWER_UPPER: u16 = bloodseed.states.of("sunflower[half=upper]")
+const LARGE_FERN_LOWER: u16 = bloodseed.states.of("large_fern[half=lower]")
+const WARPED_ROOTS: u16 = bloodseed.states.of("warped_roots")
+const NETHER_SPROUTS: u16 = bloodseed.states.of("nether_sprouts")
+const CRIMSON_ROOTS: u16 = bloodseed.states.of("crimson_roots")
+
+const VINE_FIRST: u16 = bloodseed.states.of("vine[east=true,north=true,south=true,up=true,west=true]")
+const VINE_LAST: u16 = bloodseed.states.of("vine[east=false,north=false,south=false,up=false,west=false]")
+const VINE_EAST: u16 = bloodseed.states.of("vine[east=true,north=false,south=false,up=false,west=false]")
+const VINE_WEST: u16 = bloodseed.states.of("vine[east=false,north=false,south=false,up=false,west=true]")
+const VINE_NORTH: u16 = bloodseed.states.of("vine[east=false,north=true,south=false,up=false,west=false]")
+const VINE_SOUTH: u16 = bloodseed.states.of("vine[east=false,north=false,south=true,up=false,west=false]")
+
+const COCOA_FIRST: u16 = bloodseed.states.of("cocoa[age=0,facing=north]")
+const COCOA_LAST: u16 = bloodseed.states.of("cocoa[age=2,facing=east]")
+
+/// Cocoa states indexed by [age][horizontal dir: 0=north, 1=east, 2=south, 3=west].
+const COCOA: [[u16; 4]; 3] = [
+    [
+        bloodseed.states.of("cocoa[age=0,facing=north]"),
+        bloodseed.states.of("cocoa[age=0,facing=east]"),
+        bloodseed.states.of("cocoa[age=0,facing=south]"),
+        bloodseed.states.of("cocoa[age=0,facing=west]"),
+    ],
+    [
+        bloodseed.states.of("cocoa[age=1,facing=north]"),
+        bloodseed.states.of("cocoa[age=1,facing=east]"),
+        bloodseed.states.of("cocoa[age=1,facing=south]"),
+        bloodseed.states.of("cocoa[age=1,facing=west]"),
+    ],
+    [
+        bloodseed.states.of("cocoa[age=2,facing=north]"),
+        bloodseed.states.of("cocoa[age=2,facing=east]"),
+        bloodseed.states.of("cocoa[age=2,facing=south]"),
+        bloodseed.states.of("cocoa[age=2,facing=west]"),
+    ],
+]
+
+const BEE_NEST_SOUTH: u16 = bloodseed.states.of("bee_nest[facing=south,honey_level=0]")
+
+/// Six directions in game order: down, up, north, south, west, east.
+const DX: [i64; 6] = [0, 0, 0, 0, -1, 1]
+const DY: [i64; 6] = [-1, 1, 0, 0, 0, 0]
+const DZ: [i64; 6] = [0, 0, -1, 1, 0, 0]
+
+/// Horizontal plane order: north, east, south, west.
+const HORIZ_DX: [i64; 4] = [0, 1, 0, -1]
+const HORIZ_DZ: [i64; 4] = [-1, 0, 1, 0]
+
+/// Bee nest offset order: west, east, south.
+const BEE_DX: [i64; 3] = [-1, 1, 0]
+const BEE_DZ: [i64; 3] = [0, 0, 1]
+
+const PI_F64: f64 = 3.141592653589793
+const TWO_PI_F32: f32 = 6.2831855
+
+@derive(Copy, Eq)
+struct Pos { x: i64, y: i64, z: i64 }
+
+@derive(Copy)
+struct Box { x0: i64, y0: i64, z0: i64, x1: i64, y1: i64, z1: i64 }
+
+fn Box.empty() -> Box { Box { x0: 2147483647, y0: 2147483647, z0: 2147483647, x1: -2147483648, y1: -2147483648, z1: -2147483648 } }
+
+@inline(always)
+fn Box.expand(mut b: Box, x: i64, y: i64, z: i64) {
+    if x < b.x0 { b.x0 = x }
+    if y < b.y0 { b.y0 = y }
+    if z < b.z0 { b.z0 = z }
+    if x > b.x1 { b.x1 = x }
+    if y > b.y1 { b.y1 = y }
+    if z > b.z1 { b.z1 = z }
+}
+
+@inline(always)
+fn Box.contains(b: Box, x: i64, y: i64, z: i64) -> bool {
+    x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 && z >= b.z0 && z <= b.z1
+}
+
+@derive(Copy)
+struct Tip { x: i64, y: i64, z: i64, widen: i32, double_trunk: bool }
+
+@derive(Copy)
+struct BranchTip { x: i64, y: i64, z: i64, base_y: i64 }
+
+/// Reads a block safely, returning air outside the 3x3 chunk scene.
+@inline(always)
+fn get_block(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> u16 {
+    if bloodseed.scene.inside(x, y, z) { s.get(x, y, z) } else { AIR }
+}
+
+@inline(always)
+fn is_air(st: u16) -> bool { bloodseed.states.is(st, bloodseed.states.AIR) }
+
+@inline(always)
+fn is_leaves(st: u16) -> bool { st >= LEAVES_FIRST && st <= LEAVES_LAST }
+
+@inline(always)
+fn is_air_or_leaves(st: u16) -> bool { is_air(st) || is_leaves(st) }
+
+@inline(always)
+fn is_water(st: u16) -> bool { st >= WATER_FIRST && st <= WATER_LAST }
+
+@inline(always)
+fn is_vine(st: u16) -> bool { st >= VINE_FIRST && st <= VINE_LAST }
+
+@inline(always)
+fn is_replaceable_plant(st: u16) -> bool {
+    is_vine(st)
+        || (st >= GRASS && st <= DEAD_BUSH)
+        || (st >= SUNFLOWER_UPPER && st <= LARGE_FERN_LOWER)
+        || st == WARPED_ROOTS
+        || st == NETHER_SPROUTS
+        || st == CRIMSON_ROOTS
+}
+
+@inline(always)
+fn valid_tree_pos(st: u16) -> bool { is_air_or_leaves(st) || is_replaceable_plant(st) || is_water(st) }
+
+@inline(always)
+fn is_free(st: u16) -> bool { valid_tree_pos(st) || bloodseed.states.is(st, bloodseed.states.LOGS) }
+
+/// Grass block, dirt, coarse dirt or podzol.
+@inline(always)
+fn is_soil(st: u16) -> bool {
+    st == GRASS_PLAIN || st == GRASS_SNOWY || st == DIRT || st == COARSE_DIRT || st == PODZOL_PLAIN || st == PODZOL_SNOWY
+}
+
+/// Soil or farmland, required under a tree's starting block.
+@inline(always)
+fn is_soil_or_farmland(st: u16) -> bool { is_soil(st) || (st >= FARMLAND_FIRST && st <= FARMLAND_LAST) }
+
+/// Dirt, coarse dirt or podzol (already bare earth, left untouched by `set_dirt`).
+@inline(always)
+fn is_bare_dirt(st: u16) -> bool { st == DIRT || st == COARSE_DIRT || st == PODZOL_PLAIN || st == PODZOL_SNOWY }
+
+@inline(always)
+fn is_jungle_log(st: u16) -> bool {
+    (st >= JUNGLE_LOG_X && st <= JUNGLE_LOG_Z)
+        || (st >= STRIPPED_JUNGLE_LOG_X && st <= STRIPPED_JUNGLE_LOG_Z)
+        || (st >= JUNGLE_WOOD_X && st <= JUNGLE_WOOD_Z)
+        || (st >= STRIPPED_JUNGLE_WOOD_X && st <= STRIPPED_JUNGLE_WOOD_Z)
+}
+
+@inline(always)
+fn set_dirt(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) {
+    if !is_bare_dirt(get_block(s, x, y, z)) && bloodseed.scene.inside(x, y, z) {
+        s.set(x, y, z, DIRT)
+    }
+}
+
+@inline(always)
+fn set_known(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, st: u16, mut box: Box) {
+    if bloodseed.scene.inside(x, y, z) { s.set(x, y, z, st) }
+    box.expand(x, y, z)
+}
+
+@inline(always)
+fn place_log(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, log: u16, mut logs: Vec<Pos>, mut box: Box) -> bool {
+    if valid_tree_pos(get_block(s, x, y, z)) {
+        set_known(mut s, x, y, z, log, mut box)
+        logs.push(Pos { x, y, z })
+        true
+    } else {
+        false
+    }
+}
+
+@inline(always)
+fn floor_f64(v: f64) -> i64 { std.f64.floor(v).to_i64() }
+
+@inline(always)
+fn floor_f32(v: f32) -> i64 { std.f32.floor(v).to_i64() }
+
+@inline(always)
+fn abs_i64(v: i64) -> i64 { if v < 0 { -v } else { v } }
+
+@inline(always)
+fn room_at(sz: bloodseed.plans.Size, height: i64, y: i64) -> i64 {
+    if !sz.three {
+        if y < sz.limit.to_i64() { sz.lower.to_i64() } else { sz.upper.to_i64() }
+    } else {
+        if y < sz.limit.to_i64() {
+            sz.lower.to_i64()
+        } else if y >= height - sz.upper_limit.to_i64() {
+            sz.upper.to_i64()
+        } else {
+            sz.middle.to_i64()
+        }
+    }
+}
+
+/// Highest free height available above `(x, y, z)` for the tree's clearance envelope.
+fn max_free_height(s: bloodseed.scene.Scene, t: bloodseed.plans.Tree, height: i64, x: i64, y: i64, z: i64) -> i64 {
+    for i in 0..=height + 1 {
+        let r = room_at(t.size, height, i)
+        for dx in -r..=r { for dz in -r..=r {
+            let st = get_block(s, x + dx, y + i, z + dz)
+            if !is_free(st) || (!t.ignores_vines && is_vine(st)) { return i - 2 }
+        } }
+    }
+    height
+}
+
+/// Trunk height drawn from base + two uniform rolls (both always advance the RNG).
+fn trunk_height(t: bloodseed.plans.Tree, mut r: bloodseed.java_random.Random) -> i64 {
+    (t.base + r.below(t.a + 1) + r.below(t.b + 1)).to_i64()
+}
+
+fn crown_height(t: bloodseed.plans.Tree, tree_h: i64, mut r: bloodseed.java_random.Random) -> i64 {
+    match t.crown {
+        .Blob | .Fancy | .Bush | .Jungle => t.height.0.to_i64()
+        .Spruce => {
+            let bare = bloodseed.place.between(t.height.0, t.height.1, mut r).to_i64()
+            std.num.max(4i64, tree_h - bare)
+        }
+        .Pine | .MegaPine => bloodseed.place.between(t.height.0, t.height.1, mut r).to_i64()
+        .Acacia => 0
+        .DarkOak => 4
+    }
+}
+
+fn crown_radius(t: bloodseed.plans.Tree, bare_h: i64, mut r: bloodseed.java_random.Random) -> i64 {
+    let base = bloodseed.place.between(t.radius.0, t.radius.1, mut r).to_i64()
+    match t.crown {
+        .Pine => base + r.below(bare_h.to_i32() + 1).to_i64()
+        _ => base
+    }
+}
+
+// --- Trunk placers ---
+
+fn straight_trunk(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, h: i64, x: i64, y: i64, z: i64, mut logs: Vec<Pos>, mut box: Box, mut tips: Vec<Tip>) {
+    set_dirt(mut s, x, y - 1, z)
+    for i in 0..h { let _ = place_log(mut s, x, y + i, z, t.log, mut logs, mut box) }
+    tips.push(Tip { x, y: y + h, z, widen: 0, double_trunk: false })
+}
+
+fn forking_trunk(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, h: i64, x: i64, y: i64, z: i64, mut logs: Vec<Pos>, mut box: Box, mut tips: Vec<Tip>) {
+    set_dirt(mut s, x, y - 1, z)
+    let dir = r.below(4).to_u64()
+    let bend_at = h - r.below(4).to_i64() - 1
+    let bend_left = 3 - r.below(3).to_i64()
+    let (cx, cz) = (x, z)
+    let top_y: i64 = -1
+    for i in 0..h {
+        let cy = y + i
+        if i >= bend_at && bend_left > 0 {
+            cx += HORIZ_DX[dir]
+            cz += HORIZ_DZ[dir]
+            bend_left -= 1
+        }
+        if place_log(mut s, cx, cy, cz, t.log, mut logs, mut box) { top_y = cy + 1 }
+    }
+    if top_y >= 0 { tips.push(Tip { x: cx, y: top_y, z: cz, widen: 1, double_trunk: false }) }
+
+    cx = x
+    cz = z
+    let dir2 = r.below(4).to_u64()
+    if dir2 != dir {
+        let start2 = bend_at - r.below(2).to_i64() - 1
+        let steps2 = 1 + r.below(3).to_i64()
+        top_y = -1
+        let i = start2
+        while i < h && steps2 > 0 {
+            if i >= 1 {
+                let cy = y + i
+                cx += HORIZ_DX[dir2]
+                cz += HORIZ_DZ[dir2]
+                if place_log(mut s, cx, cy, cz, t.log, mut logs, mut box) { top_y = cy + 1 }
+            }
+            i += 1
+            steps2 -= 1
+        }
+        if top_y >= 0 { tips.push(Tip { x: cx, y: top_y, z: cz, widen: 0, double_trunk: false }) }
+    }
+}
+
+fn giant_trunk(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, h: i64, x: i64, y: i64, z: i64, mut logs: Vec<Pos>, mut box: Box, mut tips: Vec<Tip>) {
+    set_dirt(mut s, x, y - 1, z)
+    set_dirt(mut s, x + 1, y - 1, z)
+    set_dirt(mut s, x, y - 1, z + 1)
+    set_dirt(mut s, x + 1, y - 1, z + 1)
+    for i in 0..h {
+        let _ = place_log(mut s, x, y + i, z, t.log, mut logs, mut box)
+        if i < h - 1 {
+            let _ = place_log(mut s, x + 1, y + i, z, t.log, mut logs, mut box)
+            let _ = place_log(mut s, x + 1, y + i, z + 1, t.log, mut logs, mut box)
+            let _ = place_log(mut s, x, y + i, z + 1, t.log, mut logs, mut box)
+        }
+    }
+    tips.push(Tip { x, y: y + h, z, widen: 0, double_trunk: true })
+}
+
+fn mega_jungle_trunk(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, h: i64, x: i64, y: i64, z: i64, mut logs: Vec<Pos>, mut box: Box, mut tips: Vec<Tip>) {
+    giant_trunk(t, mut s, h, x, y, z, mut logs, mut box, mut tips)
+    let by = h - 2 - r.below(4).to_i64()
+    while by > h / 2 {
+        let angle = r.float() * TWO_PI_F32
+        let (bx, bz): (i64, i64) = (0, 0)
+        for step in 0..5i64 {
+            bx = (1.5f32 + bloodseed.ores.cos(angle) * step.to_f32()).to_i32().to_i64()
+            bz = (1.5f32 + bloodseed.ores.sin(angle) * step.to_f32()).to_i32().to_i64()
+            let _ = place_log(mut s, x + bx, y + by - 3 + step / 2, z + bz, t.log, mut logs, mut box)
+        }
+        tips.push(Tip { x: x + bx, y: y + by, z: z + bz, widen: -2, double_trunk: false })
+        by -= 2 + r.below(4).to_i64()
+    }
+}
+
+fn dark_oak_trunk(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, h: i64, x: i64, y: i64, z: i64, mut logs: Vec<Pos>, mut box: Box, mut tips: Vec<Tip>) {
+    set_dirt(mut s, x, y - 1, z)
+    set_dirt(mut s, x + 1, y - 1, z)
+    set_dirt(mut s, x, y - 1, z + 1)
+    set_dirt(mut s, x + 1, y - 1, z + 1)
+    let dir = r.below(4).to_u64()
+    let lean_at = h - r.below(4).to_i64()
+    let lean_left = 2 - r.below(3).to_i64()
+    let (cx, cz) = (x, z)
+    let top_y = y + h - 1
+    for i in 0..h {
+        if i >= lean_at && lean_left > 0 {
+            cx += HORIZ_DX[dir]
+            cz += HORIZ_DZ[dir]
+            lean_left -= 1
+        }
+        let cy = y + i
+        if is_air_or_leaves(get_block(s, cx, cy, cz)) {
+            let _ = place_log(mut s, cx, cy, cz, t.log, mut logs, mut box)
+            let _ = place_log(mut s, cx + 1, cy, cz, t.log, mut logs, mut box)
+            let _ = place_log(mut s, cx, cy, cz + 1, t.log, mut logs, mut box)
+            let _ = place_log(mut s, cx + 1, cy, cz + 1, t.log, mut logs, mut box)
+        }
+    }
+    tips.push(Tip { x: cx, y: top_y, z: cz, widen: 0, double_trunk: true })
+
+    for dx in -1..=2i64 { for dz in -1..=2i64 {
+        if (dx < 0 || dx > 1 || dz < 0 || dz > 1) && r.below(3) <= 0 {
+            let len = r.below(3).to_i64() + 2
+            for j in 0..len { let _ = place_log(mut s, x + dx, top_y - j - 1, z + dz, t.log, mut logs, mut box) }
+            tips.push(Tip { x: cx + dx, y: top_y, z: cz + dz, widen: 0, double_trunk: false })
+        }
+    } }
+}
+
+fn fancy_shape(height: i64, y: i64) -> f32 {
+    if y.to_f32() < height.to_f32() * 0.3f32 { return -1.0f32 }
+    let half = height.to_f32() / 2.0f32
+    let dist = half - y.to_f32()
+    let rad = std.f64.sqrt((half * half - dist * dist).to_f64()).to_f32()
+    if dist == 0.0f32 {
+        half * 0.5f32
+    } else if std.f32.abs(dist) >= half {
+        0.0f32
+    } else {
+        rad * 0.5f32
+    }
+}
+
+fn fancy_log_state(base_log: u16, fx: i64, fz: i64, px: i64, pz: i64) -> u16 {
+    let dx = abs_i64(px - fx)
+    let dz = abs_i64(pz - fz)
+    let big = std.num.max(dx, dz)
+    if big == 0 {
+        base_log
+    } else if dx == big {
+        base_log - 1
+    } else {
+        base_log + 1
+    }
+}
+
+fn fancy_limb(mut s: bloodseed.scene.Scene, ox: i64, oz: i64, from: Pos, to: Pos, place: bool, log: u16, mut logs: Vec<Pos>, mut box: Box) -> bool {
+    if !place && from == to { return true }
+    let (dx, dy, dz) = (to.x - from.x, to.y - from.y, to.z - from.z)
+    let steps = std.num.max(abs_i64(dx), std.num.max(abs_i64(dy), abs_i64(dz)))
+    let (sx, sy, sz) = (dx.to_f32() / steps.to_f32(), dy.to_f32() / steps.to_f32(), dz.to_f32() / steps.to_f32())
+    let (fwx, fwy, fwz) = ((ox + from.x).to_f64(), from.y.to_f64(), (oz + from.z).to_f64())
+    for i in 0..=steps {
+        let fi = i.to_f32()
+        let px = floor_f64(fwx + (0.5f32 + fi * sx).to_f64()) - ox
+        let py = floor_f64(fwy + (0.5f32 + fi * sy).to_f64())
+        let pz = floor_f64(fwz + (0.5f32 + fi * sz).to_f64()) - oz
+        if place {
+            set_known(mut s, px, py, pz, fancy_log_state(log, from.x, from.z, px, pz), mut box)
+            logs.push(Pos { x: px, y: py, z: pz })
+        } else if !is_free(get_block(s, px, py, pz)) {
+            return false
+        }
+    }
+    true
+}
+
+fn fancy_trunk(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, h: i64, x: i64, y: i64, z: i64, mut logs: Vec<Pos>, mut box: Box, mut tips: Vec<Tip>) {
+    let (ox, oz) = (s.cx * 16, s.cz * 16)
+    let total = h + 2
+    let trunk_h = floor_f64(total.to_f64() * 0.618)
+    set_dirt(mut s, x, y - 1, z)
+    let crown_base = y + trunk_h
+    let cur = total - 5
+    let branches: Vec<BranchTip> = []
+    branches.push(BranchTip { x, y: y + cur, z, base_y: crown_base })
+
+    let (wx, wz) = ((ox + x).to_f64(), (oz + z).to_f64())
+    while cur >= 0 {
+        let shape = fancy_shape(total, cur)
+        if !(shape < 0.0f32) {
+            let reach = shape.to_f64() * (r.float().to_f64() + 0.328)
+            let angle = (r.float() * 2.0f32).to_f64() * PI_F64
+            let dx = reach * std.f64.sin(angle) + 0.5
+            let dz = reach * std.f64.cos(angle) + 0.5
+            let bx = floor_f64(wx + dx) - ox
+            let by = y + cur - 1
+            let bz = floor_f64(wz + dz) - oz
+            let tip = Pos { x: bx, y: by, z: bz }
+            let above = Pos { x: bx, y: by + 5, z: bz }
+            if fancy_limb(mut s, ox, oz, tip, above, false, t.log, mut logs, mut box) {
+                let (rx, rz) = (x - bx, z - bz)
+                let drop = by.to_f64() - std.f64.sqrt((rx * rx + rz * rz).to_f64()) * 0.381
+                let attach_y = if drop > crown_base.to_f64() { crown_base } else { drop.to_i32().to_i64() }
+                let anchor = Pos { x, y: attach_y, z }
+                if fancy_limb(mut s, ox, oz, anchor, tip, false, t.log, mut logs, mut box) {
+                    branches.push(BranchTip { x: bx, y: by, z: bz, base_y: attach_y })
+                }
+            }
+        }
+        cur -= 1
+    }
+
+    let _ = fancy_limb(mut s, ox, oz, Pos { x, y, z }, Pos { x, y: y + trunk_h, z }, true, t.log, mut logs, mut box)
+    for b in branches {
+        let anchor = Pos { x, y: b.base_y, z }
+        let target = Pos { x: b.x, y: b.y, z: b.z }
+        if anchor != target && (b.base_y - y).to_f64() >= total.to_f64() * 0.2 {
+            let _ = fancy_limb(mut s, ox, oz, anchor, target, true, t.log, mut logs, mut box)
+        }
+    }
+    for b in branches {
+        if (b.base_y - y).to_f64() >= total.to_f64() * 0.2 {
+            tips.push(Tip { x: b.x, y: b.y, z: b.z, widen: 0, double_trunk: false })
+        }
+    }
+}
+
+// --- Crown (foliage) placers ---
+
+fn skip_leaf(crown: bloodseed.plans.Crown, mut r: bloodseed.java_random.Random, dx: i64, dy: i64, dz: i64, rad: i64, double_trunk: bool) -> bool {
+    if crown == .DarkOak && dy == 0 && double_trunk && (dx == -rad || dx >= rad) && (dz == -rad || dz >= rad) {
+        return true
+    }
+    let (ax, az) = if double_trunk {
+        (std.num.min(abs_i64(dx), abs_i64(dx - 1)), std.num.min(abs_i64(dz), abs_i64(dz - 1)))
+    } else {
+        (abs_i64(dx), abs_i64(dz))
+    }
+    match crown {
+        .Blob => ax == rad && az == rad && (r.below(2) == 0 || dy == 0)
+        .Fancy => {
+            let fx = ax.to_f32() + 0.5f32
+            let fz = az.to_f32() + 0.5f32
+            fx * fx + fz * fz > (rad * rad).to_f32()
+        }
+        .Bush => ax == rad && az == rad && r.below(2) == 0
+        .Spruce | .Pine => ax == rad && az == rad && rad > 0
+        .Jungle | .MegaPine => if ax + az >= 7 { true } else { ax * ax + az * az > rad * rad }
+        .Acacia => if dy == 0 { (ax > 1 || az > 1) && ax != 0 && az != 0 } else { ax == rad && az == rad && rad > 0 }
+        .DarkOak => {
+            if dy == -1 && !double_trunk {
+                ax == rad && az == rad
+            } else if dy == 1 {
+                ax + az > rad * 2 - 2
+            } else {
+                false
+            }
+        }
+    }
+}
+
+fn leaf_row(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, cx: i64, cy: i64, cz: i64, rad: i64, dy: i64, double_trunk: bool, mut leaves: Vec<Pos>, mut box: Box) {
+    let extra = if double_trunk { 1i64 } else { 0i64 }
+    for dx in -rad..=rad + extra { for dz in -rad..=rad + extra {
+        if !skip_leaf(t.crown, mut r, dx, dy, dz, rad, double_trunk) {
+            let (px, py, pz) = (cx + dx, cy + dy, cz + dz)
+            if valid_tree_pos(get_block(s, px, py, pz)) {
+                set_known(mut s, px, py, pz, t.leaves, mut box)
+                leaves.push(Pos { x: px, y: py, z: pz })
+            }
+        }
+    } }
+}
+
+fn place_crown(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, tip: Tip, crown_h: i64, crown_r: i64, mut leaves: Vec<Pos>, mut box: Box) {
+    let off = bloodseed.place.between(t.offset.0, t.offset.1, mut r).to_i64()
+    let widen = tip.widen.to_i64()
+    match t.crown {
+        .Blob => {
+            let dy = off
+            while dy >= off - crown_h {
+                let rad = std.num.max(crown_r + widen - 1 - dy / 2, 0i64)
+                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut leaves, mut box)
+                dy -= 1
+            }
+        }
+        .Fancy => {
+            let dy = off
+            while dy >= off - crown_h {
+                let rad = crown_r + (if dy != off && dy != off - crown_h { 1i64 } else { 0i64 })
+                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut leaves, mut box)
+                dy -= 1
+            }
+        }
+        .Bush => {
+            let dy = off
+            while dy >= off - crown_h {
+                let rad = crown_r + widen - 1 - dy
+                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut leaves, mut box)
+                dy -= 1
+            }
+        }
+        .Spruce => {
+            let rad = r.below(2).to_i64()
+            let max_r: i64 = 1
+            let min_r: i64 = 0
+            let dy = off
+            while dy >= -crown_h {
+                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut leaves, mut box)
+                if rad >= max_r {
+                    rad = min_r
+                    min_r = 1
+                    max_r = std.num.min(max_r + 1, crown_r + widen)
+                } else {
+                    rad += 1
+                }
+                dy -= 1
+            }
+        }
+        .Pine => {
+            let rad: i64 = 0
+            let dy = off
+            while dy >= off - crown_h {
+                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut leaves, mut box)
+                if rad >= 1 && dy == off - crown_h + 1 {
+                    rad -= 1
+                } else if rad < crown_r + widen {
+                    rad += 1
+                }
+                dy -= 1
+            }
+        }
+        .Jungle => {
+            let h = if tip.double_trunk { crown_h } else { 1 + r.below(2).to_i64() }
+            let dy = off
+            while dy >= off - h {
+                let rad = crown_r + widen + 1 - dy
+                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut leaves, mut box)
+                dy -= 1
+            }
+        }
+        .MegaPine => {
+            let prev_r: i64 = 0
+            for cy in tip.y - crown_h + off..=tip.y + off {
+                let from_top = tip.y - cy
+                let rad = crown_r + widen + floor_f32(from_top.to_f32() / crown_h.to_f32() * 3.5f32)
+                let eff = if from_top > 0 && rad == prev_r && (cy & 1) == 0 { rad + 1 } else { rad }
+                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, eff, 0, tip.double_trunk, mut leaves, mut box)
+                prev_r = rad
+            }
+        }
+        .Acacia => {
+            let cy = tip.y + off
+            leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + widen, -1 - crown_h, tip.double_trunk, mut leaves, mut box)
+            leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r - 1, -crown_h, tip.double_trunk, mut leaves, mut box)
+            leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + widen - 1, 0, tip.double_trunk, mut leaves, mut box)
+        }
+        .DarkOak => {
+            let cy = tip.y + off
+            if tip.double_trunk {
+                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + 2, -1, true, mut leaves, mut box)
+                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + 3, 0, true, mut leaves, mut box)
+                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + 2, 1, true, mut leaves, mut box)
+                if r.next(1) != 0 {
+                    leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r, 2, true, mut leaves, mut box)
+                }
+            } else {
+                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + 2, -1, false, mut leaves, mut box)
+                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + 1, 0, false, mut leaves, mut box)
+            }
+        }
+    }
+}
+
+// --- Java HashSet order + stable Y sort for decorators ---
+
+@inline(always) @overflow(wrap)
+fn pos_hash(wx: i64, wy: i64, wz: i64) -> u32 {
+    let h = ((wy.to_i32() + wz.to_i32() * 31) * 31 + wx.to_i32()).to_u32()
+    h ^ (h >> 16)
+}
+
+@derive(Copy)
+struct HashNode { pos: Pos, hash: u32, next: i32 }
+
+/// Replays insertions into a Java 8+ `HashSet<BlockPos>` and stably sorts by `y`.
+fn hash_sorted_by_y(src: Vec<Pos>, ox: i64, oz: i64) -> Vec<Pos> {
+    if src.is_empty() { return [] }
+    let cap: u64 = 16
+    let thr: u64 = 12
+    let heads = Vec.filled(cap, -1i32)
+    let tails = Vec.filled(cap, -1i32)
+    let nodes: Vec<HashNode> = Vec.with_capacity(src.len())
+    let size: u64 = 0
+    for p in src {
+        let h = pos_hash(ox + p.x, p.y, oz + p.z)
+        let b = (h.to_u64()) & (cap - 1)
+        let cur = heads[b]
+        let found = false
+        while cur != -1 {
+            if nodes[cur.to_u64()].pos == p { found = true; break }
+            cur = nodes[cur.to_u64()].next
+        }
+        if found { continue }
+        let idx = nodes.len().to_i32()
+        nodes.push(HashNode { pos: p, hash: h, next: -1 })
+        if heads[b] == -1 {
+            heads[b] = idx
+            tails[b] = idx
+        } else {
+            nodes[tails[b].to_u64()].next = idx
+            tails[b] = idx
+        }
+        size += 1
+        if size > thr {
+            let old_cap = cap
+            cap <<= 1
+            thr <<= 1
+            let nheads = Vec.filled(cap, -1i32)
+            let ntails = Vec.filled(cap, -1i32)
+            for j in 0..old_cap {
+                let e = heads[j]
+                while e != -1 {
+                    let nxt = nodes[e.to_u64()].next
+                    nodes[e.to_u64()].next = -1
+                    let nb = if (nodes[e.to_u64()].hash.to_u64() & old_cap) == 0 { j } else { j + old_cap }
+                    if nheads[nb] == -1 {
+                        nheads[nb] = e
+                        ntails[nb] = e
+                    } else {
+                        nodes[ntails[nb].to_u64()].next = e
+                        ntails[nb] = e
+                    }
+                    e = nxt
+                }
+            }
+            heads = move nheads
+            tails = move ntails
+        }
+    }
+    // Collect in bucket iteration order and find Y span for stable counting sort.
+    let ordered: Vec<Pos> = Vec.with_capacity(size)
+    let (min_y, max_y): (i64, i64) = (256, -1)
+    for b in 0..cap {
+        let e = heads[b]
+        while e != -1 {
+            let p = nodes[e.to_u64()].pos
+            if p.y < min_y { min_y = p.y }
+            if p.y > max_y { max_y = p.y }
+            ordered.push(p)
+            e = nodes[e.to_u64()].next
+        }
+    }
+    if min_y >= max_y { return ordered }
+    let span = (max_y - min_y + 1).to_u64()
+    let counts = Vec.filled(span, 0u64)
+    for p in ordered { counts[(p.y - min_y).to_u64()] += 1 }
+    let off: u64 = 0
+    for i in 0..span {
+        let c = counts[i]
+        counts[i] = off
+        off += c
+    }
+    let out = Vec.filled(size, Pos { x: 0, y: 0, z: 0 })
+    for p in ordered {
+        let slot = (p.y - min_y).to_u64()
+        let dst = counts[slot]
+        counts[slot] = dst + 1
+        out[dst] = p
+    }
+    out
+}
+
+// --- Decorators ---
+
+@inline(always)
+fn set_deco(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, st: u16, mut decos: Vec<Pos>, mut box: Box) {
+    set_known(mut s, x, y, z, st, mut box)
+    decos.push(Pos { x, y, z })
+}
+
+fn cocoa_decorator(prob: f32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, log_list: Vec<Pos>, mut decos: Vec<Pos>, mut box: Box) {
+    if r.float() >= prob || log_list.is_empty() { return }
+    let min_y = log_list[0].y
+    for p in log_list {
+        if p.y - min_y > 2 { continue }
+        for d in 0..4u64 {
+            if r.float() <= 0.25f32 {
+                let opp = (d + 2) & 3
+                let (tx, tz) = (p.x + HORIZ_DX[opp], p.z + HORIZ_DZ[opp])
+                if is_air(get_block(s, tx, p.y, tz)) {
+                    let age = r.below(3).to_u64()
+                    set_deco(mut s, tx, p.y, tz, COCOA[age][d], mut decos, mut box)
+                }
+            }
+        }
+    }
+}
+
+fn trunk_vine_decorator(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, log_list: Vec<Pos>, mut decos: Vec<Pos>, mut box: Box) {
+    for p in log_list {
+        if r.below(3) > 0 && is_air(get_block(s, p.x - 1, p.y, p.z)) { set_deco(mut s, p.x - 1, p.y, p.z, VINE_EAST, mut decos, mut box) }
+        if r.below(3) > 0 && is_air(get_block(s, p.x + 1, p.y, p.z)) { set_deco(mut s, p.x + 1, p.y, p.z, VINE_WEST, mut decos, mut box) }
+        if r.below(3) > 0 && is_air(get_block(s, p.x, p.y, p.z - 1)) { set_deco(mut s, p.x, p.y, p.z - 1, VINE_SOUTH, mut decos, mut box) }
+        if r.below(3) > 0 && is_air(get_block(s, p.x, p.y, p.z + 1)) { set_deco(mut s, p.x, p.y, p.z + 1, VINE_NORTH, mut decos, mut box) }
+    }
+}
+
+fn hang_vine(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, st: u16, mut decos: Vec<Pos>, mut box: Box) {
+    set_deco(mut s, x, y, z, st, mut decos, mut box)
+    let left: i64 = 4
+    let cy = y - 1
+    while is_air(get_block(s, x, cy, z)) && left > 0 {
+        set_deco(mut s, x, cy, z, st, mut decos, mut box)
+        cy -= 1
+        left -= 1
+    }
+}
+
+fn leaf_vine_decorator(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, leaf_list: Vec<Pos>, mut decos: Vec<Pos>, mut box: Box) {
+    for p in leaf_list {
+        if r.below(4) == 0 && is_air(get_block(s, p.x - 1, p.y, p.z)) { hang_vine(mut s, p.x - 1, p.y, p.z, VINE_EAST, mut decos, mut box) }
+        if r.below(4) == 0 && is_air(get_block(s, p.x + 1, p.y, p.z)) { hang_vine(mut s, p.x + 1, p.y, p.z, VINE_WEST, mut decos, mut box) }
+        if r.below(4) == 0 && is_air(get_block(s, p.x, p.y, p.z - 1)) { hang_vine(mut s, p.x, p.y, p.z - 1, VINE_SOUTH, mut decos, mut box) }
+        if r.below(4) == 0 && is_air(get_block(s, p.x, p.y, p.z + 1)) { hang_vine(mut s, p.x, p.y, p.z + 1, VINE_NORTH, mut decos, mut box) }
+    }
+}
+
+fn beehive_decorator(prob: f32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, log_list: Vec<Pos>, leaf_list: Vec<Pos>, mut decos: Vec<Pos>, mut box: Box) {
+    if r.float() >= prob || log_list.is_empty() { return }
+    let d = r.below(3).to_u64()
+    let target_y = if !leaf_list.is_empty() {
+        std.num.max(leaf_list[0].y - 1, log_list[0].y)
+    } else {
+        std.num.min(log_list[0].y + 1 + r.below(3).to_i64(), log_list[log_list.len() - 1].y)
+    }
+    let cands: Vec<Pos> = []
+    for p in log_list { if p.y == target_y { cands.push(p) } }
+    if cands.is_empty() { return }
+    let chosen = cands[r.below(cands.len().to_i32()).to_u64()]
+    let (nx, nz) = (chosen.x + BEE_DX[d], chosen.z + BEE_DZ[d])
+    if is_air(get_block(s, nx, chosen.y, nz)) && is_air(get_block(s, nx, chosen.y, nz + 1)) {
+        set_deco(mut s, nx, chosen.y, nz, BEE_NEST_SOUTH, mut decos, mut box)
+        // Populating bees in the nest block entity consumes 1 + (2..=3) random draws.
+        let bees = 2 + r.below(2)
+        for _ in 0..bees { let _ = r.below(599) }
+    }
+}
+
+fn alter_block(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, ground: u16) {
+    let dy: i64 = 2
+    while dy >= -3 {
+        let cy = y + dy
+        let st = get_block(s, x, cy, z)
+        if is_soil(st) {
+            if bloodseed.scene.inside(x, cy, z) { s.set(x, cy, z, ground) }
+            break
+        }
+        if !is_air(st) && dy < 0 { break }
+        dy -= 1
+    }
+}
+
+fn alter_circle(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, ground: u16) {
+    for dx in -2..=2i64 { for dz in -2..=2i64 {
+        if abs_i64(dx) != 2 || abs_i64(dz) != 2 { alter_block(mut s, x + dx, y, z + dz, ground) }
+    } }
+}
+
+fn alter_ground_decorator(ground: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, log_list: Vec<Pos>) {
+    if log_list.is_empty() { return }
+    let min_y = log_list[0].y
+    for p in log_list {
+        if p.y != min_y { continue }
+        alter_circle(mut s, p.x - 1, p.y, p.z - 1, ground)
+        alter_circle(mut s, p.x + 2, p.y, p.z - 1, ground)
+        alter_circle(mut s, p.x - 1, p.y, p.z + 2, ground)
+        alter_circle(mut s, p.x + 2, p.y, p.z + 2, ground)
+        for _ in 0..5i64 {
+            let j = r.below(64).to_i64()
+            let (dx, dz) = (j % 8, j / 8)
+            if dx == 0 || dx == 7 || dz == 0 || dz == 7 { alter_circle(mut s, p.x - 3 + dx, p.y, p.z - 3 + dz, ground) }
+        }
+    }
+}
+
+// --- Leaf distances and edge shape updates ---
+
+@inline(always)
+fn leaf_dist(st: u16) -> i32 { (((st - LEAVES_FIRST) % 14) / 2 + 1).to_i32() }
+
+@inline(always)
+fn leaf_with_dist(st: u16, d: i32) -> u16 { (st.to_i32() + (d - leaf_dist(st)) * 2).to_u16() }
+
+/// Dense 3D bitset over a bounding box, mirroring `BitSetVoxelShapePart`.
+struct Shape { x0: i64, y0: i64, z0: i64, sx: i64, sy: i64, sz: i64, bits: Vec<u64> }
+
+fn Shape.new(b: Box) -> Shape {
+    let (sx, sy, sz) = (b.x1 - b.x0 + 1, b.y1 - b.y0 + 1, b.z1 - b.z0 + 1)
+    let words = ((sx * sy * sz + 63) / 64).to_u64()
+    Shape { x0: b.x0, y0: b.y0, z0: b.z0, sx, sy, sz, bits: Vec.filled(words, 0u64) }
+}
+
+@inline(always)
+fn Shape.bit_idx(sh: Shape, lx: i64, ly: i64, lz: i64) -> u64 { ((lx * sh.sy + ly) * sh.sz + lz).to_u64() }
+
+@inline(always)
+fn Shape.mark(mut sh: Shape, x: i64, y: i64, z: i64) {
+    let (lx, ly, lz) = (x - sh.x0, y - sh.y0, z - sh.z0)
+    if lx >= 0 && lx < sh.sx && ly >= 0 && ly < sh.sy && lz >= 0 && lz < sh.sz {
+        let idx = sh.bit_idx(lx, ly, lz)
+        sh.bits[idx >> 6] |= 1u64 << (idx & 63)
+    }
+}
+
+@inline(always)
+fn Shape.is_full(sh: Shape, lx: i64, ly: i64, lz: i64) -> bool {
+    if lx < 0 || lx >= sh.sx || ly < 0 || ly >= sh.sy || lz < 0 || lz >= sh.sz { return false }
+    let idx = sh.bit_idx(lx, ly, lz)
+    (sh.bits[idx >> 6] >> (idx & 63) & 1) != 0
+}
+
+fn update_leaves(mut s: bloodseed.scene.Scene, box: Box, logs: Vec<Pos>, decos: Vec<Pos>) -> Shape {
+    let sh = Shape.new(box)
+    // Mark log positions in a quick bitset over the box so `!logs.contains(mut)` is O(1).
+    let log_mask = Shape.new(box)
+    for p in logs { log_mask.mark(p.x, p.y, p.z) }
+    for p in decos { sh.mark(p.x, p.y, p.z) }
+
+    let curr: Vec<Pos> = []
+    let next: Vec<Pos> = []
+    for p in logs {
+        sh.mark(p.x, p.y, p.z)
+        for d in 0..6u64 {
+            let (nx, ny, nz) = (p.x + DX[d], p.y + DY[d], p.z + DZ[d])
+            if log_mask.is_full(nx - box.x0, ny - box.y0, nz - box.z0) { continue }
+            let st = get_block(s, nx, ny, nz)
+            if is_leaves(st) {
+                let updated = leaf_with_dist(st, 1)
+                if bloodseed.scene.inside(nx, ny, nz) { s.set(nx, ny, nz, updated) }
+                sh.mark(nx, ny, nz)
+                curr.push(Pos { x: nx, y: ny, z: nz })
+            }
+        }
+    }
+
+    for dist in 2..=6i32 {
+        next.clear()
+        for p in curr {
+            sh.mark(p.x, p.y, p.z)
+            for d in 0..6u64 {
+                let (nx, ny, nz) = (p.x + DX[d], p.y + DY[d], p.z + DZ[d])
+                let st = get_block(s, nx, ny, nz)
+                if is_leaves(st) && leaf_dist(st) > dist {
+                    let updated = leaf_with_dist(st, dist)
+                    if bloodseed.scene.inside(nx, ny, nz) { s.set(nx, ny, nz, updated) }
+                    sh.mark(nx, ny, nz)
+                    next.push(Pos { x: nx, y: ny, z: nz })
+                }
+            }
+        }
+        let tmp = move curr
+        curr = move next
+        next = move tmp
+    }
+    sh
+}
+
+@inline(always)
+fn is_snowy_top(st: u16) -> bool { st == SNOW_BLOCK || (st >= SNOW_FIRST && st <= SNOW_LAST) }
+
+@inline(always)
+fn vine_support(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, dir: u64) -> bool {
+    let opp = dir ^ 1
+    bloodseed.states.is(get_block(s, x + DX[dir], y + DY[dir], z + DZ[dir]), bloodseed.states.FULL_BLOCK | bloodseed.states.STURDY[opp])
+}
+
+fn vine_updated(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, st: u16) -> u16 {
+    // Bit layout in states.blood: east=16, north=8, south=4, up=2, west=1 (0 means true, 1 means false).
+    let off = (st - VINE_FIRST).to_u32()
+    let has_east = (off & 16) == 0
+    let has_north = (off & 8) == 0
+    let has_south = (off & 4) == 0
+    let has_up = (off & 2) == 0
+    let has_west = (off & 1) == 0
+
+    let above = get_block(s, x, y + 1, z)
+    let above_vine = is_vine(above)
+    let aoff = if above_vine { (above - VINE_FIRST).to_u32() } else { 31u32 }
+
+    if has_up { has_up = vine_support(s, x, y, z, 1) }
+    if has_north { has_north = vine_support(s, x, y, z, 2) || (above_vine && (aoff & 8) == 0) }
+    if has_east { has_east = vine_support(s, x, y, z, 5) || (above_vine && (aoff & 16) == 0) }
+    if has_south { has_south = vine_support(s, x, y, z, 3) || (above_vine && (aoff & 4) == 0) }
+    if has_west { has_west = vine_support(s, x, y, z, 4) || (above_vine && (aoff & 1) == 0) }
+
+    if !(has_east || has_north || has_south || has_up || has_west) { return AIR }
+    let n = (if has_east { 0u16 } else { 16 })
+        | (if has_north { 0u16 } else { 8 })
+        | (if has_south { 0u16 } else { 4 })
+        | (if has_up { 0u16 } else { 2 })
+        | (if has_west { 0u16 } else { 1 })
+    VINE_FIRST + n
+}
+
+/// Computes `BlockState.updateShape` for blocks that can change state around trees.
+fn update_one_shape(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, st: u16, dir: u64, neighbor: u16) -> u16 {
+    if st == GRASS_SNOWY || st == GRASS_PLAIN {
+        if dir == 1 { return if is_snowy_top(neighbor) { GRASS_SNOWY } else { GRASS_PLAIN } }
+        return st
+    }
+    if st == PODZOL_SNOWY || st == PODZOL_PLAIN {
+        if dir == 1 { return if is_snowy_top(neighbor) { PODZOL_SNOWY } else { PODZOL_PLAIN } }
+        return st
+    }
+    if st == MYCELIUM_SNOWY || st == MYCELIUM_PLAIN {
+        if dir == 1 { return if is_snowy_top(neighbor) { MYCELIUM_SNOWY } else { MYCELIUM_PLAIN } }
+        return st
+    }
+    if is_vine(st) {
+        if dir == 0 { return st }
+        return vine_updated(s, x, y, z, st)
+    }
+    if st >= COCOA_FIRST && st <= COCOA_LAST {
+        // Cocoa facing order in states.blood: north=0, south=1, west=2, east=3 -> Direction index 2, 3, 4, 5.
+        let face_dir = ((st - COCOA_FIRST) % 4).to_u64() + 2
+        if dir == face_dir && !is_jungle_log(get_block(s, x + DX[dir], y + DY[dir], z + DZ[dir])) { return AIR }
+        return st
+    }
+    st
+}
+
+@inline(always)
+fn edge_face(mut s: bloodseed.scene.Scene, x1: i64, y1: i64, z1: i64, d: u64) {
+    let (x2, y2, z2) = (x1 + DX[d], y1 + DY[d], z1 + DZ[d])
+    let s1 = get_block(s, x1, y1, z1)
+    let s2 = get_block(s, x2, y2, z2)
+    let u1 = update_one_shape(s, x1, y1, z1, s1, d, s2)
+    if u1 != s1 && bloodseed.scene.inside(x1, y1, z1) { s.set(x1, y1, z1, u1) }
+    let u2 = update_one_shape(s, x2, y2, z2, s2, d ^ 1, u1)
+    if u2 != s2 && bloodseed.scene.inside(x2, y2, z2) { s.set(x2, y2, z2, u2) }
+}
+
+/// Visits exposed boundary faces in the exact three-pass axis-cycle order of `VoxelShapePart.forAllFaces`:
+/// north/south (x, y, z), then down/up (z, x, y), then west/east (y, z, x).
+fn update_shape_at_edge(mut s: bloodseed.scene.Scene, sh: Shape) {
+    // AxisCycle.NONE -> Z faces (north=2, south=3).
+    for lx in 0..sh.sx { for ly in 0..sh.sy {
+        let prev = false
+        for lz in 0..=sh.sz {
+            let cur = lz != sh.sz && sh.is_full(lx, ly, lz)
+            if !prev && cur { edge_face(mut s, sh.x0 + lx, sh.y0 + ly, sh.z0 + lz, 2) }
+            if prev && !cur { edge_face(mut s, sh.x0 + lx, sh.y0 + ly, sh.z0 + lz - 1, 3) }
+            prev = cur
+        }
+    } }
+    // AxisCycle.FORWARD -> Y faces (down=0, up=1).
+    for lz in 0..sh.sz { for lx in 0..sh.sx {
+        let prev = false
+        for ly in 0..=sh.sy {
+            let cur = ly != sh.sy && sh.is_full(lx, ly, lz)
+            if !prev && cur { edge_face(mut s, sh.x0 + lx, sh.y0 + ly, sh.z0 + lz, 0) }
+            if prev && !cur { edge_face(mut s, sh.x0 + lx, sh.y0 + ly - 1, sh.z0 + lz, 1) }
+            prev = cur
+        }
+    } }
+    // AxisCycle.BACKWARD -> X faces (west=4, east=5).
+    for ly in 0..sh.sy { for lz in 0..sh.sz {
+        let prev = false
+        for lx in 0..=sh.sx {
+            let cur = lx != sh.sx && sh.is_full(lx, ly, lz)
+            if !prev && cur { edge_face(mut s, sh.x0 + lx, sh.y0 + ly, sh.z0 + lz, 4) }
+            if prev && !cur { edge_face(mut s, sh.x0 + lx - 1, sh.y0 + ly, sh.z0 + lz, 5) }
+            prev = cur
+        }
+    } }
+}
+
+/// Places a tree of kind `t` at `(x, y, z)` in the scene. Returns whether a tree was placed.
+pub fn tree(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+    let h = trunk_height(t, mut r)
+    let ch = crown_height(t, h, mut r)
+    let cr = crown_radius(t, h - ch, mut r)
+
+    let floor_y = s.height(.Floor, x, z)
+    let surf_y = s.height(.Surface, x, z)
+    if surf_y - floor_y > t.water.to_i64() { return false }
+    let sy = match t.stands_on {
+        .Floor => floor_y
+        .Surface => surf_y
+        _ => s.height(t.stands_on, x, z)
+    }
+
+    if sy < 1 || sy + h + 1 > 256 { return false }
+    if !is_soil_or_farmland(get_block(s, x, sy - 1, z)) { return false }
+
+    let free_h = max_free_height(s, t, h, x, sy, z)
+    if free_h < h && (t.size.clipped < 0 || free_h < t.size.clipped.to_i64()) { return false }
+
+    let box = Box.empty()
+    let logs: Vec<Pos> = []
+    let leaves: Vec<Pos> = []
+    let decos: Vec<Pos> = []
+    let tips: Vec<Tip> = []
+
+    match t.trunk {
+        .Straight => straight_trunk(t, mut s, free_h, x, sy, z, mut logs, mut box, mut tips)
+        .Fancy => fancy_trunk(t, mut s, mut r, free_h, x, sy, z, mut logs, mut box, mut tips)
+        .Forking => forking_trunk(t, mut s, mut r, free_h, x, sy, z, mut logs, mut box, mut tips)
+        .Giant => giant_trunk(t, mut s, free_h, x, sy, z, mut logs, mut box, mut tips)
+        .MegaJungle => mega_jungle_trunk(t, mut s, mut r, free_h, x, sy, z, mut logs, mut box, mut tips)
+        .DarkOak => dark_oak_trunk(t, mut s, mut r, free_h, x, sy, z, mut logs, mut box, mut tips)
+    }
+
+    for tip in tips {
+        place_crown(t, mut s, mut r, tip, ch, cr, mut leaves, mut box)
+    }
+
+    if box.x0 > box.x1 || logs.is_empty() { return false }
+
+    let has_decos = t.cocoa > 0.0f32 || t.trunk_vines || t.leaf_vines || t.bees > 0.0f32 || (t.ground is .Some(_))
+    if has_decos {
+        let (ox, oz) = (s.cx * 16, s.cz * 16)
+        let log_list = hash_sorted_by_y(logs, ox, oz)
+        let leaf_list = hash_sorted_by_y(leaves, ox, oz)
+        if t.cocoa > 0.0f32 { cocoa_decorator(t.cocoa, mut s, mut r, log_list, mut decos, mut box) }
+        if t.trunk_vines { trunk_vine_decorator(mut s, mut r, log_list, mut decos, mut box) }
+        if t.leaf_vines { leaf_vine_decorator(mut s, mut r, leaf_list, mut decos, mut box) }
+        if t.bees > 0.0f32 { beehive_decorator(t.bees, mut s, mut r, log_list, leaf_list, mut decos, mut box) }
+        if t.ground is .Some(g) { alter_ground_decorator(g, mut s, mut r, log_list) }
+    }
+
+    let sh = update_leaves(mut s, box, logs, decos)
+    update_shape_at_edge(mut s, sh)
+    true
+}

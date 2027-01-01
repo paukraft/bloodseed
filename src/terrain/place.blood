@@ -26,6 +26,7 @@ pub fn Placer.all(p: Placer, mut s: bloodseed.scene.Scene, wanted: bloodseed.pla
 /// Places one thing from the list of the biome. Returns whether anything was placed.
 @overflow(wrap)
 pub fn Placer.one(p: Placer, mut s: bloodseed.scene.Scene, e: bloodseed.plans.Entry) -> bool {
+    s.turned = false
     let r = bloodseed.java_random.Random.new(chunk_seed(s.seed, s.cx, s.cz) + e.place.to_u64() + 10000 * e.step.to_u64())
     p.plan(mut s, mut r, bloodseed.plans.plan(e.plan), 0, 0, 0, 0)
 }

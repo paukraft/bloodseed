@@ -37,13 +37,15 @@ pub struct Scene {
     pub biomes: [u8; 2304]
     /// Where caves were cut below the sea in the middle chunk, a bit for each block: see `bloodseed.caves`.
     pub flooded: [u64; 1024]
+    /// Whether the second of two weighted plants is first in the list now. The game sorts that list at every draw.
+    pub turned: bool
     /// Every place that was changed, as an index into `blocks`, with the block that was there before. The same place can come
     /// more than once.
     pub changes: Vec<(u32, u16)>
 }
 
 pub fn Scene.new() -> Scene {
-    Scene { cx: 0, cz: 0, seed: 0, blocks: Vec.filled(589824, 0), heights: Vec.filled(6, [0; 2304]), centre: 0, biomes: [0; 2304], flooded: [0; 1024], changes: [] }
+    Scene { cx: 0, cz: 0, seed: 0, blocks: Vec.filled(589824, 0), heights: Vec.filled(6, [0; 2304]), centre: 0, biomes: [0; 2304], flooded: [0; 1024], turned: false, changes: [] }
 }
 
 /// Where a block is in `blocks`. `x` and `z` count from the corner of the middle chunk.
