@@ -36,6 +36,11 @@ pub fn World.new(seed: u64) -> World fails { bloodseed.version.UnknownLayer } {
     World { ground: bloodseed.ground.Ground.new(seed)?, surface: bloodseed.surface.Surface.new(seed), caves: bloodseed.caves.Caves.new(seed), salt: bloodseed.zoomer.hidden(seed), biomes: [0; 256] }
 }
 
+/// Switches to another world, reusing all terrain buffers and caches.
+pub fn World.enter(mut w: World, seed: u64) {
+    w.ground.enter(seed); w.surface.enter(seed); w.caves.enter(seed); w.salt = bloodseed.zoomer.hidden(seed)
+}
+
 /// Makes the chunk at (`x`, `z`), counted in chunks.
 pub fn World.fill(mut w: World, x: i64, z: i64, stage: Stage, mut c: bloodseed.chunk.Chunk) {
     w.ground.fill(x, z, mut c)
@@ -56,10 +61,22 @@ pub fn World.seed(w: World) -> u64 { w.ground.seed }
 /// The biome of every column of the last chunk, row by row from north to south. Not known after `Noise`.
 pub fn World.column_biomes(w: World) -> [u8; 256] { w.biomes }
 
+/// View of the biome of every column of the last chunk, row by row from north to south.
+@inline(always)
+pub fn World.column_biomes_slice(w: World) -> [u8] { w.biomes[0..256] }
+
+/// Whether the last chunk has any flooded cave bits below the sea.
+@inline(always)
+pub fn World.has_flooded(w: World) -> bool { bloodseed.climate.OF[w.ground.grid.at(2, 2).to_u64()].sea && w.caves.has_done() }
+
+/// The raw flooded-cave bitset of the last chunk (1,024 words). Only valid when `has_flooded` is true.
+@inline(always)
+pub fn World.flooded_slice(w: World) -> [u64] { w.caves.done }
+
 /// Where the last chunk was cut below the sea, a bit for each block. Only known after `Flooded`.
 pub fn World.flooded_places(w: World) -> [u64; 1024] {
     let out: [u64; 1024] = [0; 1024]
-    if bloodseed.climate.OF[w.ground.grid.at(2, 2).to_u64()].sea { for i in 0..1024u64 { out[i] = w.caves.done[i] } }
+    if w.has_flooded() { for i in 0..1024u64 { out[i] = w.caves.done[i] } }
     out
 }
 

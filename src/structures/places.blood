@@ -121,13 +121,25 @@ pub struct Places {
     pub seed: u64
     maker: bloodseed.fine.Maker
     grid: bloodseed.gen.Grid
-    /// The chunks of all 128 strongholds, once they are known.
+    /// Known stronghold chunks, populated ring by ring on demand.
     strongholds: Vec<(i64, i64)>
+    sh_r: bloodseed.java_random.Random
+    sh_turn: f64
+    sh_ring: i32
+    sh_here: i32
+    sh_room: i32
+    sh_n: i32
 }
 
 pub fn Places.new(seed: u64) -> Places fails { bloodseed.version.UnknownLayer } {
-    Places { seed, maker: bloodseed.fine.Maker.new(.V1_16, "full:4")?, grid: bloodseed.gen.Grid {}, strongholds: [] }
+    Places {
+        seed, maker: bloodseed.fine.Maker.new(.V1_16, "full:4")?, grid: bloodseed.gen.Grid {}, strongholds: []
+        sh_r: bloodseed.java_random.Random { state: 0 }, sh_turn: 0.0, sh_ring: 0, sh_here: 0, sh_room: 3, sh_n: 0
+    }
 }
+
+/// Switches to another world, reusing the biome maker and buffers.
+pub fn Places.enter(mut p: Places, seed: u64) { p.seed = seed; p.strongholds.clear(); p.sh_n = 0 }
 
 /// The biome that decides for a chunk.
 pub fn Places.biome(mut p: Places, x: i64, z: i64) -> u8 {
@@ -182,10 +194,15 @@ fn outpost(seed: u64, x: i64, z: i64) -> bool {
 pub fn Places.within(mut p: Places, k: Kind, x0: i64, z0: i64, x1: i64, z1: i64) -> Vec<(i64, i64)> {
     let out: Vec<(i64, i64)> = []
     if k == .Stronghold {
-        // The first ring is 88 chunks from the origin, 7 less after the move to a good biome.
-        let near = std.num.max(std.num.max(x0, -x1), std.num.max(z0, -z1))
-        if near < 0 && std.num.max(std.num.max(-x0, x1), std.num.max(-z0, z1)) < 55 { return out }
-        for (x, z) in p.all_strongholds() { if x >= x0 && x <= x1 && z >= z0 && z <= z1 { out.push((x, z)) } }
+        // Strongholds lie in 8 annuli: ring `r` has chunk radius in `[76 + 192*r, 180 + 192*r]` after biome search.
+        let (nx, nz) = (if x0 > 0 { x0 } else if x1 < 0 { -x1 } else { 0 }, if z0 > 0 { z0 } else if z1 < 0 { -z1 } else { 0 })
+        if nx > 2000 || nz > 2000 { return out }
+        let (fx, fz) = (std.num.min(std.num.max(std.i64.abs(x0), std.i64.abs(x1)), 2000), std.num.min(std.num.max(std.i64.abs(z0), std.i64.abs(z1)), 2000))
+        let (dmin2, dmax2, hi_r): (i64, i64, i32) = (nx * nx + nz * nz, fx * fx + fz * fz, -1)
+        for r in 0..8i32 { let (lo, hi) = (76 + 192 * r.to_i64(), 180 + 192 * r.to_i64()); if hi * hi >= dmin2 && lo * lo <= dmax2 { hi_r = r } }
+        if hi_r < 0 { return out }
+        p.strongholds_to_ring(hi_r)
+        for (x, z) in p.strongholds { if x >= x0 && x <= x1 && z >= z0 && z <= z1 { out.push((x, z)) } }
         return out
     }
     let side = if k.square() is .Some(q) { q.side.to_i64() } else { 1 }
@@ -196,34 +213,37 @@ pub fn Places.within(mut p: Places, k: Kind, x0: i64, z0: i64, x1: i64, z1: i64)
     out
 }
 
-/// The chunks of all strongholds, in rings around the origin.
-pub fn Places.all_strongholds(mut p: Places) -> [(i64, i64)] {
-    if p.strongholds.len() > 0 { return p.strongholds }
-    let r = bloodseed.java_random.Random.new(p.seed)
-    let turn = r.double() * 3.141592653589793 * 2.0
-    let (ring, here, room): (i32, i32, i32) = (0, 0, 3)
-    for n in 0..128i32 {
-        let far = (4 * 32 + 32 * ring * 6).to_f64() + (r.double() - 0.5) * 80.0
-        let x = std.f64.floor(std.f64.cos(turn) * far + 0.5).to_i64()
-        let z = std.f64.floor(std.f64.sin(turn) * far + 0.5).to_i64()
+/// Computes strongholds through `max_ring` (`0..=7`), resuming from where the last call stopped.
+fn Places.strongholds_to_ring(mut p: Places, max_ring: i32) {
+    if p.sh_n == 0 {
+        p.sh_r = bloodseed.java_random.Random.new(p.seed)
+        p.sh_turn = p.sh_r.double() * 3.141592653589793 * 2.0
+        p.sh_ring = 0; p.sh_here = 0; p.sh_room = 3
+    }
+    while p.sh_n < 128 && p.sh_ring <= max_ring {
+        let far = (4 * 32 + 32 * p.sh_ring * 6).to_f64() + (p.sh_r.double() - 0.5) * 80.0
+        let x = std.f64.floor(std.f64.cos(p.sh_turn) * far + 0.5).to_i64()
+        let z = std.f64.floor(std.f64.sin(p.sh_turn) * far + 0.5).to_i64()
         // It moves to a random place with a good biome, up to 112 blocks away.
         let (x0, z0) = (((x * 16 + 8) >> 2) - 28, ((z * 16 + 8) >> 2) - 28)
         p.maker.fill(p.seed, x0, z0, 57, 57, mut p.grid)
         let seen: i32 = 0
         for i in 0..57u64 * 57 {
             if !has(STRONGHOLDS, p.grid.cells[i].to_u64()) { continue }
-            if seen == 0 || r.below(seen + 1) == 0 { x = (x0 + (i % 57).to_i64()) >> 2; z = (z0 + (i / 57).to_i64()) >> 2 }
+            if seen == 0 || p.sh_r.below(seen + 1) == 0 { x = (x0 + (i % 57).to_i64()) >> 2; z = (z0 + (i / 57).to_i64()) >> 2 }
             seen += 1
         }
         p.strongholds.push((x, z))
-        turn += 6.283185307179586 / room.to_f64()
-        here += 1
-        if here == room {
-            ring += 1
-            here = 0
-            room = std.num.min(room + 2 * room / (ring + 1), 128 - n)
-            turn += r.double() * 3.141592653589793 * 2.0
+        p.sh_turn += 6.283185307179586 / p.sh_room.to_f64()
+        p.sh_here += 1
+        if p.sh_here == p.sh_room {
+            p.sh_ring += 1; p.sh_here = 0
+            p.sh_room = std.num.min(p.sh_room + 2 * p.sh_room / (p.sh_ring + 1), 128 - p.sh_n)
+            p.sh_turn += p.sh_r.double() * 3.141592653589793 * 2.0
         }
+        p.sh_n += 1
     }
-    p.strongholds
 }
+
+/// The chunks of all strongholds, in rings around the origin.
+pub fn Places.all_strongholds(mut p: Places) -> [(i64, i64)] { p.strongholds_to_ring(7); p.strongholds }

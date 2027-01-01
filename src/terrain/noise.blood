@@ -196,12 +196,17 @@ pub fn Octave.simplex(o: Octave, x: f64, y: f64) -> f64 {
 pub struct Octaves { pub list: Vec<Octave> }
 
 pub fn Octaves.new(mut r: bloodseed.java_random.Random, n: u64) -> Octaves {
-    let list = Vec.filled(n, Octave { x: 0.0, y: 0.0, z: 0.0, p: [0; 256] })
-    for k in 0..n {
-        let (x, y, z) = fill_octave_256(mut r, mut list[k].p)
-        list[k].x = x; list[k].y = y; list[k].z = z
+    let o = Octaves { list: Vec.filled(n, Octave { x: 0.0, y: 0.0, z: 0.0, p: [0; 256] }) }
+    o.reset(mut r)
+    o
+}
+
+/// Refills all octaves for a new world without reallocating.
+pub fn Octaves.reset(mut o: Octaves, mut r: bloodseed.java_random.Random) {
+    for k in 0..o.list.len() {
+        let (x, y, z) = fill_octave_256(mut r, mut o.list[k].p)
+        o.list[k].x = x; o.list[k].y = y; o.list[k].z = z
     }
-    Octaves { list }
 }
 
 @inline(always) @overflow(wrap)

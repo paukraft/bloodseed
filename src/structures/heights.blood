@@ -13,8 +13,9 @@ pub enum Top {
 pub struct Heights {
     pub world: bloodseed.terrain.World
     chunk: bloodseed.chunk.Chunk
-    /// For each chunk the heights above ground and water, then those above the ground, row by row.
-    raw: std.Map<(i64, i64), [u16; 512]>
+    /// Raw stone floor heights per chunk (`Surface` is `max(floor, 63)` because `.Noise` fills water below `y = 63`).
+    raw: std.Map<(i64, i64), [u16; 256]>
+    /// For each flooded chunk, surface then floor heights, row by row.
     done: std.Map<(i64, i64), [u16; 512]>
 }
 
@@ -22,39 +23,49 @@ pub fn Heights.new(seed: u64) -> Heights fails { bloodseed.version.UnknownLayer 
     Heights { world: bloodseed.terrain.World.new(seed)?, chunk: bloodseed.chunk.Chunk.new(), raw: std.Map.new(), done: std.Map.new() }
 }
 
+/// Switches to another world, reusing the terrain generator and height maps.
+pub fn Heights.enter(mut l: Heights, seed: u64) { l.world.enter(seed); l.raw.clear(); l.done.clear() }
+
 fn tops(c: bloodseed.chunk.Chunk) -> [u16; 512] {
     let out: [u16; 512] = [0; 512]
-    for col in 0..256u64 {
-        let y: u64 = 256
-        while y > 0 && bloodseed.states.is(bloodseed.scene.GROUND[c.blocks[(y - 1) << 8 | col].to_u64()], bloodseed.states.AIR) { y -= 1 }
-        out[col] = y.to_u16()
-        while y > 0 && !bloodseed.states.is(bloodseed.scene.GROUND[c.blocks[(y - 1) << 8 | col].to_u64()], bloodseed.states.BLOCKS_MOTION) { y -= 1 }
-        out[256 + col] = y.to_u16()
+    let (water, stone) = (std.simd.u8x16.splat(bloodseed.blocks.WATER), std.simd.u8x16.splat(bloodseed.blocks.STONE))
+    for z in 0..16u64 {
+        let (left, deep, y): (u32, u32, u64) = (0xffff, 0xffff, 256)
+        while deep != 0 && y > 0 {
+            y -= 1
+            let here = std.simd.u8x16.load(c.blocks, y << 8 | z << 4)
+            let found = std.simd.boolx16.bitmask(here >= water) & left
+            let solid = std.simd.boolx16.bitmask(here >= stone) & deep
+            left &= ~found; deep &= ~solid
+            while found != 0 { out[z * 16 + found.trailing_zeros().to_u64()] = (y + 1).to_u16(); found &= found - 1 }
+            while solid != 0 { out[256 + z * 16 + solid.trailing_zeros().to_u64()] = (y + 1).to_u16(); solid &= solid - 1 }
+        }
     }
     out
 }
 
-@inline
-fn pick(h: [u16; 512], x: i64, z: i64, t: Top) -> i64 { h[((if t == .Floor { 256i64 } else { 0i64 }) + (z & 15) * 16 + (x & 15)).to_u64()].to_i64() }
-
 /// Before caves and before grass, which is what the game asks when it decides where a structure stands.
 pub fn Heights.raw_height(mut l: Heights, x: i64, z: i64, t: Top) -> i64 {
-    let at = (x >> 4, z >> 4)
-    if l.raw.contains(at) { return pick(l.raw.get(at) ?? [0; 512], x, z, t) }
-    l.world.fill(at.0, at.1, .Noise, mut l.chunk)
-    let h = tops(l.chunk)
+    let (at, col) = ((x >> 4, z >> 4), ((z & 15) * 16 + (x & 15)).to_u64())
+    if l.raw.get_view(at) is .Some(h) {
+        let f = h[col].to_i64()
+        return if t == .Floor { f } else { std.num.max(f, 63) }
+    }
+    let h: [u16; 256] = [0; 256]
+    l.world.ground.heights(at.0, at.1, mut h)
     if l.raw.len() > 4096 { l.raw.clear() }
     let _ = l.raw.insert(at, h)
-    pick(h, x, z, t)
+    let f = h[col].to_i64()
+    if t == .Floor { f } else { std.num.max(f, 63) }
 }
 
 /// On the finished ground with caves, before anything is placed. Like in `bloodseed.scene` nothing else stands there yet.
 pub fn Heights.height(mut l: Heights, x: i64, z: i64, t: Top) -> i64 {
-    let at = (x >> 4, z >> 4)
-    if l.done.contains(at) { return pick(l.done.get(at) ?? [0; 512], x, z, t) }
+    let (at, idx) = ((x >> 4, z >> 4), ((if t == .Floor { 256i64 } else { 0i64 }) + (z & 15) * 16 + (x & 15)).to_u64())
+    if l.done.get_view(at) is .Some(h) { return h[idx].to_i64() }
     l.world.fill(at.0, at.1, .Flooded, mut l.chunk)
     let h = tops(l.chunk)
     if l.done.len() > 4096 { l.done.clear() }
     let _ = l.done.insert(at, h)
-    pick(h, x, z, t)
+    h[idx].to_i64()
 }

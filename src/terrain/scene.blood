@@ -28,6 +28,9 @@ pub enum Height {
     OldFloor
 }
 
+/// Stride between height kinds in `Scene.heights`.
+const H_STRIDE: u64 = (LAYER * 2).to_u64()
+
 pub struct Scene {
     /// The chunk in the middle.
     pub cx: i64
@@ -35,15 +38,15 @@ pub struct Scene {
     pub seed: u64
     /// Block states, and a free layer at the end, layer by layer from the bottom, each row by row from north to south.
     pub blocks: Vec<u16>
-    /// For each kind of height, the first free layer above it, row by row.
-    heights: Vec<Vec<u16>>
+    /// For each of the 6 height kinds (`k * H_STRIDE`), the first free layer above it, row by row.
+    heights: Vec<u16>
     /// The biome of every column, row by row.
     biomes: Vec<u8>
-    /// For each chunk of the field the biome that decides what is placed there, and where caves were cut below the sea, a bit for
-    /// each block: see `bloodseed.caves`.
+    /// For each chunk of the field the biome that decides what is placed there, and whether/where caves were cut below the sea.
     centres: [u8; 64]
-    floods: Vec<[u64; 1024]>
-    /// For each chunk of the field a layer above all cave air, which can be over everything else.
+    has_flood: [bool; 64]
+    floods: Vec<u64>
+    /// For each chunk of the field a layer above all cave air.
     caves: [u16; 64]
     /// The middle chunk in the field, and where the chunks around it start in a layer.
     slot: u64
@@ -52,29 +55,52 @@ pub struct Scene {
     pub turned: bool
     /// Whether a village reaches into the middle chunk. Lakes stay away from it.
     pub village: bool
+    /// Whether block edits are recorded in `changes` (off in whole-area generation).
+    pub track: bool
     /// Every place that was changed, as an index from `at`, with the block that was there before. The same place can come more than
     /// once.
     pub changes: Vec<(u32, u16)>
+    /// Cached chunk decoration seed multipliers and value for `(cs_seed, cs_cx, cs_cz)`.
+    seed_for: u64, seed_a: u64, seed_b: u64, cs_seed: u64, cs_cx: i64, cs_cz: i64, cs_val: u64
 }
 
+@overflow(wrap)
 pub fn Scene.new() -> Scene {
     let n = LAYER.to_u64()
+    let r = bloodseed.java_random.Random.new(0)
+    let (seed_a, seed_b) = (r.long() | 1, r.long() | 1)
     Scene {
-        cx: 0, cz: 0, seed: 0, blocks: Vec.filled(n * 257, 0), heights: [Vec.filled(n * 2, 0u16) for _ in 0..6], biomes: Vec.filled(n, 0), centres: [0; 64]
-        floods: Vec.filled(64, [0; 1024]), caves: [0; 64], slot: 0, from: 0, turned: false, village: false, changes: []
+        cx: 0, cz: 0, seed: 0, blocks: Vec.filled(n * 257, 0), heights: Vec.filled(H_STRIDE * 6, 0u16), biomes: Vec.filled(n, 0), centres: [0; 64]
+        has_flood: [false; 64], floods: [], caves: [0; 64], slot: 0, from: 0, turned: false, village: false, track: true, changes: []
+        seed_for: 0, seed_a, seed_b, cs_seed: 0, cs_cx: 0, cs_cz: 0, cs_val: 0
     }
 }
 
+/// The decoration seed for the middle chunk, cached across features and structures.
+@inline(always) @overflow(wrap)
+pub fn Scene.deco_seed(mut s: Scene) -> u64 {
+    if s.seed == s.cs_seed && s.cx == s.cs_cx && s.cz == s.cs_cz { return s.cs_val }
+    s.refresh_deco_seed()
+}
+
+@cold @overflow(wrap)
+fn Scene.refresh_deco_seed(mut s: Scene) -> u64 {
+    if s.seed != s.seed_for { let r = bloodseed.java_random.Random.new(s.seed); s.seed_a = r.long() | 1; s.seed_b = r.long() | 1; s.seed_for = s.seed }
+    s.cs_seed = s.seed; s.cs_cx = s.cx; s.cs_cz = s.cz
+    s.cs_val = (s.cx * 16).to_u64() * s.seed_a + (s.cz * 16).to_u64() * s.seed_b ^ s.seed
+    s.cs_val
+}
+
 /// Where a block is in `window`. `x` and `z` count from the corner of the middle chunk.
-@inline(always)
+@inline(always) @overflow(wrap)
 pub fn at(x: i64, y: i64, z: i64) -> u64 { ((y * SIDE + z + BEFORE) * SIDE + x + BEFORE).to_u64() }
 
 /// Where a column is in a layer of `window`.
-@inline(always)
+@inline(always) @overflow(wrap)
 pub fn column(x: i64, z: i64) -> u64 { ((z + BEFORE) * SIDE + x + BEFORE).to_u64() }
 
 /// The `x`, `y` and `z` of an index from `at`.
-@inline(always)
+@inline(always) @overflow(wrap)
 pub fn place(i: u64) -> (i64, i64, i64) {
     let k = i.to_i64()
     (k % SIDE - BEFORE, k / LAYER, k / SIDE % SIDE - BEFORE)
@@ -90,7 +116,7 @@ pub fn Scene.window(s: Scene) -> [u16] { s.blocks[s.from..s.from + WORLD] }
 
 /// The heights around the middle chunk: see `column`. Always `LAYER` long.
 @inline(always)
-pub fn Scene.tops(s: Scene, h: Height) -> [u16] { let all = s.heights[h.number()]; all[s.from..s.from + LAYER.to_u64()] }
+pub fn Scene.tops(s: Scene, h: Height) -> [u16] { let at = h.number() * H_STRIDE + s.from; s.heights[at..at + LAYER.to_u64()] }
 
 /// The block at a place. Above and below the world is air.
 @inline(always)
@@ -125,7 +151,7 @@ pub fn Scene.set(mut s: Scene, x: i64, y: i64, z: i64, state: u16) {
     let i = at(x, y, z)
     let old = s.blocks[s.from + i]
     if old == state { return }
-    s.changes.push((i.to_u32(), old))
+    if s.track { s.changes.push((i.to_u32(), old)) }
     s.blocks[s.from + i] = state
     if state == CAVE_AIR {
         let k = (s.slot.to_i64() + (z >> 4) * CHUNKS + (x >> 4)).to_u64()
@@ -133,19 +159,28 @@ pub fn Scene.set(mut s: Scene, x: i64, y: i64, z: i64, state: u16) {
     }
     let col = s.from + column(x, z)
     for k in 0..4u64 {
-        let top = s.heights[k][col].to_i64()
+        let off = k * H_STRIDE + col
+        let top = s.heights[off].to_i64()
         if y < top - 1 { continue }
-        if counts(LIVE[k], state) { if y >= top { s.heights[k][col] = (y + 1).to_u16() } } else if y == top - 1 {
+        if counts(LIVE[k], state) { if y >= top { s.heights[off] = (y + 1).to_u16() } } else if y == top - 1 {
             let n = y
             while n > 0 && !counts(LIVE[k], s.blocks[s.from + at(x, n - 1, z)]) { n -= 1 }
-            s.heights[k][col] = n.to_u16()
+            s.heights[off] = n.to_u16()
         }
     }
 }
 
+/// Replaces a block with one having identical heightmap flags (e.g. leaf distance or snowy dirt), skipping heightmap updates.
+@inline(always)
+pub fn Scene.set_same_height(mut s: Scene, x: i64, y: i64, z: i64, state: u16) {
+    let i = at(x, y, z)
+    if s.track { let old = s.blocks[s.from + i]; if old != state { s.changes.push((i.to_u32(), old)) } }
+    s.blocks[s.from + i] = state
+}
+
 /// The first free layer above the ground.
 @inline(always)
-pub fn Scene.height(s: Scene, h: Height, x: i64, z: i64) -> i64 { s.heights[h.number()][s.from + column(x, z)].to_i64() }
+pub fn Scene.height(s: Scene, h: Height, x: i64, z: i64) -> i64 { s.heights[h.number() * H_STRIDE + s.from + column(x, z)].to_i64() }
 
 /// The biome of a column.
 @inline(always)
@@ -155,9 +190,13 @@ pub fn Scene.biome(s: Scene, x: i64, z: i64) -> u8 { s.biomes[s.from + column(x,
 @inline(always)
 pub fn Scene.chunk_biome(s: Scene) -> u8 { s.centres[s.slot] }
 
+/// Whether the middle chunk has any flooded cave bits below the sea.
+@inline(always)
+pub fn Scene.has_flooded(s: Scene) -> bool { s.has_flood[s.slot] }
+
 /// Where caves were cut below the sea in the middle chunk, a bit for each block.
 @inline(always)
-pub fn Scene.flooded(s: Scene, word: u64) -> u64 { s.floods[s.slot][word] }
+pub fn Scene.flooded(s: Scene, word: u64) -> u64 { if s.has_flood[s.slot] { s.floods[(s.slot << 10) + word] } else { 0 } }
 
 /// Takes back every change, for the next feature on the same ground.
 pub fn Scene.undo(mut s: Scene) {
@@ -169,7 +208,7 @@ pub fn Scene.undo(mut s: Scene) {
     for k in 0..4u64 { for z in -BEFORE..32 { for x in -BEFORE..32 {
         let y: i64 = 256
         while y > 0 && !counts(LIVE[k], s.get(x, y - 1, z)) { y -= 1 }
-        s.heights[k][s.from + column(x, z)] = y.to_u16()
+        s.heights[k * H_STRIDE + s.from + column(x, z)] = y.to_u16()
     } } }
 }
 
@@ -184,27 +223,14 @@ pub const GROUND: [u16; 28] = [
     bloodseed.states.of("red_terracotta"), bloodseed.states.of("light_gray_terracotta")
 ]
 
-/// The states of 16 blocks of the ground. Most often they are all the same.
-@inline(always)
-fn states_of(blocks: [u8], at: u64) -> simd<u16, 16> {
-    let first = blocks[at]
-    if (std.simd.u8x16.load(blocks, at) == std.simd.u8x16.splat(first)).all() { return std.simd.u16x16.splat(GROUND[first.to_u64()]) }
-    let out: [u16; 16] = [0; 16]
-    for n in 0..16u64 { out[n] = GROUND[blocks[at + n].to_u64()] }
-    std.simd.u16x16.from_array(out)
-}
-
 /// Where a chunk of the field starts in a layer.
-@inline(always)
+@inline(always) @overflow(wrap)
 fn corner(i: i64, j: i64) -> u64 { ((j * SIDE + i) * 16).to_u64() }
 
 /// The first layer above all blocks of a chunk of the field, and above the 16 layers they are in: cave air can be over them.
 fn Scene.ceiling(s: Scene, i: i64, j: i64) -> u64 {
-    let top = std.simd.u16x16.splat(0)
-    for z in 0..16u64 {
-        let row = std.simd.u16x16.load_slice(s.heights[0], corner(i, j) + z * SIDE.to_u64())
-        top = std.simd.u16x16.select(row > top, row, top)
-    }
+    let (from, side, top) = (corner(i, j), SIDE.to_u64(), std.simd.u16x16.splat(0))
+    for z in 0..16u64 { let row = std.simd.u16x16.load_slice(s.heights, from + z * side); top = std.simd.u16x16.select(row > top, row, top) }
     let most: u16 = 0
     for h in top.to_array() { most = std.num.max(most, h) }
     std.num.max((most.to_u64() + 15) & ~15u64, s.caves[(j * CHUNKS + i).to_u64()].to_u64())
@@ -212,135 +238,174 @@ fn Scene.ceiling(s: Scene, i: i64, j: i64) -> u64 {
 
 /// Puts a finished chunk of ground into the field, the last one that `w` made. `i` and `j` count chunks from the corner of the field.
 pub fn Scene.load(mut s: Scene, i: i64, j: i64, w: bloodseed.terrain.World, c: bloodseed.chunk.Chunk) {
-    let (slot, from, side) = ((j * CHUNKS + i).to_u64(), corner(i, j), SIDE.to_u64())
-    let old = s.ceiling(i, j)
-    s.caves[slot] = 0
+    let (slot, from, side, layer, old) = ((j * CHUNKS + i).to_u64(), corner(i, j), SIDE.to_u64(), LAYER.to_u64(), s.ceiling(i, j))
     s.centres[slot] = w.chunk_biome()
-    s.floods[slot] = w.flooded_places()
-    let (biomes, tops) = (w.column_biomes(), ground_tops(c.blocks))
-    for z in 0..16u64 {
-        let (to, row) = (from + z * side, std.simd.u16x16.load_slice(tops.0, z * 16))
-        // Nothing in the ground is a leaf, and all that is not air blocks the way or is liquid.
-        for k in [0u64, 2, 3, 4] { row.store_slice(mut s.heights[k], to) }
-        for k in [1u64, 5] { std.simd.u16x16.load_slice(tops.1, z * 16).store_slice(mut s.heights[k], to) }
-        for x in 0..16u64 { s.biomes[to + x] = biomes[z * 16 + x] }
+    let flooded = w.has_flooded()
+    s.has_flood[slot] = flooded
+    if flooded {
+        if s.floods.len() < 65536 { s.floods = Vec.filled(65536, 0) }
+        let _ = std.slice.copy_from(mut s.floods[slot << 10..(slot + 1) << 10], w.flooded_slice()[0..1024])
     }
-    let top = s.ceiling(i, j)
-    // Cave air can be over the ground, where a cave took a whole hilltop away.
-    while top < 256 && !c.blocks[top << 8..(top + 16) << 8].all({ b => b == bloodseed.blocks.AIR }) { top += 16 }
-    s.caves[slot] = top.to_u16()
-    for y in 0..std.num.max(top, old) { for z in 0..16u64 {
-        states_of(c.blocks, y << 8 | z << 4).store_slice(mut s.blocks, y * LAYER.to_u64() + from + z * side)
-    } }
-}
+    let biomes = w.column_biomes_slice()
+    for z in 0..16u64 { std.simd.u8x16.load(biomes, z * 16).store_slice(mut s.biomes, from + z * side) }
 
-/// The first free layer above everything, and above all that is solid, for each column.
-fn ground_tops(blocks: [u8]) -> ([u16; 256], [u16; 256]) {
-    let (top, floor): ([u16; 256], [u16; 256]) = ([0; 256], [0; 256])
+    // Find the highest non-air layer (`hi_any`), then scan top-down from `hi_any` for surface and floor heights.
+    let (zero64, hi_any) = (std.simd.u8x64.splat(0), 256u64)
+    while hi_any > 0 {
+        let base = (hi_any - 1) << 8
+        let any = std.simd.u8x64.load(c.blocks, base) | std.simd.u8x64.load(c.blocks, base + 64) | std.simd.u8x64.load(c.blocks, base + 128) | std.simd.u8x64.load(c.blocks, base + 192)
+        if !(any == zero64).all() { break }
+        hi_any -= 1
+    }
     let (water, stone) = (std.simd.u8x16.splat(bloodseed.blocks.WATER), std.simd.u8x16.splat(bloodseed.blocks.STONE))
     for z in 0..16u64 {
-        let (left, deep): (u32, u32) = (0xffff, 0xffff)
-        let y: u64 = 256
+        let (top, floor): ([u16; 16], [u16; 16]) = ([0; 16], [0; 16])
+        let (left, deep, y): (u32, u32, u64) = (0xffff, 0xffff, hi_any)
         while deep != 0 && y > 0 {
             y -= 1
-            let here = std.simd.u8x16.load(blocks, y << 8 | z << 4)
+            let here = std.simd.u8x16.load(c.blocks, y << 8 | z << 4)
             let found = std.simd.boolx16.bitmask(here >= water) & left
             let solid = std.simd.boolx16.bitmask(here >= stone) & deep
-            left &= ~found
-            deep &= ~solid
-            while found != 0 { top[z * 16 + found.trailing_zeros().to_u64()] = (y + 1).to_u16(); found &= found - 1 }
-            while solid != 0 { floor[z * 16 + solid.trailing_zeros().to_u64()] = (y + 1).to_u16(); solid &= solid - 1 }
+            left &= ~found; deep &= ~solid
+            while found != 0 { top[found.trailing_zeros().to_u64()] = (y + 1).to_u16(); found &= found - 1 }
+            while solid != 0 { floor[solid.trailing_zeros().to_u64()] = (y + 1).to_u16(); solid &= solid - 1 }
+        }
+        let (to, vt, vf) = (from + z * side, std.simd.u16x16.from_array(top), std.simd.u16x16.from_array(floor))
+        for k in [0u64, 2, 3, 4] { vt.store_slice(mut s.heights, k * H_STRIDE + to) }
+        for k in [1u64, 5] { vf.store_slice(mut s.heights, k * H_STRIDE + to) }
+    }
+    s.caves[slot] = ((hi_any + 15) & ~15u64).to_u16()
+
+    // Convert `0..hi_any` from `u8` ground blocks to `u16` states, and clear `hi_any..old` with air.
+    for y in 0..hi_any {
+        let (src_y, dst_y) = (y << 8, y * layer + from)
+        for q in 0..4u64 {
+            let (src, dst) = (src_y | (q << 6), dst_y + (q * 4) * side)
+            let first = c.blocks[src]
+            if (std.simd.u8x64.load(c.blocks, src) == std.simd.u8x64.splat(first)).all() {
+                let v = std.simd.u16x16.splat(GROUND[first.to_u64()])
+                for r in 0..4u64 { v.store_slice(mut s.blocks, dst + r * side) }
+            } else {
+                for r in 0..4u64 {
+                    let (rs, rd) = (src + r * 16, dst + r * side)
+                    let f = c.blocks[rs]
+                    if (std.simd.u8x16.load(c.blocks, rs) == std.simd.u8x16.splat(f)).all() {
+                        std.simd.u16x16.splat(GROUND[f.to_u64()]).store_slice(mut s.blocks, rd)
+                    } else {
+                        for x in 0..16u64 { s.blocks[rd + x] = GROUND[c.blocks[rs + x].to_u64()] }
+                    }
+                }
+            }
         }
     }
-    (top, floor)
+    if hi_any < old {
+        let v_air = std.simd.u16x16.splat(AIR)
+        for y in hi_any..old { for z in 0..16u64 { v_air.store_slice(mut s.blocks, y * layer + from + z * side) } }
+    }
 }
 
 /// Makes a chunk of the field the middle one. `cx` and `cz` say where it is in the world.
+@overflow(wrap)
 pub fn Scene.enter(mut s: Scene, i: i64, j: i64, cx: i64, cz: i64) {
-    s.cx = cx
-    s.cz = cz
-    s.slot = (j * CHUNKS + i).to_u64()
-    s.from = ((j * SIDE + i) * 16 - BEFORE * SIDE - BEFORE).to_u64()
-    s.changes.clear()
+    s.cx = cx; s.cz = cz; s.slot = (j * CHUNKS + i).to_u64(); s.from = ((j * SIDE + i) * 16 - BEFORE * SIDE - BEFORE).to_u64()
+    if s.track { s.changes.clear() }
+    if s.seed == s.seed_for {
+        s.cs_seed = s.seed; s.cs_cx = cx; s.cs_cz = cz
+        s.cs_val = (cx * 16).to_u64() * s.seed_a + (cz * 16).to_u64() * s.seed_b ^ s.seed
+    }
 }
 
 /// Makes the finished ground around chunk (`x`, `z`).
 pub fn Scene.prepare(mut s: Scene, mut w: bloodseed.terrain.World, x: i64, z: i64, mut c: bloodseed.chunk.Chunk) {
     s.seed = w.seed()
-    for j in 0..3i64 { for i in 0..3i64 {
-        w.fill(x - 1 + i, z - 1 + j, .Open, mut c)
-        s.load(i, j, w, c)
-    } }
+    for j in 0..3i64 { for i in 0..3i64 { w.fill(x - 1 + i, z - 1 + j, .Open, mut c); s.load(i, j, w, c) } }
     s.enter(1, 1, x, z)
 }
 
 /// A chunk that was taken out of the field to come back later.
-pub struct Kept { blocks: Vec<u16>, heights: Vec<u16>, biomes: Vec<u8>, centre: u8, flood: [u64; 1024], caves: u16 }
+pub struct Kept { blocks: Vec<u16>, heights: Vec<u16>, biomes: Vec<u8>, centre: u8, flood: Vec<u64>, has_flood: bool, caves: u16, top: u64 }
 
-/// Takes a chunk out of the field.
-pub fn Scene.keep(s: Scene, i: i64, j: i64) -> Kept {
-    let (slot, from) = ((j * CHUNKS + i).to_u64(), corner(i, j))
-    let k = Kept { blocks: Vec.filled(65536, AIR), heights: Vec.filled(1536, 0), biomes: Vec.filled(256, 0), centre: s.centres[slot], flood: s.floods[slot], caves: s.caves[slot] }
-    s.copy_raw(i, j, mut k.blocks)
-    for z in 0..16u64 {
-        let at = from + z * SIDE.to_u64()
-        for h in 0..6u64 { std.simd.u16x16.load_slice(s.heights[h], at).store_slice(mut k.heights, h * 256 + z * 16) }
-        for x in 0..16u64 { k.biomes[z * 16 + x] = s.biomes[at + x] }
+pub fn Kept.new() -> Kept { Kept { blocks: [], heights: Vec.filled(1536, 0), biomes: Vec.filled(256, 0), centre: 0, flood: [], has_flood: false, caves: 0, top: 0 } }
+
+/// Saves a chunk out of the field into a reusable `Kept` buffer, copying only layers `0..top`.
+pub fn Scene.keep_into(s: Scene, i: i64, j: i64, mut k: Kept) {
+    let (slot, from, side, layer, top) = ((j * CHUNKS + i).to_u64(), corner(i, j), SIDE.to_u64(), LAYER.to_u64(), s.ceiling(i, j))
+    k.centre = s.centres[slot]; k.caves = s.caves[slot]; k.top = top; k.has_flood = s.has_flood[slot]
+    if k.has_flood {
+        if k.flood.len() < 1024 { k.flood = Vec.filled(1024, 0) }
+        let _ = std.slice.copy_from(mut k.flood[0..1024], s.floods[slot << 10..(slot + 1) << 10])
     }
-    k
+    if k.blocks.len() < top << 8 { k.blocks = Vec.filled(top << 8, AIR) }
+    for y in 0..top {
+        let (src_y, dst_y) = (y * layer + from, y << 8)
+        for z in 0..16u64 { std.simd.u16x16.load_slice(s.blocks, src_y + z * side).store_slice(mut k.blocks, dst_y | (z << 4)) }
+    }
+    for z in 0..16u64 {
+        let at = from + z * side
+        for h in 0..6u64 { std.simd.u16x16.load_slice(s.heights, h * H_STRIDE + at).store_slice(mut k.heights, h * 256 + z * 16) }
+        std.simd.u8x16.load(s.biomes, at).store_slice(mut k.biomes, z * 16)
+    }
 }
 
-/// Puts it back, maybe at another place.
+/// Puts a saved chunk back into the field, maybe at another place.
 pub fn Scene.put_back(mut s: Scene, i: i64, j: i64, k: Kept) {
-    let (slot, from, old) = ((j * CHUNKS + i).to_u64(), corner(i, j), s.ceiling(i, j))
-    s.centres[slot] = k.centre
-    s.floods[slot] = k.flood
-    s.caves[slot] = k.caves
-    for z in 0..16u64 {
-        let at = from + z * SIDE.to_u64()
-        for h in 0..6u64 { std.simd.u16x16.load_slice(k.heights, h * 256 + z * 16).store_slice(mut s.heights[h], at) }
-        for x in 0..16u64 { s.biomes[at + x] = k.biomes[z * 16 + x] }
+    let (slot, from, side, layer, old) = ((j * CHUNKS + i).to_u64(), corner(i, j), SIDE.to_u64(), LAYER.to_u64(), s.ceiling(i, j))
+    s.centres[slot] = k.centre; s.has_flood[slot] = k.has_flood; s.caves[slot] = k.caves
+    if k.has_flood {
+        if s.floods.len() < 65536 { s.floods = Vec.filled(65536, 0) }
+        let _ = std.slice.copy_from(mut s.floods[slot << 10..(slot + 1) << 10], k.flood[0..1024])
     }
-    for y in 0..std.num.max(old, s.ceiling(i, j)) { for z in 0..16u64 {
-        std.simd.u16x16.load_slice(k.blocks, y << 8 | z << 4).store_slice(mut s.blocks, y * LAYER.to_u64() + from + z * SIDE.to_u64())
-    } }
+    for z in 0..16u64 {
+        let at = from + z * side
+        for h in 0..6u64 { std.simd.u16x16.load_slice(k.heights, h * 256 + z * 16).store_slice(mut s.heights, h * H_STRIDE + at) }
+        std.simd.u8x16.load(k.biomes, z * 16).store_slice(mut s.biomes, at)
+    }
+    for y in 0..k.top {
+        let (src_y, dst_y) = (y << 8, y * layer + from)
+        for z in 0..16u64 { std.simd.u16x16.load_slice(k.blocks, src_y | (z << 4)).store_slice(mut s.blocks, dst_y + z * side) }
+    }
+    if k.top < old {
+        let v_air = std.simd.u16x16.splat(AIR)
+        for y in k.top..old { for z in 0..16u64 { v_air.store_slice(mut s.blocks, y * layer + from + z * side) } }
+    }
 }
 
-/// The blocks of a chunk of the field with all cave air.
-fn Scene.copy_raw(s: Scene, i: i64, j: i64, mut out: [u16]) {
-    let (from, top) = (corner(i, j), s.ceiling(i, j))
-    for y in 0..top { for z in 0..16u64 {
-        std.simd.u16x16.load_slice(s.blocks, y * LAYER.to_u64() + from + z * SIDE.to_u64()).store_slice(mut out, y << 8 | z << 4)
-    } }
-    for k in top * 16..4096 { std.simd.u16x16.splat(AIR).store_slice(mut out, k * 16) }
+/// Copies a chunk out into `out`, clearing empty cave-air sections and only clearing `top..prev_top` above it. Returns the new `top`.
+pub fn Scene.copy_out_above(s: Scene, i: i64, j: i64, mut out: [u16], prev_top: u64) -> u64 {
+    let (top, from, side, layer) = ((s.ceiling(i, j) + 15) & ~15u64, corner(i, j), SIDE.to_u64(), LAYER.to_u64())
+    let (air, cave) = (std.simd.u16x16.splat(AIR), std.simd.u16x16.splat(CAVE_AIR))
+    for part in 0..(top >> 4) {
+        let (has_block, has_cave) = (false, false)
+        for y in (part << 4)..((part + 1) << 4) {
+            let (src_y, dst_y) = (y * layer + from, y << 8)
+            for z in 0..16u64 {
+                let row = std.simd.u16x16.load_slice(s.blocks, src_y + z * side)
+                row.store_slice(mut out, dst_y | (z << 4))
+                if !has_block {
+                    let non_air = row != air
+                    if non_air.any() { if (non_air & (row != cave)).any() { has_block = true } else { has_cave = true } }
+                }
+            }
+        }
+        // Where 16 layers have no block the game calls all air the same.
+        if !has_block && has_cave { for k in (part << 8)..((part + 1) << 8) { air.store_slice(mut out, k << 4) } }
+    }
+    if top < prev_top { for k in (top << 4)..(prev_top << 4) { air.store_slice(mut out, k << 4) } }
+    top
 }
 
 /// The blocks of a chunk of the field: 256 layers from the bottom, each row by row from north to south.
-pub fn Scene.copy_out(s: Scene, i: i64, j: i64, mut out: [u16]) {
-    s.copy_raw(i, j, mut out)
-    // Where 16 layers have no block the game calls all air the same.
-    let (air, cave) = (std.simd.u16x16.splat(AIR), std.simd.u16x16.splat(CAVE_AIR))
-    for part in 0..16u64 {
-        let (k, empty) = (part * 256, true)
-        while empty && k < part * 256 + 256 {
-            let here = std.simd.u16x16.load_slice(out, k * 16)
-            empty = ((here == air) | (here == cave)).all()
-            k += 1
-        }
-        if empty { for k in part * 256..part * 256 + 256 { air.store_slice(mut out, k * 16) } }
-    }
-}
+pub fn Scene.copy_out(s: Scene, i: i64, j: i64, mut out: [u16]) { let _ = s.copy_out_above(i, j, mut out, 256) }
 
 /// Moves the last two rows of chunks to the front. The rest is free for new chunks.
 pub fn Scene.advance(mut s: Scene) {
     let (rows, from, top): (u64, u64, u64) = ((SIDE * 32).to_u64(), (SIDE * 96).to_u64(), 0)
     for i in 0..CHUNKS { for j in [0i64, 1, 6, 7] { top = std.num.max(top, s.ceiling(i, j)) } }
     for y in 0..top { std.slice.copy_within(mut s.blocks, y * LAYER.to_u64(), y * LAYER.to_u64() + from, rows) }
-    for k in 0..6u64 { std.slice.copy_within(mut s.heights[k], 0, from, rows) }
+    for k in 0..6u64 { std.slice.copy_within(mut s.heights, k * H_STRIDE, k * H_STRIDE + from, rows) }
     std.slice.copy_within(mut s.biomes, 0, from, rows)
     for k in 0..16u64 {
-        s.centres[k] = s.centres[48 + k]
-        s.floods[k] = s.floods[48 + k]
-        s.caves[k] = s.caves[48 + k]
+        s.centres[k] = s.centres[48 + k]; s.has_flood[k] = s.has_flood[48 + k]; s.caves[k] = s.caves[48 + k]
+        if s.has_flood[k] { std.slice.copy_within(mut s.floods, k << 10, (48 + k) << 10, 1024) }
     }
 }

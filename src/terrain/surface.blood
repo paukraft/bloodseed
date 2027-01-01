@@ -1458,6 +1458,9 @@ pub fn Surface.new(seed: u64) -> Surface {
     Surface { seed, lumps: .None, clay: .None }
 }
 
+/// Switches to another world.
+pub fn Surface.enter(mut s: Surface, seed: u64) { s.seed = seed; s.lumps = .None; s.clay = .None }
+
 @cold
 fn Surface.init_lumps(mut s: Surface) {
     let c = bloodseed.java_random.Random.new(s.seed)

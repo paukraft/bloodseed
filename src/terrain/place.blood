@@ -14,11 +14,13 @@ pub struct Placer {
     info: bloodseed.noise.Octaves
     /// The plans of fossils from the game's jar. Without them no fossil is placed.
     fossils: Vec<bloodseed.templates.Template>
+    /// Reusable tree scratch buffers.
+    trees: bloodseed.trees.TreeScratch
 }
 
 pub fn Placer.new() -> Placer {
     let r = bloodseed.java_random.Random.new(2345)
-    Placer { info: bloodseed.noise.Octaves.new(mut r, 1), fossils: [] }
+    Placer { info: bloodseed.noise.Octaves.new(mut r, 1), fossils: [], trees: bloodseed.trees.TreeScratch.new() }
 }
 
 /// Reads the plans of fossils from the game.
@@ -31,144 +33,102 @@ pub fn Placer.load_fossils(mut p: Placer, mut jar: bloodseed.templates.Jar) fail
 pub const STRUCTURES: [u64; 10] = [0, 0, 0, 2, 13, 1, 0, 2, 0, 0]
 
 /// Places everything in the middle chunk that `wanted` says yes to, in the order of the game.
-pub fn Placer.all(p: Placer, mut s: bloodseed.scene.Scene, wanted: bloodseed.plans.Entry -> bool) {
+pub fn Placer.all(mut p: Placer, mut s: bloodseed.scene.Scene, wanted: bloodseed.plans.Entry -> bool) {
     let (from, to) = bloodseed.plans.of(s.chunk_biome())
     for k in from..to { if wanted(bloodseed.plans.ORDER[k]) { let _ = p.one(mut s, bloodseed.plans.ORDER[k]) } }
 }
 
 /// Places one thing from the list of the biome. Returns whether anything was placed.
 @overflow(wrap)
-pub fn Placer.one(p: Placer, mut s: bloodseed.scene.Scene, e: bloodseed.plans.Entry) -> bool {
+pub fn Placer.one(mut p: Placer, mut s: bloodseed.scene.Scene, e: bloodseed.plans.Entry) -> bool {
     s.turned = false
-    let r = bloodseed.java_random.Random.new(chunk_seed(s.seed, s.cx, s.cz) + STRUCTURES[e.step.to_u64()] + e.place.to_u64() + 10000 * e.step.to_u64())
+    let r = bloodseed.java_random.Random.new(s.deco_seed() + STRUCTURES[e.step.to_u64()] + e.place.to_u64() + 10000 * e.step.to_u64())
     p.plan(mut s, mut r, bloodseed.plans.plan(e.plan), 0, 0, 0, 0)
 }
 
 /// Follows a plan from its step `k` on. Returns whether anything was placed.
-fn Placer.plan(p: Placer, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, q: bloodseed.plans.Plan, k: u64, x: i64, y: i64, z: i64) -> bool {
-    if k == q.steps { return p.make(mut s, mut r, q.make, x, y, z) }
-    let some = false
-    match q.at[k] {
-        .Count { base, spread } => {
-            let n = between(base, spread, mut r)
-            p.times(mut s, mut r, q, k, x, y, z, n)
-        }
-        .CountExtra { base, chance, more } => {
-            let n = base + (if r.float() < chance { more } else { 0 })
-            p.times(mut s, mut r, q, k, x, y, z, n)
-        }
-        .CountNoise { level, below, above } => {
-            let n = p.info.simplex((s.cx * 16 + x).to_f64() / 200.0, (s.cz * 16 + z).to_f64() / 200.0, false)
-            p.times(mut s, mut r, q, k, x, y, z, if n < level { below } else { above })
-        }
-        .CountNoiseBiased { ratio, size, offset } => {
-            let n = p.info.simplex((s.cx * 16 + x).to_f64() / size, (s.cz * 16 + z).to_f64() / size, false)
-            p.times(mut s, mut r, q, k, x, y, z, std.f64.ceil((n + offset) * ratio).to_i32())
-        }
-        .Chance { one_in } => if r.float() < 1.0 / one_in.to_f32() { p.plan(mut s, mut r, q, k + 1, x, y, z) } else { false }
-        .Square => {
-            let dx = r.below(16).to_i64()
-            let dz = r.below(16).to_i64()
-            p.plan(mut s, mut r, q, k + 1, x + dx, y, z + dz)
-        }
-        .Range { low, high, most } => {
-            let h = (r.below(most - high) + low).to_i64()
-            p.plan(mut s, mut r, q, k + 1, x, h, z)
-        }
-        .RangeBiased { low, high, most } => {
-            let a = r.below(most - high) + low
-            let h = r.below(a).to_i64()
-            p.plan(mut s, mut r, q, k + 1, x, h, z)
-        }
-        .RangeVeryBiased { low, high, most } => {
-            let a = r.below(most - high) + low
-            let b = r.below(a) + low
-            let h = r.below(b).to_i64()
-            p.plan(mut s, mut r, q, k + 1, x, h, z)
-        }
-        .DepthAverage { base, spread } => {
-            let a = r.below(spread)
-            let h = (a + r.below(spread) - spread + base).to_i64()
-            p.plan(mut s, mut r, q, k + 1, x, h, z)
-        }
-        .Height => p.on(mut s, mut r, q, k, x, z, s.height(.Blocking, x, z))
-        .TopSolid => p.on(mut s, mut r, q, k, x, z, s.height(.OldFloor, x, z))
-        .TopSurface => p.on(mut s, mut r, q, k, x, z, s.height(.OldSurface, x, z))
-        .HeightDouble => {
-            let top = s.height(.Blocking, x, z)
-            if top == 0 { return false }
-            let h = r.below(top.to_i32() * 2).to_i64()
-            p.plan(mut s, mut r, q, k + 1, x, h, z)
-        }
-        .Spread32 => {
-            let h = r.below(y.to_i32() + 32).to_i64()
-            p.plan(mut s, mut r, q, k + 1, x, h, z)
-        }
-        .Emerald => {
-            for _ in 0..3 + r.below(6) {
-                let dx = r.below(16).to_i64()
-                let dz = r.below(16).to_i64()
-                let h = (r.below(28) + 4).to_i64()
-                some = p.plan(mut s, mut r, q, k + 1, x + dx, h, z + dz) || some
+fn Placer.plan(mut p: Placer, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, q: bloodseed.plans.Plan, k_in: u64, x_in: i64, y_in: i64, z_in: i64) -> bool {
+    let (k, x, y, z) = (k_in, x_in, y_in, z_in)
+    while k < q.steps {
+        match q.at[k] {
+            .Count { base, spread } => { let n = between(base, spread, mut r); return p.times(mut s, mut r, q, k, x, y, z, n) }
+            .CountExtra { base, chance, more } => { let n = base + (if r.float() < chance { more } else { 0 }); return p.times(mut s, mut r, q, k, x, y, z, n) }
+            .CountNoise { level, below, above } => {
+                let n = p.info.simplex((s.cx * 16 + x).to_f64() / 200.0, (s.cz * 16 + z).to_f64() / 200.0, false)
+                return p.times(mut s, mut r, q, k, x, y, z, if n < level { below } else { above })
             }
-            some
-        }
-        .WaterLake { one_in } => {
-            if r.below(one_in) != 0 { return false }
-            let dx = r.below(16).to_i64()
-            let dz = r.below(16).to_i64()
-            let h = r.below(256).to_i64()
-            p.plan(mut s, mut r, q, k + 1, x + dx, h, z + dz)
-        }
-        .LavaLake { one_in } => {
-            if r.below(one_in / 10) != 0 { return false }
-            let dx = r.below(16).to_i64()
-            let dz = r.below(16).to_i64()
-            let a = r.below(248) + 8
-            let h = r.below(a).to_i64()
-            if h < 63 || r.below(one_in / 8) == 0 { p.plan(mut s, mut r, q, k + 1, x + dx, h, z + dz) } else { false }
-        }
-        .Iceberg => {
-            let dx = r.below(8).to_i64() + 4
-            let dz = r.below(8).to_i64() + 4
-            p.plan(mut s, mut r, q, k + 1, x + dx, y, z + dz)
-        }
-        .Flooded { chance } => {
-            for w in 0..1024u64 {
-                let left = s.flooded(w)
-                while left != 0 {
-                    let i = (w << 6 | std.u64.trailing_zeros(left)).to_i64()
-                    left &= left - 1
-                    if r.float() < chance { some = p.plan(mut s, mut r, q, k + 1, i & 15, i >> 8, i >> 4 & 15) || some }
+            .CountNoiseBiased { ratio, size, offset } => {
+                let n = p.info.simplex((s.cx * 16 + x).to_f64() / size, (s.cz * 16 + z).to_f64() / size, false)
+                return p.times(mut s, mut r, q, k, x, y, z, std.f64.ceil((n + offset) * ratio).to_i32())
+            }
+            .Chance { one_in } => if r.float() >= 1.0 / one_in.to_f32() { return false }
+            .Square => { x += r.below(16).to_i64(); z += r.below(16).to_i64() }
+            .Range { low, high, most } => y = (r.below(most - high) + low).to_i64()
+            .RangeBiased { low, high, most } => { let a = r.below(most - high) + low; y = r.below(a).to_i64() }
+            .RangeVeryBiased { low, high, most } => { let a = r.below(most - high) + low; let b = r.below(a) + low; y = r.below(b).to_i64() }
+            .DepthAverage { base, spread } => { let a = r.below(spread); y = (a + r.below(spread) - spread + base).to_i64() }
+            .Height => { y = s.height(.Blocking, x, z); if y <= 0 { return false } }
+            .TopSolid => { y = s.height(.OldFloor, x, z); if y <= 0 { return false } }
+            .TopSurface => { y = s.height(.OldSurface, x, z); if y <= 0 { return false } }
+            .HeightDouble => { let top = s.height(.Blocking, x, z); if top == 0 { return false }; y = r.below(top.to_i32() * 2).to_i64() }
+            .Spread32 => y = r.below(y.to_i32() + 32).to_i64()
+            .Emerald => {
+                let some = false
+                for _ in 0..3 + r.below(6) {
+                    let (dx, dz, h) = (r.below(16).to_i64(), r.below(16).to_i64(), (r.below(28) + 4).to_i64())
+                    some = p.plan(mut s, mut r, q, k + 1, x + dx, h, z + dz) || some
                 }
+                return some
             }
-            some
-        }
-        .DarkOak => {
-            for i in 0..16i64 {
-                let dx = (i / 4 * 4 + 1 + r.below(3).to_i64())
-                let dz = (i % 4 * 4 + 1 + r.below(3).to_i64())
-                some = p.plan(mut s, mut r, q, k + 1, x + dx, s.height(.Blocking, x + dx, z + dz), z + dz) || some
+            .WaterLake { one_in } => {
+                if r.below(one_in) != 0 { return false }
+                x += r.below(16).to_i64(); z += r.below(16).to_i64(); y = r.below(256).to_i64()
             }
-            some
+            .LavaLake { one_in } => {
+                if r.below(one_in / 10) != 0 { return false }
+                x += r.below(16).to_i64(); z += r.below(16).to_i64()
+                let a = r.below(248) + 8; y = r.below(a).to_i64()
+                if !(y < 63 || r.below(one_in / 8) == 0) { return false }
+            }
+            .Iceberg => { x += r.below(8).to_i64() + 4; z += r.below(8).to_i64() + 4 }
+            .Flooded { chance } => {
+                if !s.has_flooded() { return false }
+                let some = false
+                for w in 0..1024u64 {
+                    let left = s.flooded(w)
+                    while left != 0 {
+                        let i = (w << 6 | std.u64.trailing_zeros(left)).to_i64()
+                        left &= left - 1
+                        if r.float() < chance { some = p.plan(mut s, mut r, q, k + 1, i & 15, i >> 8, i >> 4 & 15) || some }
+                    }
+                }
+                return some
+            }
+            .DarkOak => {
+                let some = false
+                for i in 0..16i64 {
+                    let (dx, dz) = (i / 4 * 4 + 1 + r.below(3).to_i64(), i % 4 * 4 + 1 + r.below(3).to_i64())
+                    some = p.plan(mut s, mut r, q, k + 1, x + dx, s.height(.Blocking, x + dx, z + dz), z + dz) || some
+                }
+                return some
+            }
         }
+        k += 1
     }
+    p.make(mut s, mut r, q.make, x, y, z)
 }
 
-fn Placer.times(p: Placer, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, q: bloodseed.plans.Plan, k: u64, x: i64, y: i64, z: i64, n: i32) -> bool {
+fn Placer.times(mut p: Placer, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, q: bloodseed.plans.Plan, k: u64, x: i64, y: i64, z: i64, n: i32) -> bool {
     let some = false
     for _ in 0..n { some = p.plan(mut s, mut r, q, k + 1, x, y, z) || some }
     some
 }
 
-/// Goes on at a height, if there is ground.
-fn Placer.on(p: Placer, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, q: bloodseed.plans.Plan, k: u64, x: i64, z: i64, y: i64) -> bool { y > 0 && p.plan(mut s, mut r, q, k + 1, x, y, z) }
-
 /// A number from `base` to `base + spread`.
 @inline
 pub fn between(base: i32, spread: i32, mut r: bloodseed.java_random.Random) -> i32 { if spread == 0 { base } else { base + r.below(spread + 1) } }
 
-fn Placer.make(p: Placer, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, m: bloodseed.plans.Make, x: i64, y: i64, z: i64) -> bool {
+fn Placer.make(mut p: Placer, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, m: bloodseed.plans.Make, x: i64, y: i64, z: i64) -> bool {
     match m {
         .Ore { state, size } => bloodseed.ores.ore(state, size, mut s, mut r, x, y, z)
         .Swap { from, to } => bloodseed.ores.swap(from, to, mut s, x, y, z)
@@ -185,7 +145,7 @@ fn Placer.make(p: Placer, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_ra
         .BlueIce => bloodseed.rocks.blue_ice(mut s, mut r, x, y, z)
         .FreezeTop => bloodseed.rocks.freeze_top(mut s)
         .Patch { patch } => bloodseed.plants.patch(bloodseed.plans.PATCHES[patch.to_u64()], p.info, mut s, mut r, x, y, z)
-        .Tree { tree } => bloodseed.trees.tree(bloodseed.plans.TREES[tree.to_u64()], mut s, mut r, x, y, z)
+        .Tree { tree } => bloodseed.trees.tree_with(bloodseed.plans.TREES[tree.to_u64()], mut s, mut r, x, y, z, mut p.trees)
         .Pick { pick } => {
             let q = bloodseed.plans.PICKS[pick.to_u64()]
             for i in 0..q.count { if r.float() < q.chances[i].0 { return p.plan(mut s, mut r, bloodseed.plans.plan(q.chances[i].1), 0, x, y, z) } }

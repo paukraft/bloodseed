@@ -54,9 +54,9 @@ const SWING4: f32 = 1.4210855e-14
 // Excluded corners have minimum chunk-box distance >= 125.67 > 112 * 1.0001 + 13.5.
 const REACH_MASK: [u32; 9] = [0x1ffff, 0x1ffff, 0x1ffff, 0x1ffff, 0x1ffff, 0x0fffe, 0x07ffc, 0x03ff8, 0x01ff0]
 
-// Direct-mapped 64 x 32 source-chunk cache (`((x & 63) << 5) | (z & 31)` -> contiguous in `z`, 32 KiB in L1d).
-const CACHE_SLOTS: u64 = 2048
-const CACHE_MAX_STEPS: u64 = 163840
+// Direct-mapped 32 x 128 source-chunk cache (`((x & 31) << 7) | (z & 127)` -> spans full 64-chunk strips in `z`).
+const CACHE_SLOTS: u64 = 4096
+const CACHE_MAX_STEPS: u64 = 524288
 const CACHE_GEN_MASK: u32 = 0x07ff
 const FLAG_AIR_VALID: u32 = 0x0800
 const FLAG_FLD_VALID: u32 = 0x1000
@@ -438,6 +438,25 @@ pub fn Caves.new(seed: u64) -> Caves {
         last_x: 0, last_z: 0, has_last: false, in_adj: false,
         cache_gen: 1, cache_meta: [], cache_boxes: [], cache_tunnels: [], cache_steps: []
     }
+}
+
+/// Whether the last carve wrote any bit into `done`.
+@inline(always)
+pub fn Caves.has_done(c: Caves) -> bool { (c.dirty_y[0] | c.dirty_y[1] | c.dirty_y[2] | c.dirty_y[3]) != 0 }
+
+/// Switches to another world, reusing all cave buffers and cache allocations.
+@overflow(wrap)
+pub fn Caves.enter(mut c: Caves, seed: u64) {
+    let r0 = bloodseed.java_random.Random.new(seed)
+    let (a0, b0) = (r0.long(), r0.long())
+    let seed1 = seed + 1
+    let r1 = bloodseed.java_random.Random.new(seed1)
+    let (a1, b1) = (r1.long(), r1.long())
+    c.seed = seed; c.a0 = a0; c.b0 = b0; c.s0 = seed ^ A; c.a1 = a1; c.b1 = b1; c.s1 = seed1 ^ A
+    c.has_last = false; c.in_adj = false
+    c.cache_boxes.clear(); c.cache_tunnels.clear(); c.cache_steps.clear()
+    c.cache_gen = (c.cache_gen + 1) & CACHE_GEN_MASK
+    if c.cache_gen == 0 { for s in mut c.cache_meta { s.meta_hi = NO_BOX << 16 }; c.cache_gen = 1 }
 }
 
 /// Carving target chunk, pass and kind.
@@ -1082,7 +1101,7 @@ pub fn Caves.cut(mut c: Caves, biome: u8, tops: [u8; 256], flooded: bool, mut ou
         let adz = std.i64.abs(out.z - c.last_z)
         if adx == 0 && adz == 0 {
             use_cache = c.in_adj
-        } else if (adx <= 16 && adz <= 16) || (adx <= 64 && adz <= 2) || (adz <= 64 && adx <= 2) {
+        } else if (adx <= 16 && adz <= 16) || (adx <= 64 && adz <= 2) || (adz <= 256 && adx <= 16) {
             c.in_adj = true
             use_cache = true
         } else {
@@ -1458,7 +1477,7 @@ fn Caves.carve_cached(mut c: Caves, sea: bool, tops: [u8], flooded: bool, mut ou
         c.cache_meta = Vec.filled(CACHE_SLOTS, SlotMeta { xz: 0, meta_hi: NO_BOX << 16, air_box: 0 })
         c.cache_boxes.reserve(512)
         c.cache_tunnels.reserve(4096)
-        c.cache_steps.reserve(CACHE_MAX_STEPS)
+        c.cache_steps.reserve(32768)
     } else if c.cache_steps.len() > CACHE_MAX_STEPS || c.cache_boxes.len() > 60000 {
         c.cache_boxes.clear()
         c.cache_tunnels.clear()
@@ -1487,13 +1506,13 @@ fn Caves.carve_cached(mut c: Caves, sea: bool, tops: [u8], flooded: bool, mut ou
         let x = out.x + dx_c
         let dx_b = (128 - dx_c).to_u32()
         let x_hi = (x.to_u32().to_u64()) << 32
-        let row_base = (x.to_u64() & 63) << 5
+        let row_base = (x.to_u64() & 31) << 7
         let rbits = REACH_MASK[std.i64.abs(dx_c).to_u64()]
         while rbits != 0 {
             let j = rbits.to_u64().trailing_zeros()
             rbits &= rbits - 1
             let z = z0 + j.to_i64()
-            let idx = row_base | (z.to_u64() & 31)
+            let idx = row_base | (z.to_u64() & 127)
             let meta = c.cache_meta[idx]
             if meta.xz != (x_hi | z.to_u32().to_u64()) || (meta.meta_hi & want_mask) != want_val {
                 meta = c.populate_slot(idx, x, z, flooded)

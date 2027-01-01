@@ -141,13 +141,6 @@ fn snow_survives(below: u16) -> bool {
     bloodseed.states.is(below, bloodseed.states.FULL_BLOCK | bloodseed.states.STURDY_UP)
 }
 
-/// Whether snow lands at (`x`, `y`, `z`) during worldgen (block light is dark).
-fn should_snow(s: bloodseed.scene.Scene, b: bloodseed.climate.Climate, x: i64, y: i64, z: i64) -> bool {
-    if y < 0 || y >= 256 || !is_air(s.get(x, y, z)) { return false }
-    if !snow_survives(s.get(x, y - 1, z)) { return false }
-    temperature(b, s.cx * 16 + x, y, s.cz * 16 + z) < 0.15
-}
-
 /// A small pond of water or lava carved into the ground.
 pub fn lake(state: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y_in: i64, z: i64) -> bool {
     let y = y_in
@@ -287,25 +280,38 @@ pub fn lake(state: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_rand
     true
 }
 
+/// Minimum `y` where `temperature < 0.15` is possible (`257` = never), and minimum `y` where it is guaranteed (`257` = never guaranteed).
+const COLD_MIN_Y: [u16; 256] = make_cold_bounds(false)
+const ALWAYS_COLD_Y: [u16; 256] = make_cold_bounds(true)
+
+fn make_cold_bounds(always: bool) -> [u16; 256] {
+    let out: [u16; 256] = [0; 256]
+    for i in 0..256u64 {
+        let b = bloodseed.climate.OF[i]
+        if b.builder == .FrozenOcean { out[i] = if always { 257 } else { 0 } }
+        else if !always && b.temperature < 0.15f32 { out[i] = 0 }
+        else if always && b.temperature <= 0.14f32 { out[i] = 0 }
+        else {
+            let y = 64.0 + (b.temperature.to_f64() - 0.15) * 600.0 + (if always { 5.0 } else { -5.0 })
+            out[i] = if y <= 65.0 { 65 } else if y > 256.0 { 257 } else { (if always { std.f64.ceil(y) } else { std.f64.floor(y) }).to_u16() }
+        }
+    }
+    out
+}
+
 /// A single-block water or lava source set into a rock wall with one air opening.
 pub fn spring(state: u16, mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> bool {
-    if !is_stone(s.get(x, y + 1, z)) { return false }
-    if !is_stone(s.get(x, y - 1, z)) { return false }
-    let here = s.get(x, y, z)
+    if y <= 0 || y >= 255 || y + 1 >= s.height(.Floor, x, z) { return false }
+    let (idx, side, layer) = (s.from + bloodseed.scene.at(x, y, z), bloodseed.scene.SIDE.to_u64(), bloodseed.scene.LAYER.to_u64())
+    if !is_stone(s.blocks[idx + layer]) || !is_stone(s.blocks[idx - layer]) { return false }
+    let here = s.blocks[idx]
     if !is_air(here) && !is_stone(here) { return false }
     let (rocks, holes): (i32, i32) = (1, 0)
-    let w = s.get(x - 1, y, z)
-    if is_stone(w) { rocks += 1 } else if is_air(w) { holes += 1 } else { return false }
-    let e = s.get(x + 1, y, z)
-    if is_stone(e) { rocks += 1 } else if is_air(e) { holes += 1 } else { return false }
-    let n = s.get(x, y, z - 1)
-    if is_stone(n) { rocks += 1 } else if is_air(n) { holes += 1 } else { return false }
-    let so = s.get(x, y, z + 1)
-    if is_stone(so) { rocks += 1 } else if is_air(so) { holes += 1 } else { return false }
-    if rocks == 4 && holes == 1 {
-        s.set(x, y, z, state)
-        return true
-    }
+    let w = s.blocks[idx - 1]; if is_stone(w) { rocks += 1 } else if is_air(w) { holes += 1 } else { return false }
+    let e = s.blocks[idx + 1]; if is_stone(e) { rocks += 1 } else if is_air(e) { holes += 1 } else { return false }
+    let n = s.blocks[idx - side]; if is_stone(n) { rocks += 1 } else if is_air(n) { holes += 1 } else { return false }
+    let so = s.blocks[idx + side]; if is_stone(so) { rocks += 1 } else if is_air(so) { holes += 1 } else { return false }
+    if rocks == 4 && holes == 1 { s.set(x, y, z, state); return true }
     false
 }
 
@@ -849,23 +855,26 @@ pub fn blue_ice(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Rando
 
 /// Freezes surface water and lays snow across the middle chunk.
 pub fn freeze_top(mut s: bloodseed.scene.Scene) -> bool {
-    for dx in 0..16i64 {
-        for dz in 0..16i64 {
+    let (ox, oz, layer) = (s.cx * 16, s.cz * 16, bloodseed.scene.LAYER.to_u64())
+    for dz in 0..16i64 {
+        for dx in 0..16i64 {
+            let bid = s.biome(dx, dz).to_u64()
+            let min_y = COLD_MIN_Y[bid].to_i64()
+            if min_y > 256 { continue }
             let y = s.height(.Blocking, dx, dz)
-            let b = biome_at(s, dx, dz)
-            if should_freeze(s, b, dx, y - 1, dz) {
+            if y < min_y || y < 1 || y >= 256 { continue }
+            let (always_y, b) = (ALWAYS_COLD_Y[bid].to_i64(), bloodseed.climate.OF[bid])
+            let top_idx = s.from + bloodseed.scene.at(dx, y, dz)
+            let below = s.blocks[top_idx - layer]
+            if below == WATER && (y - 1 >= always_y || temperature(b, ox + dx, y - 1, oz + dz) < 0.15) {
                 s.set(dx, y - 1, dz, ICE)
+                below = ICE
             }
-            if should_snow(s, b, dx, y, dz) {
+            if is_air(s.blocks[top_idx]) && snow_survives(below) && (y >= always_y || temperature(b, ox + dx, y, oz + dz) < 0.15) {
                 s.set(dx, y, dz, SNOW)
-                let below = s.get(dx, y - 1, dz)
-                if below == GRASS_BLOCK {
-                    s.set(dx, y - 1, dz, GRASS_SNOWY)
-                } else if below == PODZOL {
-                    s.set(dx, y - 1, dz, PODZOL_SNOWY)
-                } else if below == MYCELIUM {
-                    s.set(dx, y - 1, dz, MYCELIUM_SNOWY)
-                }
+                if below == GRASS_BLOCK { s.set_same_height(dx, y - 1, dz, GRASS_SNOWY) }
+                else if below == PODZOL { s.set_same_height(dx, y - 1, dz, PODZOL_SNOWY) }
+                else if below == MYCELIUM { s.set_same_height(dx, y - 1, dz, MYCELIUM_SNOWY) }
             }
         }
     }

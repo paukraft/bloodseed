@@ -106,8 +106,7 @@ fn flat_bound(o: FastOctave, y: u64) -> simd<f64, 4> {
 }
 
 @overflow(wrap)
-fn compute_bounds(octs: [FastOctave]) -> Vec<f64> requires octs.len() >= 40 {
-    let out = Vec.filled(224, 0.0)
+fn compute_bounds_into(octs: [FastOctave], mut out: [f64]) requires octs.len() >= 40 && out.len() >= 224 {
     let acc: [simd<f64, 4>; 8] = [std.simd.f64x4.splat(10.001); 8]
     let unflat = std.simd.f64x4.splat(1.10)
     for k in 0..6u64 {
@@ -129,7 +128,6 @@ fn compute_bounds(octs: [FastOctave]) -> Vec<f64> requires octs.len() >= 40 {
         }
         std.simd.f64x4.store_slice(std.simd.f64x4.max(blo, bhi) * inv512 + slack, mut out, 192 + y)
     }
-    out
 }
 
 /// Builds all noise tables for a world seed.
@@ -140,10 +138,24 @@ pub fn Density.new(seed: u64) -> Density {
     for k in 0..16u64 { octs[k].init(mut r, LOW_YB[k], ACROSS * SCALES[k]) }
     for k in 0..16u64 { octs[16 + k].init(mut r, LOW_YB[k], ACROSS * SCALES[k]) }
     for k in 0..8u64 { octs[32 + k].init(mut r, MAIN_YB[k], UP_MAIN * SCALES[k]) }
-    let bounds = compute_bounds(octs)
+    let bounds: Vec<f64> = Vec.filled(224, 0.0)
+    compute_bounds_into(octs, mut bounds)
     let surface = bloodseed.noise.Octaves.new(mut r, 4)
     r.state = (r.state * SKIP_2620.0 + SKIP_2620.1) & bloodseed.noise.LCG_MASK
     Density { octs, bounds, surface, depth: bloodseed.noise.Octaves.new(mut r, 16) }
+}
+
+/// Rebuilds all noise tables in place for another world seed.
+@overflow(wrap)
+pub fn Density.enter(mut d: Density, seed: u64) {
+    let r = bloodseed.java_random.Random.new(seed)
+    for k in 0..16u64 { d.octs[k].init(mut r, LOW_YB[k], ACROSS * SCALES[k]) }
+    for k in 0..16u64 { d.octs[16 + k].init(mut r, LOW_YB[k], ACROSS * SCALES[k]) }
+    for k in 0..8u64 { d.octs[32 + k].init(mut r, MAIN_YB[k], UP_MAIN * SCALES[k]) }
+    compute_bounds_into(d.octs, mut d.bounds)
+    d.surface.reset(mut r)
+    r.state = (r.state * SKIP_2620.0 + SKIP_2620.1) & bloodseed.noise.LCG_MASK
+    d.depth.reset(mut r)
 }
 
 /// Precomputed `z` fractions, fades, and lattice indices for the 5 `z`-columns of one octave.
@@ -373,11 +385,28 @@ fn wrap_scales(v: f64, mut dst: [f64]) requires dst.len() <= 16 {
     }
 }
 
+/// Direct-mapped cache of chunk-boundary density columns (raw noise before adding biome falloff). `cur == 0` disables caching.
+pub struct ColCache { x: Vec<i64>, z: Vec<i64>, gen: Vec<u32>, mask: Vec<u8>, vals: Vec<f64>, pub cur: u32 }
+
+pub fn ColCache.new(active: bool) -> ColCache { ColCache { x: [], z: [], gen: [], mask: [], vals: [], cur: if active { 1 } else { 0 } } }
+
+pub fn ColCache.reset(mut c: ColCache) {
+    if c.cur == 0 { return }
+    c.cur += 1
+    if c.cur == 0 { c.cur = 1; std.slice.fill(mut c.gen, 0) }
+}
+
 /// Fills all 25 columns of a chunk starting at cell (`x`, `z`) of 4 blocks (`(i * 5 + j) * LEVELS` in `out`).
 /// Skips noise for levels that only touch cells whose 8 corners are all provably positive (`+10.0`) or all
 /// provably negative (`-10.0`); every block mixed by `Ground.fill` is identical to the exact densities.
 @overflow(wrap)
 pub fn Density.chunk_signs(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64, exact: u32, mut out: [f64]) {
+    let off = ColCache.new(false); g.chunk_signs_cached(grid, x, z, exact, mut off, mut out)
+}
+
+/// Like `chunk_signs`, reusing chunk-boundary columns cached in `cache` across adjacent chunks.
+@overflow(wrap)
+pub fn Density.chunk_signs_cached(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64, exact: u32, mut cache: ColCache, mut out: [f64]) {
     if out.len() < 25 * LEVELS { return }
 
     // Fetch 9x9 biome depths and scales once for all 25 columns.
@@ -444,8 +473,27 @@ pub fn Density.chunk_signs(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64,
         init_active[col] = m; any_active |= m
     }
 
+    let use_cache = cache.cur != 0
+    if use_cache && cache.gen.len() < 512 {
+        cache.x = Vec.filled(512, 0); cache.z = Vec.filled(512, 0); cache.gen = Vec.filled(512, 0); cache.mask = Vec.filled(512, 0); cache.vals = Vec.filled(512 * 32, 0.0)
+    }
+    let (eval_active, any_eval, slots, hit): ([u8; 25], u8, [u16; 25], [bool; 25]) = (init_active, 0, [0; 25], [false; 25])
+    if use_cache {
+        let gen = cache.cur
+        for ci in 0..5u64 { for cj in 0..5u64 {
+            let col = ci * 5 + cj
+            if ci == 0 || ci == 4 || cj == 0 || cj == 4 {
+                let (gx, gz) = (x + ci.to_i64(), z + cj.to_i64())
+                let s = ((gz.to_u64() & 7) << 6) | (gx.to_u64() & 63)
+                slots[col] = s.to_u16()
+                if cache.gen[s] == gen && cache.x[s] == gx && cache.z[s] == gz { hit[col] = true; eval_active[col] = init_active[col] & ~cache.mask[s] }
+            }
+            any_eval |= eval_active[col]
+        } }
+    } else { any_eval = any_active }
+
     let (tv, low_acc, high_acc): ([[simd<f64, 4>; 8]; 25], [[simd<f64, 4>; 8]; 25], [[simd<f64, 4>; 8]; 25]) = ([[zero; 8]; 25], [[zero; 8]; 25], [[zero; 8]; 25])
-    if any_active != 0 {
+    if any_eval != 0 {
         let (mx, mz): ([[f64; 8]; 5], [[f64; 8]; 5]) = ([[0.0; 8]; 5], [[0.0; 8]; 5])
         let (ax, cz): ([[f64; 16]; 5], [[f64; 16]; 5]) = ([[0.0; 16]; 5], [[0.0; 16]; 5])
         for k in 0..5u64 {
@@ -454,18 +502,27 @@ pub fn Density.chunk_signs(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64,
             wrap_scales(fx * ACROSS, mut ax[k]); wrap_scales(fz * ACROSS, mut cz[k])
         }
         let (need_low, need_high): ([u8; 25], [u8; 25]) = ([0; 25], [0; 25])
-        let (any_low, any_high) = eval_main_chunk(g.octs[32..40], bounds, mx, mz, init_active, mut tv, mut need_low, mut need_high)
+        let (any_low, any_high) = eval_main_chunk(g.octs[32..40], bounds, mx, mz, eval_active, mut tv, mut need_low, mut need_high)
         if any_low != 0 { eval_chunk_octs(g.octs[0..16], ax, cz, need_low, mut low_acc) }
         if any_high != 0 { eval_chunk_octs(g.octs[16..32], ax, cz, need_high, mut high_acc) }
     }
 
     let (inv512, pos10, neg10) = (std.simd.f64x4.splat(1.0 / 512.0), std.simd.f64x4.splat(10.0), std.simd.f64x4.splat(-10.0))
     for col in 0..25u64 {
-        let (base, act) = (col * LEVELS, init_active[col])
+        let (base, act, ev) = (col * LEVELS, init_active[col], eval_active[col])
+        let (s, is_edge) = (slots[col].to_u64(), use_cache && (col < 5 || col >= 20 || col % 5 == 0 || col % 5 == 4))
+        if is_edge && ev != 0 {
+            if !hit[col] { cache.x[s] = x + (col / 5).to_i64(); cache.z[s] = z + (col % 5).to_i64(); cache.gen[s] = cache.cur; cache.mask[s] = ev } else { cache.mask[s] |= ev }
+        }
         for grp in 0..8u64 {
-            let val = if ((act >> grp.to_u8()) & 1) != 0 {
+            let bit = (1u64 << grp).to_u8()
+            let val = if (ev & bit) != 0 {
                 let (la, hb, t) = (low_acc[col][grp] * inv512, high_acc[col][grp] * inv512, tv[col][grp])
-                std.simd.f64x4.select(t < zero, la, std.simd.f64x4.select(t > one, hb, la + t * (hb - la))) + falloff[col][grp]
+                let n = std.simd.f64x4.select(t < zero, la, std.simd.f64x4.select(t > one, hb, la + t * (hb - la)))
+                if is_edge { std.simd.f64x4.store_slice(n, mut cache.vals, s * 32 + grp * 4) }
+                n + falloff[col][grp]
+            } else if (act & bit) != 0 {
+                std.simd.f64x4.load_slice(cache.vals, s * 32 + grp * 4) + falloff[col][grp]
             } else {
                 std.simd.f64x4.select(falloff[col][grp] > zero, pos10, neg10)
             }

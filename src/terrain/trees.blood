@@ -485,20 +485,33 @@ fn skip_leaf(crown: bloodseed.plans.Crown, mut r: bloodseed.java_random.Random, 
     }
 }
 
-fn leaf_row(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, cx: i64, cy: i64, cz: i64, rad: i64, dy: i64, double_trunk: bool, mut leaves: Vec<Pos>, mut box: Box) {
+/// Reusable scratch buffers for `tree_with` to avoid per-tree allocations.
+pub struct TreeScratch {
+    logs: Vec<Pos>, leaves: Vec<Pos>, decos: Vec<Pos>, tips: Vec<Tip>
+    curr: Vec<Pos>, next: Vec<Pos>, sh_bits: Vec<u64>, log_bits: Vec<u64>
+    need_leaves: bool, min_leaf_y: i64
+}
+
+pub fn TreeScratch.new() -> TreeScratch {
+    TreeScratch { logs: [], leaves: [], decos: [], tips: [], curr: [], next: [], sh_bits: [], log_bits: [], need_leaves: false, min_leaf_y: 1000000 }
+}
+
+fn leaf_row(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, cx: i64, cy: i64, cz: i64, rad: i64, dy: i64, double_trunk: bool, mut sc: TreeScratch, mut box: Box) {
     let extra = if double_trunk { 1i64 } else { 0i64 }
+    let py = cy + dy
     for dx in -rad..=rad + extra { for dz in -rad..=rad + extra {
         if !skip_leaf(t.crown, mut r, dx, dy, dz, rad, double_trunk) {
-            let (px, py, pz) = (cx + dx, cy + dy, cz + dz)
+            let (px, pz) = (cx + dx, cz + dz)
             if valid_tree_pos(get_block(s, px, py, pz)) {
                 set_known(mut s, px, py, pz, t.leaves, mut box)
-                leaves.push(Pos { x: px, y: py, z: pz })
+                if py < sc.min_leaf_y { sc.min_leaf_y = py }
+                if sc.need_leaves { sc.leaves.push(Pos { x: px, y: py, z: pz }) }
             }
         }
     } }
 }
 
-fn place_crown(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, tip: Tip, crown_h: i64, crown_r: i64, mut leaves: Vec<Pos>, mut box: Box) {
+fn place_crown(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, tip: Tip, crown_h: i64, crown_r: i64, mut sc: TreeScratch, mut box: Box) {
     let off = bloodseed.place.between(t.offset.0, t.offset.1, mut r).to_i64()
     let widen = tip.widen.to_i64()
     match t.crown {
@@ -506,7 +519,7 @@ fn place_crown(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: blo
             let dy = off
             while dy >= off - crown_h {
                 let rad = std.num.max(crown_r + widen - 1 - dy / 2, 0i64)
-                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut leaves, mut box)
+                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut sc, mut box)
                 dy -= 1
             }
         }
@@ -514,7 +527,7 @@ fn place_crown(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: blo
             let dy = off
             while dy >= off - crown_h {
                 let rad = crown_r + (if dy != off && dy != off - crown_h { 1i64 } else { 0i64 })
-                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut leaves, mut box)
+                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut sc, mut box)
                 dy -= 1
             }
         }
@@ -522,37 +535,23 @@ fn place_crown(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: blo
             let dy = off
             while dy >= off - crown_h {
                 let rad = crown_r + widen - 1 - dy
-                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut leaves, mut box)
+                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut sc, mut box)
                 dy -= 1
             }
         }
         .Spruce => {
-            let rad = r.below(2).to_i64()
-            let max_r: i64 = 1
-            let min_r: i64 = 0
-            let dy = off
+            let (rad, max_r, min_r, dy) = (r.below(2).to_i64(), 1i64, 0i64, off)
             while dy >= -crown_h {
-                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut leaves, mut box)
-                if rad >= max_r {
-                    rad = min_r
-                    min_r = 1
-                    max_r = std.num.min(max_r + 1, crown_r + widen)
-                } else {
-                    rad += 1
-                }
+                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut sc, mut box)
+                if rad >= max_r { rad = min_r; min_r = 1; max_r = std.num.min(max_r + 1, crown_r + widen) } else { rad += 1 }
                 dy -= 1
             }
         }
         .Pine => {
-            let rad: i64 = 0
-            let dy = off
+            let (rad, dy) = (0i64, off)
             while dy >= off - crown_h {
-                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut leaves, mut box)
-                if rad >= 1 && dy == off - crown_h + 1 {
-                    rad -= 1
-                } else if rad < crown_r + widen {
-                    rad += 1
-                }
+                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut sc, mut box)
+                if rad >= 1 && dy == off - crown_h + 1 { rad -= 1 } else if rad < crown_r + widen { rad += 1 }
                 dy -= 1
             }
         }
@@ -561,7 +560,7 @@ fn place_crown(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: blo
             let dy = off
             while dy >= off - h {
                 let rad = crown_r + widen + 1 - dy
-                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut leaves, mut box)
+                leaf_row(t, mut s, mut r, tip.x, tip.y, tip.z, rad, dy, tip.double_trunk, mut sc, mut box)
                 dy -= 1
             }
         }
@@ -571,28 +570,26 @@ fn place_crown(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: blo
                 let from_top = tip.y - cy
                 let rad = crown_r + widen + floor_f32(from_top.to_f32() / crown_h.to_f32() * 3.5f32)
                 let eff = if from_top > 0 && rad == prev_r && (cy & 1) == 0 { rad + 1 } else { rad }
-                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, eff, 0, tip.double_trunk, mut leaves, mut box)
+                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, eff, 0, tip.double_trunk, mut sc, mut box)
                 prev_r = rad
             }
         }
         .Acacia => {
             let cy = tip.y + off
-            leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + widen, -1 - crown_h, tip.double_trunk, mut leaves, mut box)
-            leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r - 1, -crown_h, tip.double_trunk, mut leaves, mut box)
-            leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + widen - 1, 0, tip.double_trunk, mut leaves, mut box)
+            leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + widen, -1 - crown_h, tip.double_trunk, mut sc, mut box)
+            leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r - 1, -crown_h, tip.double_trunk, mut sc, mut box)
+            leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + widen - 1, 0, tip.double_trunk, mut sc, mut box)
         }
         .DarkOak => {
             let cy = tip.y + off
             if tip.double_trunk {
-                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + 2, -1, true, mut leaves, mut box)
-                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + 3, 0, true, mut leaves, mut box)
-                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + 2, 1, true, mut leaves, mut box)
-                if r.next(1) != 0 {
-                    leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r, 2, true, mut leaves, mut box)
-                }
+                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + 2, -1, true, mut sc, mut box)
+                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + 3, 0, true, mut sc, mut box)
+                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + 2, 1, true, mut sc, mut box)
+                if r.next(1) != 0 { leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r, 2, true, mut sc, mut box) }
             } else {
-                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + 2, -1, false, mut leaves, mut box)
-                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + 1, 0, false, mut leaves, mut box)
+                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + 2, -1, false, mut sc, mut box)
+                leaf_row(t, mut s, mut r, tip.x, cy, tip.z, crown_r + 1, 0, false, mut sc, mut box)
             }
         }
     }
@@ -752,11 +749,10 @@ fn leaf_vine_decorator(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_rando
     }
 }
 
-fn beehive_decorator(prob: f32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, log_list: Vec<Pos>, leaf_list: Vec<Pos>, mut decos: Vec<Pos>, mut box: Box) {
-    if r.float() >= prob || log_list.is_empty() { return }
+fn beehive_place(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, log_list: Vec<Pos>, min_leaf_y: i64, mut decos: Vec<Pos>, mut box: Box) {
     let d = r.below(3).to_u64()
-    let target_y = if !leaf_list.is_empty() {
-        std.num.max(leaf_list[0].y - 1, log_list[0].y)
+    let target_y = if min_leaf_y < 1000000 {
+        std.num.max(min_leaf_y - 1, log_list[0].y)
     } else {
         std.num.min(log_list[0].y + 1 + r.below(3).to_i64(), log_list[log_list.len() - 1].y)
     }
@@ -818,123 +814,129 @@ fn leaf_dist(st: u16) -> i32 { (((st - LEAVES_FIRST) % 14) / 2 + 1).to_i32() }
 @inline(always)
 fn leaf_with_dist(st: u16, d: i32) -> u16 { (st.to_i32() + (d - leaf_dist(st)) * 2).to_u16() }
 
-/// Dense 3D bitset over a bounding box, mirroring `BitSetVoxelShapePart`.
-struct Shape { x0: i64, y0: i64, z0: i64, sx: i64, sy: i64, sz: i64, bits: Vec<u64> }
+@inline(always) @overflow(wrap)
+fn bit_idx(sy: i64, sz: i64, lx: i64, ly: i64, lz: i64) -> u64 { ((lx * sy + ly) * sz + lz).to_u64() }
 
-fn Shape.new(b: Box) -> Shape {
-    let (sx, sy, sz) = (b.x1 - b.x0 + 1, b.y1 - b.y0 + 1, b.z1 - b.z0 + 1)
-    let words = ((sx * sy * sz + 63) / 64).to_u64()
-    Shape { x0: b.x0, y0: b.y0, z0: b.z0, sx, sy, sz, bits: Vec.filled(words, 0u64) }
-}
-
-@inline(always)
-fn Shape.bit_idx(sh: Shape, lx: i64, ly: i64, lz: i64) -> u64 { ((lx * sh.sy + ly) * sh.sz + lz).to_u64() }
-
-@inline(always)
-fn Shape.mark(mut sh: Shape, x: i64, y: i64, z: i64) {
-    let (lx, ly, lz) = (x - sh.x0, y - sh.y0, z - sh.z0)
-    if lx >= 0 && lx < sh.sx && ly >= 0 && ly < sh.sy && lz >= 0 && lz < sh.sz {
-        let idx = sh.bit_idx(lx, ly, lz)
-        sh.bits[idx >> 6] |= 1u64 << (idx & 63)
+@inline(always) @overflow(wrap)
+fn mark_bit(mut bits: [u64], b: Box, sx: i64, sy: i64, sz: i64, x: i64, y: i64, z: i64) {
+    let (lx, ly, lz) = (x - b.x0, y - b.y0, z - b.z0)
+    if lx >= 0 && lx < sx && ly >= 0 && ly < sy && lz >= 0 && lz < sz {
+        let idx = bit_idx(sy, sz, lx, ly, lz)
+        bits[idx >> 6] |= 1u64 << (idx & 63)
     }
 }
 
-@inline(always)
-fn Shape.is_full(sh: Shape, lx: i64, ly: i64, lz: i64) -> bool {
-    if lx < 0 || lx >= sh.sx || ly < 0 || ly >= sh.sy || lz < 0 || lz >= sh.sz { return false }
-    let idx = sh.bit_idx(lx, ly, lz)
-    (sh.bits[idx >> 6] >> (idx & 63) & 1) != 0
+@inline(always) @overflow(wrap)
+fn has_bit(bits: [u64], sx: i64, sy: i64, sz: i64, lx: i64, ly: i64, lz: i64) -> bool {
+    if lx < 0 || lx >= sx || ly < 0 || ly >= sy || lz < 0 || lz >= sz { return false }
+    let idx = bit_idx(sy, sz, lx, ly, lz)
+    (bits[idx >> 6] >> (idx & 63) & 1) != 0
 }
 
-fn update_leaves(mut s: bloodseed.scene.Scene, box: Box, logs: Vec<Pos>, decos: Vec<Pos>) -> Shape {
-    let sh = Shape.new(box)
-    // Mark log positions in a quick bitset over the box so `!logs.contains(mut)` is O(1).
-    let log_mask = Shape.new(box)
-    for p in logs { log_mask.mark(p.x, p.y, p.z) }
-    for p in decos { sh.mark(p.x, p.y, p.z) }
+@inline(always) @overflow(wrap)
+fn has_bit_in(bits: [u64], sy: i64, sz: i64, lx: i64, ly: i64, lz: i64) -> bool {
+    let idx = bit_idx(sy, sz, lx, ly, lz)
+    (bits[idx >> 6] >> (idx & 63) & 1) != 0
+}
 
-    let curr: Vec<Pos> = []
-    let next: Vec<Pos> = []
-    for p in logs {
-        sh.mark(p.x, p.y, p.z)
+fn update_leaves(mut s: bloodseed.scene.Scene, box: Box, mut sc: TreeScratch) {
+    let (sx, sy, sz) = (box.x1 - box.x0 + 1, box.y1 - box.y0 + 1, box.z1 - box.z0 + 1)
+    let words = ((sx * sy * sz + 63) / 64).to_u64()
+    if sc.sh_bits.len() < words { sc.sh_bits = Vec.filled(words, 0u64) } else { std.slice.fill(mut sc.sh_bits[0..words], 0u64) }
+    if sc.log_bits.len() < words { sc.log_bits = Vec.filled(words, 0u64) } else { std.slice.fill(mut sc.log_bits[0..words], 0u64) }
+    for p in sc.logs { mark_bit(mut sc.log_bits, box, sx, sy, sz, p.x, p.y, p.z) }
+    for p in sc.decos { mark_bit(mut sc.sh_bits, box, sx, sy, sz, p.x, p.y, p.z) }
+
+    let (side, layer) = (bloodseed.scene.SIDE, bloodseed.scene.LAYER)
+    let step_d: [i64; 6] = [-layer, layer, -side, side, -1, 1]
+    sc.curr.clear(); sc.next.clear()
+    for p in sc.logs {
+        mark_bit(mut sc.sh_bits, box, sx, sy, sz, p.x, p.y, p.z)
+        let inner = p.x > -bloodseed.scene.BEFORE && p.x < 31 && p.y > 0 && p.y < 255 && p.z > -bloodseed.scene.BEFORE && p.z < 31
+        let base = if inner { (s.from + bloodseed.scene.at(p.x, p.y, p.z)).to_i64() } else { 0 }
         for d in 0..6u64 {
             let (nx, ny, nz) = (p.x + DX[d], p.y + DY[d], p.z + DZ[d])
-            if log_mask.is_full(nx - box.x0, ny - box.y0, nz - box.z0) { continue }
-            let st = get_block(s, nx, ny, nz)
+            if has_bit(sc.log_bits, sx, sy, sz, nx - box.x0, ny - box.y0, nz - box.z0) { continue }
+            let st = if inner { s.blocks[(base + step_d[d]).to_u64()] } else { get_block(s, nx, ny, nz) }
             if is_leaves(st) {
                 let updated = leaf_with_dist(st, 1)
-                if bloodseed.scene.inside(nx, ny, nz) { s.set(nx, ny, nz, updated) }
-                sh.mark(nx, ny, nz)
-                curr.push(Pos { x: nx, y: ny, z: nz })
+                if inner || bloodseed.scene.inside(nx, ny, nz) { s.set_same_height(nx, ny, nz, updated) }
+                mark_bit(mut sc.sh_bits, box, sx, sy, sz, nx, ny, nz)
+                sc.curr.push(Pos { x: nx, y: ny, z: nz })
             }
         }
     }
 
     for dist in 2..=6i32 {
-        next.clear()
-        for p in curr {
-            sh.mark(p.x, p.y, p.z)
+        if sc.curr.is_empty() { break }
+        sc.next.clear()
+        for p in sc.curr {
+            let inner = p.x > -bloodseed.scene.BEFORE && p.x < 31 && p.y > 0 && p.y < 255 && p.z > -bloodseed.scene.BEFORE && p.z < 31
+            let base = if inner { (s.from + bloodseed.scene.at(p.x, p.y, p.z)).to_i64() } else { 0 }
             for d in 0..6u64 {
                 let (nx, ny, nz) = (p.x + DX[d], p.y + DY[d], p.z + DZ[d])
-                let st = get_block(s, nx, ny, nz)
+                let st = if inner { s.blocks[(base + step_d[d]).to_u64()] } else { get_block(s, nx, ny, nz) }
                 if is_leaves(st) && leaf_dist(st) > dist {
                     let updated = leaf_with_dist(st, dist)
-                    if bloodseed.scene.inside(nx, ny, nz) { s.set(nx, ny, nz, updated) }
-                    sh.mark(nx, ny, nz)
-                    next.push(Pos { x: nx, y: ny, z: nz })
+                    if inner || bloodseed.scene.inside(nx, ny, nz) { s.set_same_height(nx, ny, nz, updated) }
+                    mark_bit(mut sc.sh_bits, box, sx, sy, sz, nx, ny, nz)
+                    sc.next.push(Pos { x: nx, y: ny, z: nz })
                 }
             }
         }
-        let tmp = move curr
-        curr = move next
-        next = move tmp
+        std.mem.swap(mut sc.curr, mut sc.next)
     }
-    sh
+    update_shape_at_edge(mut s, box, sx, sy, sz, sc.sh_bits)
 }
 
 const SIDES: [bloodseed.pieces.Side; 6] = [.Down, .Up, .North, .South, .West, .East]
 
-@inline(always)
-fn edge_face(mut s: bloodseed.scene.Scene, x1: i64, y1: i64, z1: i64, d: u64) {
+@inline(always) @overflow(wrap)
+fn edge_face(mut s: bloodseed.scene.Scene, x1: i64, y1: i64, z1: i64, d: u64, fast: bool) {
+    let (s1, s2): (u16, u16) = if fast {
+        let i1 = (s.from + bloodseed.scene.at(x1, y1, z1)).to_i64()
+        let delta: i64 = match d { 0 => -bloodseed.scene.LAYER, 1 => bloodseed.scene.LAYER, 2 => -bloodseed.scene.SIDE, 3 => bloodseed.scene.SIDE, 4 => -1, _ => 1 }
+        (s.blocks[i1.to_u64()], s.blocks[(i1 + delta).to_u64()])
+    } else {
+        (get_block(s, x1, y1, z1), get_block(s, x1 + DX[d], y1 + DY[d], z1 + DZ[d]))
+    }
+    if !bloodseed.shapes.has_shape(s1) && !bloodseed.shapes.has_shape(s2) { return }
     let (x2, y2, z2) = (x1 + DX[d], y1 + DY[d], z1 + DZ[d])
-    let s1 = get_block(s, x1, y1, z1)
-    let s2 = get_block(s, x2, y2, z2)
     let u1 = bloodseed.shapes.after(s, x1, y1, z1, s1, SIDES[d], s2)
-    if u1 != s1 && bloodseed.scene.inside(x1, y1, z1) { s.set(x1, y1, z1, u1) }
+    if u1 != s1 && (fast || bloodseed.scene.inside(x1, y1, z1)) { s.set(x1, y1, z1, u1) }
     let u2 = bloodseed.shapes.after(s, x2, y2, z2, s2, SIDES[d ^ 1], u1)
-    if u2 != s2 && bloodseed.scene.inside(x2, y2, z2) { s.set(x2, y2, z2, u2) }
+    if u2 != s2 && (fast || bloodseed.scene.inside(x2, y2, z2)) { s.set(x2, y2, z2, u2) }
 }
 
 /// Visits exposed boundary faces in the exact three-pass axis-cycle order of `VoxelShapePart.forAllFaces`:
 /// north/south (x, y, z), then down/up (z, x, y), then west/east (y, z, x).
-fn update_shape_at_edge(mut s: bloodseed.scene.Scene, sh: Shape) {
-    // AxisCycle.NONE -> Z faces (north=2, south=3).
-    for lx in 0..sh.sx { for ly in 0..sh.sy {
+@overflow(wrap)
+fn update_shape_at_edge(mut s: bloodseed.scene.Scene, b: Box, sx: i64, sy: i64, sz: i64, bits: [u64]) {
+    let fast = b.x0 > -bloodseed.scene.BEFORE && b.x1 < 31 && b.y0 > 0 && b.y1 < 255 && b.z0 > -bloodseed.scene.BEFORE && b.z1 < 31
+    for lx in 0..sx { for ly in 0..sy {
         let prev = false
-        for lz in 0..=sh.sz {
-            let cur = lz != sh.sz && sh.is_full(lx, ly, lz)
-            if !prev && cur { edge_face(mut s, sh.x0 + lx, sh.y0 + ly, sh.z0 + lz, 2) }
-            if prev && !cur { edge_face(mut s, sh.x0 + lx, sh.y0 + ly, sh.z0 + lz - 1, 3) }
+        for lz in 0..=sz {
+            let cur = lz != sz && has_bit_in(bits, sy, sz, lx, ly, lz)
+            if !prev && cur { edge_face(mut s, b.x0 + lx, b.y0 + ly, b.z0 + lz, 2, fast) }
+            if prev && !cur { edge_face(mut s, b.x0 + lx, b.y0 + ly, b.z0 + lz - 1, 3, fast) }
             prev = cur
         }
     } }
-    // AxisCycle.FORWARD -> Y faces (down=0, up=1).
-    for lz in 0..sh.sz { for lx in 0..sh.sx {
+    for lz in 0..sz { for lx in 0..sx {
         let prev = false
-        for ly in 0..=sh.sy {
-            let cur = ly != sh.sy && sh.is_full(lx, ly, lz)
-            if !prev && cur { edge_face(mut s, sh.x0 + lx, sh.y0 + ly, sh.z0 + lz, 0) }
-            if prev && !cur { edge_face(mut s, sh.x0 + lx, sh.y0 + ly - 1, sh.z0 + lz, 1) }
+        for ly in 0..=sy {
+            let cur = ly != sy && has_bit_in(bits, sy, sz, lx, ly, lz)
+            if !prev && cur { edge_face(mut s, b.x0 + lx, b.y0 + ly, b.z0 + lz, 0, fast) }
+            if prev && !cur { edge_face(mut s, b.x0 + lx, b.y0 + ly - 1, b.z0 + lz, 1, fast) }
             prev = cur
         }
     } }
-    // AxisCycle.BACKWARD -> X faces (west=4, east=5).
-    for ly in 0..sh.sy { for lz in 0..sh.sz {
+    for ly in 0..sy { for lz in 0..sz {
         let prev = false
-        for lx in 0..=sh.sx {
-            let cur = lx != sh.sx && sh.is_full(lx, ly, lz)
-            if !prev && cur { edge_face(mut s, sh.x0 + lx, sh.y0 + ly, sh.z0 + lz, 4) }
-            if prev && !cur { edge_face(mut s, sh.x0 + lx - 1, sh.y0 + ly, sh.z0 + lz, 5) }
+        for lx in 0..=sx {
+            let cur = lx != sx && has_bit_in(bits, sy, sz, lx, ly, lz)
+            if !prev && cur { edge_face(mut s, b.x0 + lx, b.y0 + ly, b.z0 + lz, 4, fast) }
+            if prev && !cur { edge_face(mut s, b.x0 + lx - 1, b.y0 + ly, b.z0 + lz, 5, fast) }
             prev = cur
         }
     } }
@@ -942,59 +944,52 @@ fn update_shape_at_edge(mut s: bloodseed.scene.Scene, sh: Shape) {
 
 /// Places a tree of kind `t` at `(x, y, z)` in the scene. Returns whether a tree was placed.
 pub fn tree(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+    let sc = TreeScratch.new()
+    tree_with(t, mut s, mut r, x, y, z, mut sc)
+}
+
+/// Like `tree`, reusing scratch buffers in `sc` across calls.
+pub fn tree_with(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64, mut sc: TreeScratch) -> bool {
     let h = trunk_height(t, mut r)
     let ch = crown_height(t, h, mut r)
     let cr = crown_radius(t, h - ch, mut r)
 
-    let floor_y = s.height(.Floor, x, z)
-    let surf_y = s.height(.Surface, x, z)
+    let (floor_y, surf_y) = (s.height(.Floor, x, z), s.height(.Surface, x, z))
     if surf_y - floor_y > t.water.to_i64() { return false }
-    let sy = match t.stands_on {
-        .Floor => floor_y
-        .Surface => surf_y
-        _ => s.height(t.stands_on, x, z)
-    }
-
-    if sy < 1 || sy + h + 1 > 256 { return false }
-    if !is_soil_or_farmland(get_block(s, x, sy - 1, z)) { return false }
+    let sy = match t.stands_on { .Floor => floor_y, .Surface => surf_y, _ => s.height(t.stands_on, x, z) }
+    if sy < 1 || sy + h + 1 > 256 || !is_soil_or_farmland(get_block(s, x, sy - 1, z)) { return false }
 
     let free_h = max_free_height(s, t, h, x, sy, z)
     if free_h < h && (t.size.clipped < 0 || free_h < t.size.clipped.to_i64()) { return false }
 
     let box = Box.empty()
-    let logs: Vec<Pos> = []
-    let leaves: Vec<Pos> = []
-    let decos: Vec<Pos> = []
-    let tips: Vec<Tip> = []
+    sc.logs.clear(); sc.leaves.clear(); sc.decos.clear(); sc.tips.clear()
+    sc.need_leaves = t.leaf_vines; sc.min_leaf_y = 1000000
 
     match t.trunk {
-        .Straight => straight_trunk(t, mut s, free_h, x, sy, z, mut logs, mut box, mut tips)
-        .Fancy => fancy_trunk(t, mut s, mut r, free_h, x, sy, z, mut logs, mut box, mut tips)
-        .Forking => forking_trunk(t, mut s, mut r, free_h, x, sy, z, mut logs, mut box, mut tips)
-        .Giant => giant_trunk(t, mut s, free_h, x, sy, z, mut logs, mut box, mut tips)
-        .MegaJungle => mega_jungle_trunk(t, mut s, mut r, free_h, x, sy, z, mut logs, mut box, mut tips)
-        .DarkOak => dark_oak_trunk(t, mut s, mut r, free_h, x, sy, z, mut logs, mut box, mut tips)
+        .Straight => straight_trunk(t, mut s, free_h, x, sy, z, mut sc.logs, mut box, mut sc.tips)
+        .Fancy => fancy_trunk(t, mut s, mut r, free_h, x, sy, z, mut sc.logs, mut box, mut sc.tips)
+        .Forking => forking_trunk(t, mut s, mut r, free_h, x, sy, z, mut sc.logs, mut box, mut sc.tips)
+        .Giant => giant_trunk(t, mut s, free_h, x, sy, z, mut sc.logs, mut box, mut sc.tips)
+        .MegaJungle => mega_jungle_trunk(t, mut s, mut r, free_h, x, sy, z, mut sc.logs, mut box, mut sc.tips)
+        .DarkOak => dark_oak_trunk(t, mut s, mut r, free_h, x, sy, z, mut sc.logs, mut box, mut sc.tips)
     }
 
-    for tip in tips {
-        place_crown(t, mut s, mut r, tip, ch, cr, mut leaves, mut box)
+    for i in 0..sc.tips.len() { place_crown(t, mut s, mut r, sc.tips[i], ch, cr, mut sc, mut box) }
+    if box.x0 > box.x1 || sc.logs.is_empty() { return false }
+
+    let need_logs = t.cocoa > 0.0f32 || t.trunk_vines || (t.ground is .Some(_))
+    let (ox, oz) = (s.cx * 16, s.cz * 16)
+    let log_list: Vec<Pos> = if need_logs { hash_sorted_by_y(sc.logs, ox, oz) } else { [] }
+    if t.cocoa > 0.0f32 { cocoa_decorator(t.cocoa, mut s, mut r, log_list, mut sc.decos, mut box) }
+    if t.trunk_vines { trunk_vine_decorator(mut s, mut r, log_list, mut sc.decos, mut box) }
+    if t.leaf_vines { let leaf_list = hash_sorted_by_y(sc.leaves, ox, oz); leaf_vine_decorator(mut s, mut r, leaf_list, mut sc.decos, mut box) }
+    if t.bees > 0.0f32 && r.float() < t.bees {
+        if !need_logs { log_list = hash_sorted_by_y(sc.logs, ox, oz) }
+        beehive_place(mut s, mut r, log_list, sc.min_leaf_y, mut sc.decos, mut box)
     }
+    if t.ground is .Some(g) { alter_ground_decorator(g, mut s, mut r, log_list) }
 
-    if box.x0 > box.x1 || logs.is_empty() { return false }
-
-    let has_decos = t.cocoa > 0.0f32 || t.trunk_vines || t.leaf_vines || t.bees > 0.0f32 || (t.ground is .Some(_))
-    if has_decos {
-        let (ox, oz) = (s.cx * 16, s.cz * 16)
-        let log_list = hash_sorted_by_y(logs, ox, oz)
-        let leaf_list = hash_sorted_by_y(leaves, ox, oz)
-        if t.cocoa > 0.0f32 { cocoa_decorator(t.cocoa, mut s, mut r, log_list, mut decos, mut box) }
-        if t.trunk_vines { trunk_vine_decorator(mut s, mut r, log_list, mut decos, mut box) }
-        if t.leaf_vines { leaf_vine_decorator(mut s, mut r, leaf_list, mut decos, mut box) }
-        if t.bees > 0.0f32 { beehive_decorator(t.bees, mut s, mut r, log_list, leaf_list, mut decos, mut box) }
-        if t.ground is .Some(g) { alter_ground_decorator(g, mut s, mut r, log_list) }
-    }
-
-    let sh = update_leaves(mut s, box, logs, decos)
-    update_shape_at_edge(mut s, sh)
+    update_leaves(mut s, box, mut sc)
     true
 }

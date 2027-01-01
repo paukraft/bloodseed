@@ -9,11 +9,11 @@ pub fn Builder.new(seed: u64, move jar: Option<bloodseed.templates.Jar>) -> Buil
 
 pub fn Builder.seed(b: Builder) -> u64 { b.heights.world.seed() }
 
-/// Goes on with another world.
+/// Goes on with another world, reusing buffers and caches.
 pub fn Builder.enter(mut b: Builder, seed: u64) fails { bloodseed.version.UnknownLayer } {
     if seed == b.seed() { return }
-    b.heights = bloodseed.heights.Heights.new(seed)?
-    b.places = bloodseed.places.Places.new(seed)?
+    b.heights.enter(seed)
+    b.places.enter(seed)
 }
 
 /// A structure with its shape. `bloodseed.places` says where they start.
@@ -87,11 +87,7 @@ pub fn Builder.build(mut b: Builder, mut s: Structure, mut scene: bloodseed.scen
     let _ = b.seed()
     match s {
         .Nothing => ()
-        .Mine(m) => {
-            let mine = m.clone()
-            mine.build(mut scene, mut r)
-            s = .Mine(mine)
-        }
+        .Mine(_) => if std.mem.replace(mut s, .Nothing) is .Mine(mine) { mine.build(mut scene, mut r); s = .Mine(mine) }
         .Stronghold(h) => h.build(mut scene, mut r)
         .Temple(t) => t.build(mut scene, mut r)
         .Monument(m) => m.build(mut scene, mut r)

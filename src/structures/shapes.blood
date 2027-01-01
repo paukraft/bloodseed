@@ -372,6 +372,7 @@ fn wire_full(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, st: u16) -> u16 {
 
 @inline(always) fn vine_sup(st: u16, opp: bloodseed.pieces.Side) -> bool { bloodseed.states.is(st, bloodseed.states.FULL_BLOCK | bloodseed.states.STURDY[opp.number()]) }
 
+@overflow(wrap)
 fn after_kind(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, state: u16, side: bloodseed.pieces.Side, near: u16, k: u8) -> u16 {
     let (b, o) = (block_of(state), state - block_of(state))
     match k {

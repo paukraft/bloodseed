@@ -49,6 +49,7 @@ pub struct Ground {
     priv last: Option<(i64, i64)>
     /// Biomes of more chunks, for the next ones.
     priv biome_cache: bloodseed.gen.Grid
+    priv col_cache: bloodseed.density.ColCache
     priv band: Band
     /// What structures want from the ground. Empty for the ground as it was.
     pub footings: Vec<bloodseed.footing.Footing>
@@ -57,8 +58,13 @@ pub struct Ground {
 pub fn Ground.new(seed: u64) -> Ground fails { bloodseed.version.UnknownLayer } {
     Ground {
         noise: bloodseed.density.Density.new(seed), biomes: bloodseed.fine.Maker.new(.V1_16, "full:4")?, seed, grid: bloodseed.gen.Grid {}
-        density: Vec.filled(SIDE * SIDE * LEVELS, 0.0f64), col_pos: [0; 25], last: .None, biome_cache: bloodseed.gen.Grid {}, band: Band { data: [0; 128] }, footings: []
+        density: Vec.filled(SIDE * SIDE * LEVELS, 0.0f64), col_pos: [0; 25], last: .None, biome_cache: bloodseed.gen.Grid {}, col_cache: bloodseed.density.ColCache.new(true), band: Band { data: [0; 128] }, footings: []
     }
+}
+
+/// Switches to another world, reusing biome and density buffers.
+pub fn Ground.enter(mut g: Ground, seed: u64) {
+    g.noise.enter(seed); g.seed = seed; g.last = .None; g.biome_cache.w = 0; g.col_cache.reset(); g.footings.clear()
 }
 
 /// Fills a chunk with stone, water and air.
@@ -91,7 +97,7 @@ pub fn Ground.coarse_heights(mut g: Ground, x: i64, z: i64, mut out: [u16]) requ
 priv fn Ground.prepare(mut g: Ground, x: i64, z: i64, exact: u32) {
     if g.last == .Some((x, z)) && exact == 0 { return }
     g.prepare_biomes(x, z)
-    g.noise.chunk_signs(g.grid, x * 4, z * 4, exact, mut g.density)
+    g.noise.chunk_signs_cached(g.grid, x * 4, z * 4, exact, mut g.col_cache, mut g.density)
     for c in 0..SIDE * SIDE { g.col_pos[c] = col_mask(g.density[c * LEVELS..(c + 1) * LEVELS]) }
     g.last = .Some((x, z))
 }

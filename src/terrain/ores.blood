@@ -360,12 +360,12 @@ fn raster_ball_exact(from: (f64, f64, f64), sx: f64, sy: f64, sz: f64, d: f64, w
 
 /// Writes the 8-layer x 16-row `vein_mask` directly into `blocks` (`s.blocks[s.from..s.from + WORLD]`) and `changes` via 16-wide SIMD.
 @inline(never) @overflow(wrap)
-fn write_vein(state: u16, vx_base: i64, vy_base: i64, vz_base: i64, y_dirty: u32, vein_mask: [u16; 128], mut blocks: [u16], mut changes: Vec<(u32, u16)>) -> bool requires blocks.len() == bloodseed.scene.WORLD {
+fn write_vein(state: u16, vx_base: i64, vy_base: i64, vz_base: i64, y_dirty: u32, vein_mask: [u16; 128], track: bool, mut blocks: [u16], mut changes: Vec<(u32, u16)>) -> bool requires blocks.len() == bloodseed.scene.WORLD {
     let side = bloodseed.scene.SIDE.to_u64()
-    let state_is_stone = state == STONES[0] || state == STONES[1] || state == STONES[2] || state == STONES[3]
     let (v_state, zero16) = (std.simd.u16x16.splat(state), std.simd.u16x16.splat(0))
     let (v_s0, v_s1, v_s2, v_s3) = (std.simd.u16x16.splat(STONES[0]), std.simd.u16x16.splat(STONES[1]), std.simd.u16x16.splat(STONES[2]), std.simd.u16x16.splat(STONES[3]))
     let (placed, yd) = (false, y_dirty)
+    let state_is_stone = state == STONES[0] || state == STONES[1] || state == STONES[2] || state == STONES[3]
     while yd != 0 {
         let ry = yd.trailing_zeros().to_u64()
         yd &= yd - 1
@@ -379,6 +379,11 @@ fn write_vein(state: u16, vx_base: i64, vy_base: i64, vz_base: i64, y_dirty: u32
             let row_at = y_base + rz * side
             let here = std.simd.u16x16.load_slice(blocks, row_at)
             let is_s0 = here == v_s0
+            if !track {
+                let hit = (is_s0 | (here == v_s1) | (here == v_s2) | (here == v_s3)) & ((std.simd.u16x16.splat(vein_mask[row_off | rz]) & BIT16) != zero16)
+                if hit.any() { placed = true; std.simd.u16x16.select(hit, v_state, here).store_slice(mut blocks, row_at) }
+                continue
+            }
             let hit_bits = std.simd.boolx16.bitmask(is_s0 | (here == v_s1) | (here == v_s2) | (here == v_s3)) & vein_mask[row_off | rz].to_u32()
             if hit_bits == 0 { continue }
             placed = true
@@ -539,7 +544,7 @@ fn vein_std(state: u16, size: i32, off: u64, mut s: bloodseed.scene.Scene, mut r
         }
     }
     if y_dirty == 0 { return false }
-    if keeps_heights(state) { return write_vein(state, vx_base, vy_base, vz_base, y_dirty, vein_mask, mut s.blocks[s.from..s.from + bloodseed.scene.WORLD], mut s.changes) }
+    if keeps_heights(state) { return write_vein(state, vx_base, vy_base, vz_base, y_dirty, vein_mask, s.track, mut s.blocks[s.from..s.from + bloodseed.scene.WORLD], mut s.changes) }
     write_vein_slow(state, vx_base, vy_base, vz_base, y_dirty, vein_mask, mut s)
 }
 
@@ -687,7 +692,7 @@ pub fn swap(from: u16, to: u16, mut s: bloodseed.scene.Scene, x: i64, y: i64, z:
         let i = bloodseed.scene.at(x, y, z)
         let idx = s.from + i
         if s.blocks[idx] == from && from != to {
-            if keeps_heights(from) && keeps_heights(to) { s.changes.push((i.to_u32(), from)); s.blocks[idx] = to } else { s.set(x, y, z, to) }
+            if keeps_heights(from) && keeps_heights(to) { if s.track { s.changes.push((i.to_u32(), from)) }; s.blocks[idx] = to } else { s.set(x, y, z, to) }
         }
     }
     true

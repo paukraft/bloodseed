@@ -42,8 +42,8 @@ fn thing(k: u16) -> Thing {
     }
 }
 
-/// A structure, where it starts, and how far it reaches.
-struct Standing { kind: bloodseed.places.Kind, x: i64, z: i64, box: bloodseed.pieces.Box, what: bloodseed.structures.Structure }
+/// A structure, where it starts, how far it reaches, and its precomputed footing (villages/outposts only).
+struct Standing { kind: bloodseed.places.Kind, x: i64, z: i64, box: bloodseed.pieces.Box, what: bloodseed.structures.Structure, footing: Option<bloodseed.footing.Footing> }
 
 /// How many chunks a structure can reach, counted from its start.
 const FAR: i64 = 8
@@ -52,7 +52,8 @@ const STRIP: i64 = 6
 /// Rows of chunks whose biomes are made at once.
 const AHEAD: i64 = 5 * STRIP
 
-/// The number of villages in `bloodseed.places.KINDS`.
+/// Indices of outposts and villages in `bloodseed.places.KINDS`.
+const OUTPOST: u64 = 2
 const VILLAGE: u64 = 12
 
 /// Makes areas of one world.
@@ -62,20 +63,28 @@ pub struct Maker {
     scene: bloodseed.scene.Scene
     chunk: bloodseed.chunk.Chunk
     standing: Vec<Standing>
+    kind_range: [(u64, u64); 14]
+    out_blocks: Vec<u16>, out_top: u64
+    kept_a: Vec<bloodseed.scene.Kept>, kept_b: Vec<bloodseed.scene.Kept>
 }
 
 /// `jar` is the game itself, for structures that follow its plans. Without it those are left out.
 pub fn Maker.new(seed: u64, move jar: Option<bloodseed.templates.Jar>) -> Maker fails { bloodseed.version.UnknownLayer, bloodseed.templates.NotTheGame } {
     let placer = bloodseed.place.Placer.new()
     let plans: Option<bloodseed.templates.Jar> = if move jar is .Some(j) { placer.load_fossils(mut j)?; .Some(move j) } else { .None }
+    let scene = bloodseed.scene.Scene.new()
+    scene.track = false
     Maker {
         builder: bloodseed.structures.Builder.new(seed, plans)?, placer
-        scene: bloodseed.scene.Scene.new(), chunk: bloodseed.chunk.Chunk.new(), standing: []
+        scene, chunk: bloodseed.chunk.Chunk.new(), standing: [], kind_range: [(0, 0); 14]
+        out_blocks: Vec.filled(65536, bloodseed.scene.AIR), out_top: 0, kept_a: [], kept_b: []
     }
 }
 
-/// Goes on with another world.
-pub fn Maker.enter(mut m: Maker, seed: u64) fails { bloodseed.version.UnknownLayer } { m.builder.enter(seed)? }
+/// Goes on with another world, reusing all scene, terrain, biome and template buffers.
+pub fn Maker.enter(mut m: Maker, seed: u64) fails { bloodseed.version.UnknownLayer } {
+    m.builder.enter(seed)?; m.scene.seed = seed; m.standing.clear()
+}
 
 /// Makes `w` by `h` chunks from chunk (`x0`, `z0`) on, and gives each to `each` as soon as it is finished, with its place and its
 /// blocks: 65,536 states of `bloodseed.states`, 256 layers from the bottom, each row by row from north to south.
@@ -83,22 +92,29 @@ pub fn Maker.make(mut m: Maker, x0: i64, z0: i64, w: i64, h: i64, wanted: Wanted
     let (x1, z1) = (x0 + w, z0 + h)
     m.scene.seed = m.builder.seed()
     m.lay_out(x0 - 2, z0 - 2, x1 + 1, z1 + 1, wanted)?
-    let blocks: Vec<u16> = Vec.filled(65536, 0)
-    // The last two columns of a strip, row by row. The next strip goes on with them.
-    let kept: Vec<bloodseed.scene.Kept> = []
+    // Two reusable pools for the last two columns of a strip, swapped between strips.
+    let use_a = true
     let from = x0 - 1
     while from <= x1 {
-        let (before, last) = (kept, from + STRIP > x1)
-        kept = []
+        let (last, kept_n) = (from + STRIP > x1, 0u64)
         let row = z0 - 2
         while row < z1 {
-            if (row - z0 + 2) % AHEAD == 0 { m.builder.heights.world.ground.look_ahead(from - 1, row, bloodseed.scene.CHUNKS.to_u64(), AHEAD.to_u64() + 2) }
+            if (row - z0 + 2) % AHEAD == 0 {
+                let lx0 = if from > x0 - 1 { from + 1 } else { from - 1 }
+                let lx1 = std.num.min(from - 1 + bloodseed.scene.CHUNKS - 1, x1 + 1)
+                let lz0 = if row == z0 - 2 { row } else { row + 2 }
+                let lz1 = std.num.min(row + AHEAD + 1, z1 + 1)
+                if lx0 <= lx1 && lz0 <= lz1 { m.builder.heights.world.ground.look_ahead(lx0, lz0, (lx1 - lx0 + 1).to_u64(), (lz1 - lz0 + 1).to_u64()) }
+            }
             for j in (if row == z0 - 2 { 0i64 } else { 2i64 })..bloodseed.scene.CHUNKS {
                 if row + j > z1 + 1 { break }
                 for i in 0..bloodseed.scene.CHUNKS {
                     let (x, z) = (from - 1 + i, row + j)
                     if x > x1 + 1 { break }
-                    if i < 2 && from > x0 - 1 { m.scene.put_back(i, j, before[((z - z0 + 2) * 2 + i).to_u64()]) } else { m.ground(x, z, i, j) }
+                    if i < 2 && from > x0 - 1 {
+                        let k = ((z - z0 + 2) * 2 + i).to_u64()
+                        if use_a { m.scene.put_back(i, j, m.kept_b[k]) } else { m.scene.put_back(i, j, m.kept_a[k]) }
+                    } else { m.ground(x, z, i, j) }
                 }
             }
             for j in 1..=STRIP { for i in 1..=STRIP {
@@ -113,39 +129,63 @@ pub fn Maker.make(mut m: Maker, x0: i64, z0: i64, w: i64, h: i64, wanted: Wanted
                 for i in 0..STRIP {
                     let (x, z) = (from - 1 + i, row + j)
                     if x < x0 || x >= x1 || z < z0 || z >= z1 { continue }
-                    m.scene.copy_out(i, j, mut blocks)
-                    each(x, z, blocks)
+                    m.out_top = m.scene.copy_out_above(i, j, mut m.out_blocks, m.out_top)
+                    each(x, z, m.out_blocks)
                 }
-                if !last { for i in STRIP..STRIP + 2 { kept.push(m.scene.keep(i, j)) } }
+                if !last {
+                    for i in STRIP..STRIP + 2 {
+                        if use_a {
+                            if kept_n >= m.kept_a.len() { m.kept_a.push(bloodseed.scene.Kept.new()) }
+                            m.scene.keep_into(i, j, mut m.kept_a[kept_n])
+                        } else {
+                            if kept_n >= m.kept_b.len() { m.kept_b.push(bloodseed.scene.Kept.new()) }
+                            m.scene.keep_into(i, j, mut m.kept_b[kept_n])
+                        }
+                        kept_n += 1
+                    }
+                }
             }
             m.scene.advance()
             row += STRIP
         }
+        use_a = !use_a
         from += STRIP
     }
+}
+
+/// Maximum chunk reach from a structure's start chunk, used to narrow `lay_out` searches.
+fn kind_far(k: bloodseed.places.Kind) -> i64 {
+    match k { .BuriedTreasure | .SwampHut | .JungleTemple => 0, .DesertTemple => 1, .Igloo | .Shipwreck | .RuinedPortal => 2, .OceanRuin | .Monument => 3, .Outpost => 5, .Mansion => 6, _ => FAR }
 }
 
 /// Finds and lays out all structures that can reach into a rectangle of chunks.
 fn Maker.lay_out(mut m: Maker, x0: i64, z0: i64, x1: i64, z1: i64, wanted: Wanted) fails { bloodseed.templates.NotTheGame } {
     m.standing.clear()
     for n in 0..14u64 {
-        if !wanted.kinds[n] { continue }
-        let kind = bloodseed.places.KINDS[n]
-        for (x, z) in m.builder.places.within(kind, x0 - FAR, z0 - FAR, x1 + FAR, z1 + FAR) {
-            let what = m.builder.make(kind, x, z)?
-            let .Some(box) = what.reach() else { continue }
-            m.standing.push(Standing { kind, x, z, box, what })
+        let from = m.standing.len()
+        if wanted.kinds[n] {
+            let (kind, far) = (bloodseed.places.KINDS[n], kind_far(bloodseed.places.KINDS[n]))
+            for (x, z) in m.builder.places.within(kind, x0 - far, z0 - far, x1 + far, z1 + far) {
+                let what = m.builder.make(kind, x, z)?
+                let .Some(box) = what.reach() else { continue }
+                if box.x1 < x0 * 16 || box.x0 > x1 * 16 + 15 || box.z1 < z0 * 16 || box.z0 > z1 * 16 + 15 { continue }
+                let footing = what.footing()
+                m.standing.push(Standing { kind, x, z, box, what, footing })
+            }
         }
+        m.kind_range[n] = (from, m.standing.len())
     }
 }
 
-/// The structures of a kind that reach into a chunk. The game keeps them in a hash table with 32 places, so they come in its order.
+/// The structures of kind `ki` that reach into a chunk, in the order of the game's 32-slot hash table.
 @overflow(wrap)
-fn Maker.here(m: Maker, kind: bloodseed.places.Kind, x: i64, z: i64) -> Vec<u64> {
+fn Maker.here(m: Maker, ki: u64, x: i64, z: i64) -> Vec<u64> {
+    let (lo, hi) = m.kind_range[ki]
+    if lo == hi { return [] }
     let found: Vec<u64> = []
-    for n in 0..m.standing.len() {
+    for n in lo..hi {
         let s = m.standing[n]
-        if s.kind != kind || std.i64.abs(s.x - x) > FAR || std.i64.abs(s.z - z) > FAR { continue }
+        if std.i64.abs(s.x - x) > FAR || std.i64.abs(s.z - z) > FAR { continue }
         if s.box.x1 < x * 16 || s.box.x0 > x * 16 + 15 || s.box.z1 < z * 16 || s.box.z0 > z * 16 + 15 { continue }
         found.push(n)
     }
@@ -166,26 +206,32 @@ fn Maker.here(m: Maker, kind: bloodseed.places.Kind, x: i64, z: i64) -> Vec<u64>
 
 /// Makes the ground of a chunk, levelled for the villages and outposts near it, and puts it into the field.
 fn Maker.ground(mut m: Maker, x: i64, z: i64, i: i64, j: i64) {
-    let footings: Vec<bloodseed.footing.Footing> = []
-    for kind in [bloodseed.places.Kind.Outpost, .Village] { for n in m.here(kind, x, z) { if m.standing[n].what.footing() is .Some(f) { footings.push(f.clone()) } } }
-    m.builder.heights.world.ground.footings = footings
+    m.builder.heights.world.ground.footings.clear()
+    for ki in [OUTPOST, VILLAGE] {
+        let (lo, hi) = m.kind_range[ki]
+        if lo == hi { continue }
+        for n in m.here(ki, x, z) { if m.standing[n].footing is .Some(f) { m.builder.heights.world.ground.footings.push(f.clone()) } }
+    }
     m.builder.heights.world.fill(x, z, .Open, mut m.chunk)
-    m.builder.heights.world.ground.footings = []
+    m.builder.heights.world.ground.footings.clear()
     m.scene.load(i, j, m.builder.heights.world, m.chunk)
 }
 
 /// Places all that is wanted in the middle chunk: in each step the structures first, then the rest.
+@overflow(wrap)
 fn Maker.fill(mut m: Maker, wanted: Wanted) fails { bloodseed.templates.NotTheGame } {
     let (from, to) = bloodseed.plans.of(m.scene.chunk_biome())
     let at = from
-    m.scene.village = wanted.kinds[VILLAGE] && m.here(.Village, m.scene.cx, m.scene.cz).len() > 0
+    let (vx0, vx1) = m.kind_range[VILLAGE]
+    m.scene.village = vx0 < vx1 && m.here(VILLAGE, m.scene.cx, m.scene.cz).len() > 0
     for step in 0..10u64 {
-        for n in 0..14u64 {
-            let (s, k) = bloodseed.places.KINDS[n].turn()
-            if s != step || !wanted.kinds[n] { continue }
-            let all = m.here(bloodseed.places.KINDS[n], m.scene.cx, m.scene.cz)
+        let (k0, k1): (u64, u64) = match step { 3 => (0, 2), 4 => (2, 13), 5 => (13, 14), _ => (0, 0) }
+        for n in k0..k1 {
+            if m.kind_range[n].0 == m.kind_range[n].1 { continue }
+            let all = m.here(n, m.scene.cx, m.scene.cz)
             if all.len() == 0 { continue }
-            let r = bloodseed.pieces.block_random(m.scene.seed, m.scene.cx, m.scene.cz, k, step)
+            let (_, k) = bloodseed.places.KINDS[n].turn()
+            let r = bloodseed.java_random.Random.new(m.scene.deco_seed() + k + 10000 * step)
             for a in all { m.builder.build(mut m.standing[a].what, mut m.scene, mut r)? }
         }
         while at < to && bloodseed.plans.ORDER[at].step.to_u64() == step {

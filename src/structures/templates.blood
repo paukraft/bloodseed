@@ -127,50 +127,111 @@ pub fn Jar.plan(mut j: Jar, name: str) -> view Template fails { NotTheGame } {
     t
 }
 
+fn Reader.skip_bytes(mut r: Reader, n: u64) fails { NotTheGame } {
+    if r.at + n > r.data.len() { fail NotTheGame { message: "a plan ends too early" } }; r.at += n
+}
+
+fn Reader.skip(mut r: Reader, kind: u64) fails { NotTheGame } {
+    match kind {
+        1 => r.skip_bytes(1)?, 2 => r.skip_bytes(2)?, 3 | 5 => r.skip_bytes(4)?, 4 | 6 => r.skip_bytes(8)?
+        7 => r.skip_bytes(r.big(4)?)?, 8 => r.skip_bytes(r.big(2)?)?
+        9 => { let (inner, n) = (r.big(1)?, r.big(4)?); for _ in 0..n { r.skip(inner)? } }
+        10 => loop { let inner = r.big(1)?; if inner == 0 { break }; r.skip_bytes(r.big(2)?)?; r.skip(inner)? }
+        11 => r.skip_bytes(r.big(4)? * 4)?, 12 => r.skip_bytes(r.big(4)? * 8)?
+        _ => fail NotTheGame { message: "a plan has an unknown kind of data" }
+    }
+}
+
+fn Reader.key_id(mut r: Reader, names: [str]) -> u64 fails { NotTheGame } {
+    let (n, a) = (r.big(2)?, r.at)
+    r.skip_bytes(n)?
+    let s = std.text.from_utf8_slice(r.data[a..a + n]) catch { _ => fail NotTheGame { message: "a name is not text" } }
+    for i in 0..names.len() { if s == names[i] { return i } }
+    names.len()
+}
+
+@overflow(wrap)
+fn Reader.read_i32(mut r: Reader) -> i64 fails { NotTheGame } { (r.big(4)? << 32).to_i64() >> 32 }
+
+fn Reader.read_vec3(mut r: Reader) -> (i64, i64, i64) fails { NotTheGame } {
+    let (inner, n, a, b, c) = (r.big(1)?, r.big(4)?, 0i64, 0i64, 0i64)
+    for i in 0..n { let v = if inner == 3 { r.read_i32()? } else { r.skip(inner)?; 0 }; if i == 0 { a = v } else if i == 1 { b = v } else if i == 2 { c = v } }
+    (a, b, c)
+}
+
+fn Reader.read_palette(mut r: Reader, plan_name: str) -> Vec<u16> fails { NotTheGame } {
+    let (_, count) = (r.big(1)?, r.big(4)?)
+    let states: Vec<u16> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let (full, props): (str, Vec<(str, str)>) = ("", [])
+        loop {
+            let inner = r.big(1)?
+            if inner == 0 { break }
+            match r.key_id(["Name", "Properties"])? {
+                0 => if inner == 8 { full = r.text()? } else { r.skip(inner)? }
+                1 => if inner == 10 {
+                    loop { let k = r.big(1)?; if k == 0 { break }; let pn = r.text()?; if k == 8 { props.push((pn, r.text()?)) } else { r.skip(k)? } }
+                } else { r.skip(inner)? }
+                _ => r.skip(inner)?
+            }
+        }
+        let .Some(state) = bloodseed.states.find_any(full[10..full.len()].clone(), props) else { fail NotTheGame { message: "$plan_name has an unknown block $full" } }
+        states.push(state)
+    }
+    states
+}
+
+fn Reader.read_blocks(mut r: Reader) -> Vec<(i64, i64, i64, u64, Option<Tag>)> fails { NotTheGame } {
+    let (_, count) = (r.big(1)?, r.big(4)?)
+    let out: Vec<(i64, i64, i64, u64, Option<Tag>)> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let (pos, st, data): ((i64, i64, i64), u64, Option<Tag>) = ((0, 0, 0), 0, .None)
+        loop {
+            let inner = r.big(1)?
+            if inner == 0 { break }
+            match r.key_id(["pos", "state", "nbt"])? {
+                0 => if inner == 9 { pos = r.read_vec3()? } else { r.skip(inner)? }
+                1 => if inner == 3 { st = r.read_i32()?.to_u64() } else { r.skip(inner)? }
+                2 => data = .Some(r.tag(inner)?)
+                _ => r.skip(inner)?
+            }
+        }
+        out.push((pos.0, pos.1, pos.2, st, data))
+    }
+    out
+}
+
 fn Jar.read(j: Jar, name: str) -> Template fails { NotTheGame } {
     let .Some((at, packed, method)) = j.files.lookup("$name.nbt") else { fail NotTheGame { message: name.clone() } }
     let from = at + 30 + low(j.data, at + 26, 2) + low(j.data, at + 28, 2)
     if from + packed > j.data.len() { fail NotTheGame { message: name.clone() } }
     let file: Vec<u8> = if method == 0 { [b for b in j.data[from..from + packed]] } else { std.compress.deflate.inflate_raw(j.data[from..from + packed], 1 << 26) catch { _ => fail NotTheGame { message: name.clone() } } }
     let r = Reader { data: std.compress.gzip.decompress(file, 1 << 26) catch { _ => fail NotTheGame { message: name.clone() } }, at: 0 }
-    let kind = r.big(1)?
-    let _ = r.text()?
-    let root = r.tag(kind)?
-    let size = numbers(root.list("size"))
-    let looks: Vec<Vec<Block>> = []
-    let many = root.list("palettes")
-    let palettes: Vec<Vec<Tag>> = if many.len() == 0 { [root.list("palette")] } else { [match p { .List(all) => all.clone(), _ => [] } for p in many] }
-    for p in palettes {
-        let states: Vec<u16> = []
-        for s in p {
-            let props: Vec<(str, str)> = []
-            if s.field("Properties") is .Some(all) { if all is .Fields(list) { for (n, v) in list { if v is .Text(t) { props.push((n.clone(), t.clone())) } } } }
-            let full = s.text("Name")
-            let .Some(state) = bloodseed.states.find_any(full[10..full.len()].clone(), props) else { fail NotTheGame { message: "$name has an unknown block $full" } }
-            states.push(state)
+    if r.big(1)? != 10 { fail NotTheGame { message: "a plan is not a compound" } }
+    let _ = r.key_id([])?
+    let (size, palettes, raw_blocks): ((i64, i64, i64), Vec<Vec<u16>>, Vec<(i64, i64, i64, u64, Option<Tag>)>) = ((0, 0, 0), [], [])
+    loop {
+        let inner = r.big(1)?
+        if inner == 0 { break }
+        match r.key_id(["size", "palette", "palettes", "blocks"])? {
+            0 => if inner == 9 { size = r.read_vec3()? } else { r.skip(inner)? }
+            1 => if inner == 9 { palettes.push(r.read_palette(name)?) } else { r.skip(inner)? }
+            2 => if inner == 9 { let (_, n) = (r.big(1)?, r.big(4)?); for _ in 0..n { palettes.push(r.read_palette(name)?) } } else { r.skip(inner)? }
+            3 => if inner == 9 { raw_blocks = r.read_blocks()? } else { r.skip(inner)? }
+            _ => r.skip(inner)?
+        }
+    }
+    let looks: Vec<Vec<Block>> = Vec.with_capacity(palettes.len())
+    for pi in 0..palettes.len() {
+        let last_pal = pi + 1 == palettes.len()
+        let all: Vec<Block> = Vec.with_capacity(raw_blocks.len())
+        for bi in 0..raw_blocks.len() {
+            let data = if last_pal { std.mem.take(mut raw_blocks[bi].4) } else { raw_blocks[bi].4.clone() }
+            all.push(Block { x: raw_blocks[bi].0, y: raw_blocks[bi].1, z: raw_blocks[bi].2, state: palettes[pi][raw_blocks[bi].3], data })
         }
         // The game places full blocks first, then those that need others to hold on to, then those with data.
-        let (full, loose, rich): (Vec<Block>, Vec<Block>, Vec<Block>) = ([], [], [])
-        for b in root.list("blocks") {
-            let at = numbers(b.list("pos"))
-            let state = states[b.number("state").to_u64()]
-            let data = b.field("nbt")
-            let rich_one = data.is_some()
-            let block = Block { x: at.0, y: at.1, z: at.2, state, data }
-            if rich_one { rich.push(block) } else if bloodseed.states.is(state, bloodseed.states.FULL_BLOCK) { full.push(block) } else { loose.push(block) }
-        }
-        let all: Vec<Block> = []
-        for part in [full, loose, rich] {
-            let sorted = part.clone()
-            sorted.sort_by_key({ b => b.y << 40 | b.x << 20 | b.z })
-            for b in sorted { all.push(b.clone()) }
-        }
+        all.sort_by_key({ b => ((if b.data.is_some() { 2i64 } else if bloodseed.states.is(b.state, bloodseed.states.FULL_BLOCK) { 0i64 } else { 1i64 }) << 50) | (b.y << 40) | (b.x << 20) | b.z })
         looks.push(all)
     }
     Template { size, looks }
-}
-
-fn numbers(list: Vec<Tag>) -> (i64, i64, i64) {
-    let n = [if t is .Number(v) { v } else { 0 } for t in list]
-    if n.len() < 3 { (0, 0, 0) } else { (n[0], n[1], n[2]) }
 }

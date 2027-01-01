@@ -151,11 +151,17 @@ pub struct Entry { pub step: u8, pub place: u8, pub plan: u16 }
 @inline
 pub fn plan(k: u16) -> Plan { PLANS[k.to_u64()] }
 
-/// Where the list of a biome starts in `ORDER`, and where it ends. It has the order of the game.
-pub fn of(biome: u8) -> (u64, u64) {
-    for (b, k) in LISTS { if b == biome { return (STARTS[k.to_u64()].to_u64(), STARTS[k.to_u64() + 1].to_u64()) } }
-    (0, 0)
+const OF_BIOME: [(u16, u16); 256] = make_of_biome()
+
+fn make_of_biome() -> [(u16, u16); 256] {
+    let out: [(u16, u16); 256] = [(0, 0); 256]
+    for (b, k) in LISTS { out[b.to_u64()] = (STARTS[k.to_u64()], STARTS[k.to_u64() + 1]) }
+    out
 }
+
+/// Where the list of a biome starts in `ORDER`, and where it ends. It has the order of the game.
+@inline(always)
+pub fn of(biome: u8) -> (u64, u64) { let (a, b) = OF_BIOME[biome.to_u64()]; (a.to_u64(), b.to_u64()) }
 
 const PLANS: [Plan; 141] = [
     Plan { steps: 1, at: [.WaterLake { one_in: 4 }, .Square, .Square, .Square, .Square], make: .Lake { state: bloodseed.states.of("water[level=0]") } }
