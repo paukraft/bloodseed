@@ -50,3 +50,19 @@ build/bloodseed outline 1159896197474961166 --shape shapes/germany.png --x 11235
 ```
 
 One machine gets there too, only a little less close: `build/bloodseed shape shapes/germany.png --draw germany.png`.
+
+## A logo
+
+![The logo of boat.dev, and three islands in its shape, in the colours of the logo and as a biome map](boat.png)
+
+| | Seed (Java 1.16.5) | Middle x | Middle z | Width |
+|---|---|---|---|---|
+| [boat.dev](https://boat.dev) | `-7039075328590441024` | 17068820 | 17742573 | 377 |
+
+Two sails and a hull, small enough to see from the air: `/tp 17068820 200 17742573`. 200 machines with 8 threads found 14.7 million
+such seeds in ten minutes, and we picked this one by eye from the best 110. Land and water are the same in cubiomes.
+
+```sh
+build/bloodseed render -7039075328590441024 -o boat.png --game 1.16.5 --layer full:4 --x 17068820 --z 17742573 --size 125 --pixels 8
+build/bloodseed picture shapes/boat.png --ink islets --cells 16 --from 21 --to 29 --gap 8 --draw boats.png      # find your own
+```

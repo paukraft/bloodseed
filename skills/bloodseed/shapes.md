@@ -20,7 +20,8 @@ What we learned by finding a smiley, a boat, five countries and Earth. Read it b
 
 `shape`: any outline in black and white, such as `shapes/germany.png`. Leave out far islands that are small.
 
-`islets`: give it the logo as it is, black on white. It picks the cells by itself, for every place anew.
+`islets`: give it the logo as it is, black on white. It picks the cells by itself, for every place anew. Letters are
+pixel art in `shapes/letters/`, one square for each cell.
 
 - `--gap` widens the thin gaps, in pixels of the picture on each side. Between pieces a tenth of the width is good,
   less grows together.
@@ -32,7 +33,7 @@ What we learned by finding a smiley, a boat, five countries and Earth. Read it b
     bloodseed picture shapes/boat.png --ink islets --cells 16 --from 21 --to 29 --gap 8 --draw found.png
 
 Why it works: the low 26 bits of a seed and the place decide how every cell grows into a coast, before any land is there.
-Trying a coast takes a microsecond, solving for the upper bits a thousand times as long. So `fit.blood` looks at about a
+Trying a coast takes a microsecond, solving for the upper bits a thousand times as long. So `src/pictures/fit.blood` looks at about a
 million coasts a second and thread, changes the cells until each follows the picture, and only the best are solved. An earlier
 version had one fixed pattern and took any coast. Its boats were blobs, and 100 machines found 156 in ten minutes. Now
 one machine with 8 threads finds about a hundred a second.
@@ -40,9 +41,9 @@ one machine with 8 threads finds about a hundred a second.
 ## How long
 
 More time helps less and less. Five countries with an earlier version of the score, share of what 19 machine hours reach:
-1 minute 73 to 93 %, on average 88 %, 15 minutes 93 %, 1 hour 95 %, 3 hours 97 %. `--flat 0.5` stops when one more minute would bring less than
-half a percent. Start with a minute and look. If the picture is wrong, change the
-picture or the score, not the number of machines.
+1 minute 73 to 93 %, on average 88 %, 15 minutes 93 %, 1 hour 95 %, 3 hours 97 %. `--flat 0.5`
+stops when one more minute would bring less than half a percent. Start with a minute and look. If the picture is wrong,
+change the picture or the score, not the number of machines.
 
 ## A score is not a look
 
