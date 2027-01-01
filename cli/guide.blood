@@ -4,13 +4,15 @@ namespace bloodseed.cli
 struct Topic { name: str, about: str, text: str }
 
 const TOPICS: [Topic; 8] = [
-    Topic { name: "overview", about: "what it does, first steps, limits", text: r#"bloodseed finds Minecraft Java seeds by their biome map, for Beta 1.8 to 1.17.
+    Topic { name: "overview", about: "what it does, first steps, limits", text: r#"bloodseed makes whole worlds of Minecraft Java 1.16.5, block by block, and finds seeds by their biome map,
+for Beta 1.8 to 1.17.
 
-It does not try seeds one by one. Biomes come from random draws, and the solver computes which seeds
+The search does not try seeds one by one. Biomes come from random draws, and the solver computes which seeds
 have the draws you want. What a draw cannot say is checked on the exact map.
 
   bloodseed find --mushroom 0,0 --land 1,0          seeds with a mushroom island at the origin
   bloodseed find --snow 0,0 --snow 1,0 --draw a.png  the same for snow, with pictures
+  bloodseed blocks SEED -o world.png                 a piece of a 1.16.5 world in 3D, every block
   bloodseed render SEED -o map.png --game 1.6.4      one map
   bloodseed picture logo.png                         a place that looks like a picture
   bloodseed bench                                    the speed of this machine

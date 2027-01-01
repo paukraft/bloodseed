@@ -732,13 +732,6 @@ fn scan_chunk_stone_core(blocks: [u8], hi_hint: u64, mut first_stone: [u8; 256])
     (no_stone, ov, nst, top_y, min_air_y)
 }
 
-/// Finds `first_stone`, `no_stone`, `overhang` (air below stone) and `non_stone` (any non-stone below stone).
-@overflow(wrap)
-pub fn scan_chunk_stone(blocks: [u8], mut first_stone: [u8; 256]) -> ([u64; 4], [u64; 4], [u64; 4]) requires blocks.len() >= 65536 {
-    let (ns, ov, nst, _, _) = scan_chunk_stone_core(blocks, 256, mut first_stone)
-    (ns, ov, nst)
-}
-
 /// Finds the height of the highest non-air block in column `at`, searching down from `top_y`.
 @inline(always) @overflow(wrap)
 fn col_top_from(blocks: [u8], at: u64, top_y: u64) -> u64 requires at < 256 && blocks.len() >= 65536 {

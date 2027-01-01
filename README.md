@@ -1,31 +1,33 @@
 ![bloodseed, spelled by nine islands, next to an island in the shape of a drop of blood](docs/header.png)
 
 <p align="center">
-  <b>Minecraft's world generation, rebuilt in <a href="https://blood-lang.org">Blood</a>. Search every seed for anything in the world.</b><br>
-  For people and their agents.
+  <b>Minecraft's world generation, rebuilt in <a href="https://blood-lang.org">Blood</a>. 35 times as fast, and not one block differs.</b><br>
+  Make whole worlds, or search every seed for what you want. For people and their agents.
 </p>
 
 <p align="center">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-8c1019"></a>
-  <img alt="Minecraft Java Beta 1.8 to 1.17" src="https://img.shields.io/badge/Minecraft_Java-Beta_1.8_to_1.17-8c1019">
+  <img alt="Whole worlds: Minecraft Java 1.16.5" src="https://img.shields.io/badge/whole_worlds-Java_1.16.5-8c1019">
+  <img alt="Biome maps: Minecraft Java Beta 1.8 to 1.17" src="https://img.shields.io/badge/biome_maps-Java_Beta_1.8_to_1.17-8c1019">
   <img alt="Linux x86-64" src="https://img.shields.io/badge/platform-Linux_x86--64-8c1019">
 </p>
 
-- **The generator**: exact biome maps for Java Beta 1.8 to 1.17, several times faster than cubiomes.
-- **The worlds**: every block of Java 1.16.5, with caves, ores, trees, villages and all other structures. About 35 times as fast
-  as the game, and not one block differs.
-- **The solver**: says which seeds have what you want, without trying them one by one. It can go through all 18 quintillion
+- **Whole worlds**: every block of the Java 1.16.5 Overworld, with caves, ores, trees, villages and all other structures. Only need
+  a part? Switch off the rest.
+- **Biome maps**: exact for Java Beta 1.8 to 1.17, several times faster than cubiomes.
+- **The solver**: says which seeds have the biomes you want, without trying them one by one. It can go through all 18 quintillion
   in under 3 minutes on 8 threads.
 - **Your own search**: say what must be there and score the rest in a short Blood file. Threads, machines and the list of the
   best are done for you.
-- **Ready-made searches**: islands, snow and biomes, or land in the shape of a country, a logo or your name.
 
-Every letter up there is a real island in a real Minecraft world, and so is the drop. bloodseed found them, we only
-cropped and coloured them. So are these. [Seeds and places](docs/finds.md).
+<p>
+  <img alt="A village on a coast, cut out of a Minecraft world with the stone and ores below" src="docs/village.png" width="49%">
+  <img alt="A woodland mansion in its dark forest" src="docs/mansion.png" width="49%">
+  <img alt="A mineshaft, caves, lava and ores, with the ground made of glass" src="docs/caves.png" width="49%">
+  <img alt="A jungle with its temple" src="docs/jungle.png" width="49%">
+</p>
 
-![Islands in the shape of the United States, Germany, India, France and Poland](docs/countries.png)
-
-<sub>Each from one minute on 100 machines, picked by eye. The outlines are drawn on top.</sub>
+<sub>Made and drawn by bloodseed. The game was not running.</sub>
 
 ## Quickstart
 
@@ -37,26 +39,21 @@ export PATH="$HOME/.blood/bin:$PATH"
 git clone https://github.com/paukraft/bloodseed && cd bloodseed
 BLOOD_CPU=x86-64-v4 blood build -o build/bloodseed   # no AVX-512? Leave BLOOD_CPU out
 
-build/bloodseed find --mushroom 0,0 --land 1,0 --draw found.png
+build/bloodseed blocks 373 --caves -o caves.png                  # caves and ores, as if the ground were glass
+build/bloodseed find --mushroom 0,0 --land 1,0 --draw found.png  # seeds with a mushroom island at the origin
 ```
 
-## Whole worlds
-
-<p>
-  <img alt="A village on a coast, cut out of a Minecraft world with the stone and ores below" src="docs/village.png" width="49%">
-  <img alt="A woodland mansion in its dark forest" src="docs/mansion.png" width="49%">
-  <img alt="A mineshaft, caves, lava and ores, with the ground made of glass" src="docs/caves.png" width="49%">
-  <img alt="A jungle with its temple" src="docs/jungle.png" width="49%">
-</p>
+Villages, mansions, ships and ruins follow building plans that belong to Mojang. bloodseed reads them from your own copy of the
+game. This gets one from Mojang, and then the village from above:
 
 ```sh
-export BLOODSEED_JAR=~/1.16.5.jar   # your own copy of the game, for villages, mansions, ships and ruins
+blood run --release bloodseed.prove.main -- fetch server jars 1.16.5
+export BLOODSEED_JAR=$PWD/jars/1.16.5.jar
 build/bloodseed blocks 6181274854275483291 --x -35988 --z -62452 --chunks 10 --pixels 7.5 -o village.png
-build/bloodseed blocks -5704782736957150702 --x -3000 --z 3176 --chunks 10 --caves -o caves.png
 ```
 
-You say what is made: only the ground, only ores, one kind of structure, or everything. In your own code you get every block and
-can search for anything, such as the world with [the most diamonds lying open in its caves](examples/diamonds.blood).
+In your own code you get every block and can search for anything, such as the world with
+[the most diamonds lying open in its caves](examples/diamonds.blood).
 
 ## Benchmarks
 
@@ -74,8 +71,18 @@ can search for anything, such as the world with [the most diamonds lying open in
 only biomes. The finished chunk is the median of five rounds on another, shared machine, with a game that only makes chunks and does not light or save them. Without AVX-512 bloodseed is still 2 to 4 times faster than cubiomes, and goes
 through all seeds in 218 s. <a href="bench/README.md">Every number, the method, and how to run it yourself</a>.</sub>
 
-**Exact:** 529 million map cells in 15 versions compared with Mojang's own code. None differ. Of whole worlds 624 million
-blocks in 70 places, none differ either. [Check it](truth/README.md).
+**Exact:** 1.6 billion blocks in 150 places and 529 million cells of biome maps in 15 versions, compared with Mojang's own code.
+None differ. On a running server 99.96 % of the blocks match, because there water has begun to flow and chunks come in another
+order. [Check it](truth/README.md).
+
+## Land in any shape
+
+Every letter at the top is a real island in a real Minecraft world, and so is the drop. bloodseed found them, we only
+cropped and coloured them. So are these. [Seeds and places](docs/finds.md).
+
+![Islands in the shape of the United States, Germany, India, France and Poland](docs/countries.png)
+
+<sub>Each from one minute on 100 machines, picked by eye. The outlines are drawn on top.</sub>
 
 ## Your own search
 
@@ -121,8 +128,8 @@ Agents start with [SKILL.md](skills/bloodseed/SKILL.md). Before you search a sha
 
 ## Limits
 
-Blocks for 1.16.5 only, and only the Overworld. The fast solver looks at biomes, blocks are made world by world. No spawn point, no
-1.18 or later, no large biomes worlds.
+Whole worlds are those of 1.16.5, and only the Overworld: no Nether, no End, no mobs, no contents of chests. The solver looks at
+biomes, blocks are made world by world. No spawn point, no 1.18 or later, no large biomes worlds.
 [How it works, and all limits](docs/how-it-works.md).
 
 ## Contributing

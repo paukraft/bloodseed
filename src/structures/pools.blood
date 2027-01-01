@@ -35,7 +35,6 @@ pub struct Entry { pub weight: u16, pub element: Element }
 pub struct Pool { pub fallback: u16, pub rigid: bool, pub first: u16, pub count: u16, pub total: u16 }
 
 /// Expanded pool entries packed as `(rigid << 15) | entry_index`, indexed via `POOL_OFFSETS`.
-pub const EXPANDED_COUNT: u64 = 2964
 pub const POOL_OFFSETS: [u16; 66] = make_offsets()
 pub const POOL_ITEMS: [u16; 2964] = make_items()
 
@@ -64,7 +63,6 @@ fn make_items() -> [u16; 2964] {
     out
 }
 
-pub const PLAN_COUNT: u64 = 487
 pub const POOL_COUNT: u64 = 66
 pub const EMPTY: u16 = 0
 pub const OUTPOST_START: u16 = 1

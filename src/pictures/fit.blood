@@ -7,7 +7,6 @@ namespace bloodseed.fit
 
 /// Most rows of a pattern, and of the region that a place offers.
 const ROWS: u64 = 16
-const REGION: u64 = 24
 /// The pattern can lie at so many cells of a place, in both directions.
 const PLAY: u64 = 7
 /// What land counts outside of the figure and in its gaps, where land inside counts one.

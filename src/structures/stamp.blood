@@ -539,19 +539,6 @@ pub fn place_with_heights(t: bloodseed.templates.Template, mut s: bloodseed.scen
     place_core(t, mut s, pos, origin, mut set, mut r, { x, z, top => h.height(x, z, match top { .Floor | .OldFloor => .Floor, _ => .Surface }) })
 }
 
-/// Returns all blocks of `block` in the chosen palette, matching `StructureTemplate.filterBlocks`.
-pub fn filter_blocks(t: bloodseed.templates.Template, pos: (i64, i64, i64), mut set: Settings, block: u16, transformed: bool) -> Vec<bloodseed.templates.Block> {
-    if t.looks.len() == 0 { return [] }
-    let out: Vec<bloodseed.templates.Block> = []
-    for b in t.looks[pick_look(t, pos, mut set)] {
-        if !same_block(b.state, block) { continue }
-        let (wx, wy, wz) = if transformed { world_pos(pos, set, (b.x, b.y, b.z)) } else { (b.x, b.y, b.z) }
-        if set.clip is .Some(clip) { if !clip.has(wx, wy, wz) { continue } }
-        out.push(bloodseed.templates.Block { x: wx, y: wy, z: wz, state: bloodseed.turns.turn(b.state, set.turn), data: b.data.clone() })
-    }
-    out
-}
-
 /// Data-mode structure blocks inside `set.clip`, in template order: `(metadata, x, y, z)`.
 pub fn data_markers(t: bloodseed.templates.Template, pos: (i64, i64, i64), mut set: Settings) -> Vec<(str, i64, i64, i64)> {
     if t.looks.len() == 0 { return [] }

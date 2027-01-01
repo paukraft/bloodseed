@@ -1,6 +1,6 @@
 ---
 name: bloodseed
-description: Find Minecraft Java seeds (Beta 1.8 to 1.17) by their biome map or by their blocks, score worlds with own Blood code, draw maps and 3D pictures of whole 1.16.5 worlds, or search land in the shape of a country, a logo, a face or Earth. Use when someone wants a seed with certain continents, snow, mushroom islands, biomes or shapes.
+description: Make whole Minecraft Java 1.16.5 worlds block by block (terrain, caves, ores, trees, structures) and draw them in 3D, find Java seeds (Beta 1.8 to 1.17) by their biome map or by their blocks, score worlds with own Blood code, or search land in the shape of a country, a logo, a face or Earth. Use when someone wants the blocks of a world without running the game, or a seed with certain continents, snow, mushroom islands, biomes or shapes.
 ---
 
 # bloodseed
