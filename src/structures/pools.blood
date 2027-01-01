@@ -1,0 +1,539 @@
+/// Template pools for Minecraft 1.16.5 villages and pillager outposts, extracted from the game's runtime registry.
+namespace bloodseed.pools
+
+/// Block processor list attached to a pool plan.
+@derive(Copy, Eq)
+pub enum Proc {
+    None, FarmDesert, FarmPlains, FarmSavanna, FarmSnowy, FarmTaiga
+    Moss10, Moss20, Moss70, OutpostRot, StreetPlains, StreetSavanna, StreetSnowyTaiga
+    ZombieDesert, ZombiePlains, ZombieSavanna, ZombieSnowy, ZombieTaiga
+}
+
+/// Feature placed as a village pool element.
+@derive(Copy, Eq)
+pub enum Feature {
+    Cactus, BerryBush, TaigaGrass, PlainsFlower
+    OakTree, PineTree, AcaciaTree, SpruceTree
+    IcePile, PumpkinPile, HayPile, MelonPile, SnowPile
+}
+
+/// One kind of element in a pool.
+@derive(Copy, Eq)
+pub enum Element {
+    Empty
+    /// Index into `PLANS` and its processor list.
+    Plan { plan: u16, proc: Proc }
+    /// Outpost watchtower: `WATCHTOWER` followed by `WATCHTOWER_OVERGROWN` with `Proc.OutpostRot`.
+    Tower
+    Feature { feature: Feature }
+}
+
+@derive(Copy)
+pub struct Entry { pub weight: u16, pub element: Element }
+
+@derive(Copy)
+pub struct Pool { pub fallback: u16, pub rigid: bool, pub first: u16, pub count: u16, pub total: u16 }
+
+/// Expanded pool entries packed as `(rigid << 15) | entry_index`, indexed via `POOL_OFFSETS`.
+pub const EXPANDED_COUNT: u64 = 2964
+pub const POOL_OFFSETS: [u16; 66] = make_offsets()
+pub const POOL_ITEMS: [u16; 2964] = make_items()
+
+fn make_offsets() -> [u16; 66] {
+    let out: [u16; 66] = [0; 66]
+    let at: u16 = 0
+    for i in 0..POOL_COUNT {
+        out[i] = at
+        at += POOLS[i].total
+    }
+    out
+}
+
+fn make_items() -> [u16; 2964] {
+    let out: [u16; 2964] = [0; 2964]
+    let at: u64 = 0
+    for i in 0..POOL_COUNT {
+        let p = POOLS[i]
+        let rbit: u16 = if p.rigid { 0x8000u16 } else { 0u16 }
+        for k in 0..p.count.to_u64() {
+            let code = rbit | (p.first + k.to_u16())
+            let w = ENTRIES[(p.first + k.to_u16()).to_u64()].weight.to_u64()
+            for _ in 0..w { out[at] = code; at += 1 }
+        }
+    }
+    out
+}
+
+pub const PLAN_COUNT: u64 = 487
+pub const POOL_COUNT: u64 = 66
+pub const EMPTY: u16 = 0
+pub const OUTPOST_START: u16 = 1
+pub const PLAINS_START: u16 = 26
+pub const DESERT_START: u16 = 15
+pub const TAIGA_START: u16 = 60
+pub const SNOWY_START: u16 = 49
+pub const SAVANNA_START: u16 = 37
+pub const WATCHTOWER: u16 = 8
+pub const WATCHTOWER_OVERGROWN: u16 = 9
+
+/// All building plan names referenced by village and outpost pools, sorted.
+pub const PLANS: [str; 487] = [
+    "pillager_outpost/base_plate", "pillager_outpost/feature_cage1", "pillager_outpost/feature_cage2", "pillager_outpost/feature_logs"
+    "pillager_outpost/feature_plate", "pillager_outpost/feature_targets", "pillager_outpost/feature_tent1", "pillager_outpost/feature_tent2"
+    "pillager_outpost/watchtower", "pillager_outpost/watchtower_overgrown", "village/common/animals/cat_black", "village/common/animals/cat_british"
+    "village/common/animals/cat_calico", "village/common/animals/cat_jellie", "village/common/animals/cat_persian", "village/common/animals/cat_ragdoll"
+    "village/common/animals/cat_red", "village/common/animals/cat_siamese", "village/common/animals/cat_tabby", "village/common/animals/cat_white"
+    "village/common/animals/cows_1", "village/common/animals/horses_1", "village/common/animals/horses_2", "village/common/animals/horses_3"
+    "village/common/animals/horses_4", "village/common/animals/horses_5", "village/common/animals/pigs_1", "village/common/animals/sheep_1"
+    "village/common/animals/sheep_2", "village/common/iron_golem", "village/common/well_bottom", "village/desert/desert_lamp_1"
+    "village/desert/houses/desert_animal_pen_1", "village/desert/houses/desert_animal_pen_2", "village/desert/houses/desert_armorer_1", "village/desert/houses/desert_butcher_shop_1"
+    "village/desert/houses/desert_cartographer_house_1", "village/desert/houses/desert_farm_1", "village/desert/houses/desert_farm_2", "village/desert/houses/desert_fisher_1"
+    "village/desert/houses/desert_fletcher_house_1", "village/desert/houses/desert_large_farm_1", "village/desert/houses/desert_library_1", "village/desert/houses/desert_mason_1"
+    "village/desert/houses/desert_medium_house_1", "village/desert/houses/desert_medium_house_2", "village/desert/houses/desert_shepherd_house_1", "village/desert/houses/desert_small_house_1"
+    "village/desert/houses/desert_small_house_2", "village/desert/houses/desert_small_house_3", "village/desert/houses/desert_small_house_4", "village/desert/houses/desert_small_house_5"
+    "village/desert/houses/desert_small_house_6", "village/desert/houses/desert_small_house_7", "village/desert/houses/desert_small_house_8", "village/desert/houses/desert_tannery_1"
+    "village/desert/houses/desert_temple_1", "village/desert/houses/desert_temple_2", "village/desert/houses/desert_tool_smith_1", "village/desert/houses/desert_weaponsmith_1"
+    "village/desert/streets/corner_01", "village/desert/streets/corner_02", "village/desert/streets/crossroad_01", "village/desert/streets/crossroad_02"
+    "village/desert/streets/crossroad_03", "village/desert/streets/square_01", "village/desert/streets/square_02", "village/desert/streets/straight_01"
+    "village/desert/streets/straight_02", "village/desert/streets/straight_03", "village/desert/streets/turn_01", "village/desert/terminators/terminator_01"
+    "village/desert/terminators/terminator_02", "village/desert/town_centers/desert_meeting_point_1", "village/desert/town_centers/desert_meeting_point_2", "village/desert/town_centers/desert_meeting_point_3"
+    "village/desert/villagers/baby", "village/desert/villagers/nitwit", "village/desert/villagers/unemployed", "village/desert/zombie/houses/desert_medium_house_1"
+    "village/desert/zombie/houses/desert_medium_house_2", "village/desert/zombie/houses/desert_small_house_1", "village/desert/zombie/houses/desert_small_house_2", "village/desert/zombie/houses/desert_small_house_3"
+    "village/desert/zombie/houses/desert_small_house_4", "village/desert/zombie/houses/desert_small_house_5", "village/desert/zombie/houses/desert_small_house_6", "village/desert/zombie/houses/desert_small_house_7"
+    "village/desert/zombie/houses/desert_small_house_8", "village/desert/zombie/streets/corner_01", "village/desert/zombie/streets/corner_02", "village/desert/zombie/streets/crossroad_01"
+    "village/desert/zombie/streets/crossroad_02", "village/desert/zombie/streets/crossroad_03", "village/desert/zombie/streets/square_01", "village/desert/zombie/streets/square_02"
+    "village/desert/zombie/streets/straight_01", "village/desert/zombie/streets/straight_02", "village/desert/zombie/streets/straight_03", "village/desert/zombie/streets/turn_01"
+    "village/desert/zombie/terminators/terminator_02", "village/desert/zombie/town_centers/desert_meeting_point_1", "village/desert/zombie/town_centers/desert_meeting_point_2", "village/desert/zombie/town_centers/desert_meeting_point_3"
+    "village/desert/zombie/villagers/nitwit", "village/desert/zombie/villagers/unemployed", "village/plains/houses/plains_accessory_1", "village/plains/houses/plains_animal_pen_1"
+    "village/plains/houses/plains_animal_pen_2", "village/plains/houses/plains_animal_pen_3", "village/plains/houses/plains_armorer_house_1", "village/plains/houses/plains_big_house_1"
+    "village/plains/houses/plains_butcher_shop_1", "village/plains/houses/plains_butcher_shop_2", "village/plains/houses/plains_cartographer_1", "village/plains/houses/plains_fisher_cottage_1"
+    "village/plains/houses/plains_fletcher_house_1", "village/plains/houses/plains_large_farm_1", "village/plains/houses/plains_library_1", "village/plains/houses/plains_library_2"
+    "village/plains/houses/plains_masons_house_1", "village/plains/houses/plains_medium_house_1", "village/plains/houses/plains_medium_house_2", "village/plains/houses/plains_meeting_point_4"
+    "village/plains/houses/plains_meeting_point_5", "village/plains/houses/plains_shepherds_house_1", "village/plains/houses/plains_small_farm_1", "village/plains/houses/plains_small_house_1"
+    "village/plains/houses/plains_small_house_2", "village/plains/houses/plains_small_house_3", "village/plains/houses/plains_small_house_4", "village/plains/houses/plains_small_house_5"
+    "village/plains/houses/plains_small_house_6", "village/plains/houses/plains_small_house_7", "village/plains/houses/plains_small_house_8", "village/plains/houses/plains_stable_1"
+    "village/plains/houses/plains_stable_2", "village/plains/houses/plains_tannery_1", "village/plains/houses/plains_temple_3", "village/plains/houses/plains_temple_4"
+    "village/plains/houses/plains_tool_smith_1", "village/plains/houses/plains_weaponsmith_1", "village/plains/plains_lamp_1", "village/plains/streets/corner_01"
+    "village/plains/streets/corner_02", "village/plains/streets/corner_03", "village/plains/streets/crossroad_01", "village/plains/streets/crossroad_02"
+    "village/plains/streets/crossroad_03", "village/plains/streets/crossroad_04", "village/plains/streets/crossroad_05", "village/plains/streets/crossroad_06"
+    "village/plains/streets/straight_01", "village/plains/streets/straight_02", "village/plains/streets/straight_03", "village/plains/streets/straight_04"
+    "village/plains/streets/straight_05", "village/plains/streets/straight_06", "village/plains/streets/turn_01", "village/plains/terminators/terminator_01"
+    "village/plains/terminators/terminator_02", "village/plains/terminators/terminator_03", "village/plains/terminators/terminator_04", "village/plains/town_centers/plains_fountain_01"
+    "village/plains/town_centers/plains_meeting_point_1", "village/plains/town_centers/plains_meeting_point_2", "village/plains/town_centers/plains_meeting_point_3", "village/plains/villagers/baby"
+    "village/plains/villagers/nitwit", "village/plains/villagers/unemployed", "village/plains/zombie/houses/plains_animal_pen_3", "village/plains/zombie/houses/plains_big_house_1"
+    "village/plains/zombie/houses/plains_butcher_shop_2", "village/plains/zombie/houses/plains_fletcher_house_1", "village/plains/zombie/houses/plains_medium_house_1", "village/plains/zombie/houses/plains_medium_house_2"
+    "village/plains/zombie/houses/plains_meeting_point_4", "village/plains/zombie/houses/plains_meeting_point_5", "village/plains/zombie/houses/plains_shepherds_house_1", "village/plains/zombie/houses/plains_small_house_1"
+    "village/plains/zombie/houses/plains_small_house_2", "village/plains/zombie/houses/plains_small_house_3", "village/plains/zombie/houses/plains_small_house_4", "village/plains/zombie/houses/plains_small_house_5"
+    "village/plains/zombie/houses/plains_small_house_6", "village/plains/zombie/houses/plains_small_house_7", "village/plains/zombie/houses/plains_small_house_8", "village/plains/zombie/houses/plains_stable_1"
+    "village/plains/zombie/streets/corner_01", "village/plains/zombie/streets/corner_02", "village/plains/zombie/streets/corner_03", "village/plains/zombie/streets/crossroad_01"
+    "village/plains/zombie/streets/crossroad_02", "village/plains/zombie/streets/crossroad_03", "village/plains/zombie/streets/crossroad_04", "village/plains/zombie/streets/crossroad_05"
+    "village/plains/zombie/streets/crossroad_06", "village/plains/zombie/streets/straight_01", "village/plains/zombie/streets/straight_02", "village/plains/zombie/streets/straight_03"
+    "village/plains/zombie/streets/straight_04", "village/plains/zombie/streets/straight_05", "village/plains/zombie/streets/straight_06", "village/plains/zombie/streets/turn_01"
+    "village/plains/zombie/town_centers/plains_fountain_01", "village/plains/zombie/town_centers/plains_meeting_point_1", "village/plains/zombie/town_centers/plains_meeting_point_2", "village/plains/zombie/town_centers/plains_meeting_point_3"
+    "village/plains/zombie/villagers/nitwit", "village/plains/zombie/villagers/unemployed", "village/savanna/houses/savanna_animal_pen_1", "village/savanna/houses/savanna_animal_pen_2"
+    "village/savanna/houses/savanna_animal_pen_3", "village/savanna/houses/savanna_armorer_1", "village/savanna/houses/savanna_butchers_shop_1", "village/savanna/houses/savanna_butchers_shop_2"
+    "village/savanna/houses/savanna_cartographer_1", "village/savanna/houses/savanna_fisher_cottage_1", "village/savanna/houses/savanna_fletcher_house_1", "village/savanna/houses/savanna_large_farm_1"
+    "village/savanna/houses/savanna_large_farm_2", "village/savanna/houses/savanna_library_1", "village/savanna/houses/savanna_mason_1", "village/savanna/houses/savanna_medium_house_1"
+    "village/savanna/houses/savanna_medium_house_2", "village/savanna/houses/savanna_shepherd_1", "village/savanna/houses/savanna_small_farm", "village/savanna/houses/savanna_small_house_1"
+    "village/savanna/houses/savanna_small_house_2", "village/savanna/houses/savanna_small_house_3", "village/savanna/houses/savanna_small_house_4", "village/savanna/houses/savanna_small_house_5"
+    "village/savanna/houses/savanna_small_house_6", "village/savanna/houses/savanna_small_house_7", "village/savanna/houses/savanna_small_house_8", "village/savanna/houses/savanna_tannery_1"
+    "village/savanna/houses/savanna_temple_1", "village/savanna/houses/savanna_temple_2", "village/savanna/houses/savanna_tool_smith_1", "village/savanna/houses/savanna_weaponsmith_1"
+    "village/savanna/houses/savanna_weaponsmith_2", "village/savanna/savanna_lamp_post_01", "village/savanna/streets/corner_01", "village/savanna/streets/corner_03"
+    "village/savanna/streets/crossroad_02", "village/savanna/streets/crossroad_03", "village/savanna/streets/crossroad_04", "village/savanna/streets/crossroad_05"
+    "village/savanna/streets/crossroad_06", "village/savanna/streets/crossroad_07", "village/savanna/streets/split_01", "village/savanna/streets/split_02"
+    "village/savanna/streets/straight_02", "village/savanna/streets/straight_04", "village/savanna/streets/straight_05", "village/savanna/streets/straight_06"
+    "village/savanna/streets/straight_08", "village/savanna/streets/straight_09", "village/savanna/streets/straight_10", "village/savanna/streets/straight_11"
+    "village/savanna/streets/turn_01", "village/savanna/terminators/terminator_05", "village/savanna/town_centers/savanna_meeting_point_1", "village/savanna/town_centers/savanna_meeting_point_2"
+    "village/savanna/town_centers/savanna_meeting_point_3", "village/savanna/town_centers/savanna_meeting_point_4", "village/savanna/villagers/baby", "village/savanna/villagers/nitwit"
+    "village/savanna/villagers/unemployed", "village/savanna/zombie/houses/savanna_animal_pen_2", "village/savanna/zombie/houses/savanna_animal_pen_3", "village/savanna/zombie/houses/savanna_large_farm_2"
+    "village/savanna/zombie/houses/savanna_medium_house_1", "village/savanna/zombie/houses/savanna_medium_house_2", "village/savanna/zombie/houses/savanna_small_house_1", "village/savanna/zombie/houses/savanna_small_house_2"
+    "village/savanna/zombie/houses/savanna_small_house_3", "village/savanna/zombie/houses/savanna_small_house_4", "village/savanna/zombie/houses/savanna_small_house_5", "village/savanna/zombie/houses/savanna_small_house_6"
+    "village/savanna/zombie/houses/savanna_small_house_7", "village/savanna/zombie/houses/savanna_small_house_8", "village/savanna/zombie/streets/corner_01", "village/savanna/zombie/streets/corner_03"
+    "village/savanna/zombie/streets/crossroad_02", "village/savanna/zombie/streets/crossroad_03", "village/savanna/zombie/streets/crossroad_04", "village/savanna/zombie/streets/crossroad_05"
+    "village/savanna/zombie/streets/crossroad_06", "village/savanna/zombie/streets/crossroad_07", "village/savanna/zombie/streets/split_01", "village/savanna/zombie/streets/split_02"
+    "village/savanna/zombie/streets/straight_02", "village/savanna/zombie/streets/straight_04", "village/savanna/zombie/streets/straight_05", "village/savanna/zombie/streets/straight_06"
+    "village/savanna/zombie/streets/straight_08", "village/savanna/zombie/streets/straight_09", "village/savanna/zombie/streets/straight_10", "village/savanna/zombie/streets/straight_11"
+    "village/savanna/zombie/streets/turn_01", "village/savanna/zombie/terminators/terminator_05", "village/savanna/zombie/town_centers/savanna_meeting_point_1", "village/savanna/zombie/town_centers/savanna_meeting_point_2"
+    "village/savanna/zombie/town_centers/savanna_meeting_point_3", "village/savanna/zombie/town_centers/savanna_meeting_point_4", "village/savanna/zombie/villagers/nitwit", "village/savanna/zombie/villagers/unemployed"
+    "village/snowy/houses/snowy_animal_pen_1", "village/snowy/houses/snowy_animal_pen_2", "village/snowy/houses/snowy_armorer_house_1", "village/snowy/houses/snowy_armorer_house_2"
+    "village/snowy/houses/snowy_butchers_shop_1", "village/snowy/houses/snowy_butchers_shop_2", "village/snowy/houses/snowy_cartographer_house_1", "village/snowy/houses/snowy_farm_1"
+    "village/snowy/houses/snowy_farm_2", "village/snowy/houses/snowy_fisher_cottage", "village/snowy/houses/snowy_fletcher_house_1", "village/snowy/houses/snowy_library_1"
+    "village/snowy/houses/snowy_masons_house_1", "village/snowy/houses/snowy_masons_house_2", "village/snowy/houses/snowy_medium_house_1", "village/snowy/houses/snowy_medium_house_2"
+    "village/snowy/houses/snowy_medium_house_3", "village/snowy/houses/snowy_shepherds_house_1", "village/snowy/houses/snowy_small_house_1", "village/snowy/houses/snowy_small_house_2"
+    "village/snowy/houses/snowy_small_house_3", "village/snowy/houses/snowy_small_house_4", "village/snowy/houses/snowy_small_house_5", "village/snowy/houses/snowy_small_house_6"
+    "village/snowy/houses/snowy_small_house_7", "village/snowy/houses/snowy_small_house_8", "village/snowy/houses/snowy_tannery_1", "village/snowy/houses/snowy_temple_1"
+    "village/snowy/houses/snowy_tool_smith_1", "village/snowy/houses/snowy_weapon_smith_1", "village/snowy/snowy_lamp_post_01", "village/snowy/snowy_lamp_post_02"
+    "village/snowy/snowy_lamp_post_03", "village/snowy/streets/corner_01", "village/snowy/streets/corner_02", "village/snowy/streets/corner_03"
+    "village/snowy/streets/crossroad_02", "village/snowy/streets/crossroad_03", "village/snowy/streets/crossroad_04", "village/snowy/streets/crossroad_05"
+    "village/snowy/streets/crossroad_06", "village/snowy/streets/square_01", "village/snowy/streets/straight_01", "village/snowy/streets/straight_02"
+    "village/snowy/streets/straight_03", "village/snowy/streets/straight_04", "village/snowy/streets/straight_06", "village/snowy/streets/straight_08"
+    "village/snowy/streets/turn_01", "village/snowy/town_centers/snowy_meeting_point_1", "village/snowy/town_centers/snowy_meeting_point_2", "village/snowy/town_centers/snowy_meeting_point_3"
+    "village/snowy/villagers/baby", "village/snowy/villagers/nitwit", "village/snowy/villagers/unemployed", "village/snowy/zombie/houses/snowy_medium_house_1"
+    "village/snowy/zombie/houses/snowy_medium_house_2", "village/snowy/zombie/houses/snowy_medium_house_3", "village/snowy/zombie/houses/snowy_small_house_1", "village/snowy/zombie/houses/snowy_small_house_2"
+    "village/snowy/zombie/houses/snowy_small_house_3", "village/snowy/zombie/houses/snowy_small_house_4", "village/snowy/zombie/houses/snowy_small_house_5", "village/snowy/zombie/houses/snowy_small_house_6"
+    "village/snowy/zombie/houses/snowy_small_house_7", "village/snowy/zombie/houses/snowy_small_house_8", "village/snowy/zombie/streets/corner_01", "village/snowy/zombie/streets/corner_02"
+    "village/snowy/zombie/streets/corner_03", "village/snowy/zombie/streets/crossroad_02", "village/snowy/zombie/streets/crossroad_03", "village/snowy/zombie/streets/crossroad_04"
+    "village/snowy/zombie/streets/crossroad_05", "village/snowy/zombie/streets/crossroad_06", "village/snowy/zombie/streets/square_01", "village/snowy/zombie/streets/straight_01"
+    "village/snowy/zombie/streets/straight_02", "village/snowy/zombie/streets/straight_03", "village/snowy/zombie/streets/straight_04", "village/snowy/zombie/streets/straight_06"
+    "village/snowy/zombie/streets/straight_08", "village/snowy/zombie/streets/turn_01", "village/snowy/zombie/town_centers/snowy_meeting_point_1", "village/snowy/zombie/town_centers/snowy_meeting_point_2"
+    "village/snowy/zombie/town_centers/snowy_meeting_point_3", "village/snowy/zombie/villagers/nitwit", "village/snowy/zombie/villagers/unemployed", "village/taiga/houses/taiga_animal_pen_1"
+    "village/taiga/houses/taiga_armorer_2", "village/taiga/houses/taiga_armorer_house_1", "village/taiga/houses/taiga_butcher_shop_1", "village/taiga/houses/taiga_cartographer_house_1"
+    "village/taiga/houses/taiga_fisher_cottage_1", "village/taiga/houses/taiga_fletcher_house_1", "village/taiga/houses/taiga_large_farm_1", "village/taiga/houses/taiga_large_farm_2"
+    "village/taiga/houses/taiga_library_1", "village/taiga/houses/taiga_masons_house_1", "village/taiga/houses/taiga_medium_house_1", "village/taiga/houses/taiga_medium_house_2"
+    "village/taiga/houses/taiga_medium_house_3", "village/taiga/houses/taiga_medium_house_4", "village/taiga/houses/taiga_shepherds_house_1", "village/taiga/houses/taiga_small_farm_1"
+    "village/taiga/houses/taiga_small_house_1", "village/taiga/houses/taiga_small_house_2", "village/taiga/houses/taiga_small_house_3", "village/taiga/houses/taiga_small_house_4"
+    "village/taiga/houses/taiga_small_house_5", "village/taiga/houses/taiga_tannery_1", "village/taiga/houses/taiga_temple_1", "village/taiga/houses/taiga_tool_smith_1"
+    "village/taiga/houses/taiga_weaponsmith_1", "village/taiga/houses/taiga_weaponsmith_2", "village/taiga/streets/corner_01", "village/taiga/streets/corner_02"
+    "village/taiga/streets/corner_03", "village/taiga/streets/crossroad_01", "village/taiga/streets/crossroad_02", "village/taiga/streets/crossroad_03"
+    "village/taiga/streets/crossroad_04", "village/taiga/streets/crossroad_05", "village/taiga/streets/crossroad_06", "village/taiga/streets/straight_01"
+    "village/taiga/streets/straight_02", "village/taiga/streets/straight_03", "village/taiga/streets/straight_04", "village/taiga/streets/straight_05"
+    "village/taiga/streets/straight_06", "village/taiga/streets/turn_01", "village/taiga/taiga_decoration_1", "village/taiga/taiga_decoration_2"
+    "village/taiga/taiga_decoration_3", "village/taiga/taiga_decoration_4", "village/taiga/taiga_decoration_5", "village/taiga/taiga_decoration_6"
+    "village/taiga/taiga_lamp_post_1", "village/taiga/town_centers/taiga_meeting_point_1", "village/taiga/town_centers/taiga_meeting_point_2", "village/taiga/villagers/baby"
+    "village/taiga/villagers/nitwit", "village/taiga/villagers/unemployed", "village/taiga/zombie/houses/taiga_cartographer_house_1", "village/taiga/zombie/houses/taiga_fisher_cottage_1"
+    "village/taiga/zombie/houses/taiga_large_farm_2", "village/taiga/zombie/houses/taiga_library_1", "village/taiga/zombie/houses/taiga_medium_house_1", "village/taiga/zombie/houses/taiga_medium_house_2"
+    "village/taiga/zombie/houses/taiga_medium_house_3", "village/taiga/zombie/houses/taiga_medium_house_4", "village/taiga/zombie/houses/taiga_shepherds_house_1", "village/taiga/zombie/houses/taiga_small_house_1"
+    "village/taiga/zombie/houses/taiga_small_house_2", "village/taiga/zombie/houses/taiga_small_house_3", "village/taiga/zombie/houses/taiga_small_house_4", "village/taiga/zombie/houses/taiga_small_house_5"
+    "village/taiga/zombie/houses/taiga_temple_1", "village/taiga/zombie/houses/taiga_tool_smith_1", "village/taiga/zombie/houses/taiga_weaponsmith_2", "village/taiga/zombie/streets/corner_01"
+    "village/taiga/zombie/streets/corner_02", "village/taiga/zombie/streets/corner_03", "village/taiga/zombie/streets/crossroad_01", "village/taiga/zombie/streets/crossroad_02"
+    "village/taiga/zombie/streets/crossroad_03", "village/taiga/zombie/streets/crossroad_04", "village/taiga/zombie/streets/crossroad_05", "village/taiga/zombie/streets/crossroad_06"
+    "village/taiga/zombie/streets/straight_01", "village/taiga/zombie/streets/straight_02", "village/taiga/zombie/streets/straight_03", "village/taiga/zombie/streets/straight_04"
+    "village/taiga/zombie/streets/straight_05", "village/taiga/zombie/streets/straight_06", "village/taiga/zombie/streets/turn_01", "village/taiga/zombie/town_centers/taiga_meeting_point_1"
+    "village/taiga/zombie/town_centers/taiga_meeting_point_2", "village/taiga/zombie/villagers/nitwit", "village/taiga/zombie/villagers/unemployed"
+]
+
+/// Pool names, sorted for binary search.
+pub const POOL_NAMES: [str; 66] = [
+    "empty", "pillager_outpost/base_plates", "pillager_outpost/feature_plates", "pillager_outpost/features"
+    "pillager_outpost/towers", "village/common/animals", "village/common/butcher_animals", "village/common/cats"
+    "village/common/iron_golem", "village/common/sheep", "village/common/well_bottoms", "village/desert/decor"
+    "village/desert/houses", "village/desert/streets", "village/desert/terminators", "village/desert/town_centers"
+    "village/desert/villagers", "village/desert/zombie/decor", "village/desert/zombie/houses", "village/desert/zombie/streets"
+    "village/desert/zombie/terminators", "village/desert/zombie/villagers", "village/plains/decor", "village/plains/houses"
+    "village/plains/streets", "village/plains/terminators", "village/plains/town_centers", "village/plains/trees"
+    "village/plains/villagers", "village/plains/zombie/decor", "village/plains/zombie/houses", "village/plains/zombie/streets"
+    "village/plains/zombie/villagers", "village/savanna/decor", "village/savanna/houses", "village/savanna/streets"
+    "village/savanna/terminators", "village/savanna/town_centers", "village/savanna/trees", "village/savanna/villagers"
+    "village/savanna/zombie/decor", "village/savanna/zombie/houses", "village/savanna/zombie/streets", "village/savanna/zombie/terminators"
+    "village/savanna/zombie/villagers", "village/snowy/decor", "village/snowy/houses", "village/snowy/streets"
+    "village/snowy/terminators", "village/snowy/town_centers", "village/snowy/trees", "village/snowy/villagers"
+    "village/snowy/zombie/decor", "village/snowy/zombie/houses", "village/snowy/zombie/streets", "village/snowy/zombie/villagers"
+    "village/taiga/decor", "village/taiga/houses", "village/taiga/streets", "village/taiga/terminators"
+    "village/taiga/town_centers", "village/taiga/villagers", "village/taiga/zombie/decor", "village/taiga/zombie/houses"
+    "village/taiga/zombie/streets", "village/taiga/zombie/villagers"
+]
+
+/// Pool metadata matching `POOL_NAMES`.
+pub const POOLS: [Pool; 66] = [
+    Pool { fallback: 0, rigid: true, first: 0, count: 0, total: 0 }
+    Pool { fallback: 0, rigid: true, first: 0, count: 1, total: 1 }
+    Pool { fallback: 0, rigid: false, first: 1, count: 1, total: 1 }
+    Pool { fallback: 0, rigid: true, first: 2, count: 7, total: 12 }
+    Pool { fallback: 0, rigid: true, first: 9, count: 1, total: 1 }
+    Pool { fallback: 0, rigid: true, first: 10, count: 10, total: 26 }
+    Pool { fallback: 0, rigid: true, first: 20, count: 4, total: 8 }
+    Pool { fallback: 0, rigid: true, first: 24, count: 11, total: 13 }
+    Pool { fallback: 0, rigid: true, first: 35, count: 1, total: 1 }
+    Pool { fallback: 0, rigid: true, first: 36, count: 2, total: 2 }
+    Pool { fallback: 0, rigid: true, first: 38, count: 1, total: 1 }
+    Pool { fallback: 0, rigid: true, first: 39, count: 4, total: 28 }
+    Pool { fallback: 14, rigid: true, first: 43, count: 29, total: 72 }
+    Pool { fallback: 14, rigid: false, first: 72, count: 11, total: 35 }
+    Pool { fallback: 0, rigid: false, first: 83, count: 2, total: 2 }
+    Pool { fallback: 0, rigid: true, first: 85, count: 6, total: 250 }
+    Pool { fallback: 0, rigid: true, first: 91, count: 3, total: 12 }
+    Pool { fallback: 0, rigid: true, first: 94, count: 4, total: 28 }
+    Pool { fallback: 20, rigid: true, first: 98, count: 29, total: 68 }
+    Pool { fallback: 20, rigid: false, first: 127, count: 11, total: 35 }
+    Pool { fallback: 0, rigid: false, first: 138, count: 2, total: 2 }
+    Pool { fallback: 0, rigid: true, first: 140, count: 2, total: 11 }
+    Pool { fallback: 0, rigid: true, first: 142, count: 5, total: 7 }
+    Pool { fallback: 25, rigid: true, first: 147, count: 37, total: 87 }
+    Pool { fallback: 25, rigid: false, first: 184, count: 16, total: 49 }
+    Pool { fallback: 0, rigid: false, first: 200, count: 4, total: 4 }
+    Pool { fallback: 0, rigid: true, first: 204, count: 8, total: 204 }
+    Pool { fallback: 0, rigid: true, first: 212, count: 1, total: 1 }
+    Pool { fallback: 0, rigid: true, first: 213, count: 3, total: 12 }
+    Pool { fallback: 0, rigid: true, first: 216, count: 5, total: 6 }
+    Pool { fallback: 25, rigid: true, first: 221, count: 36, total: 83 }
+    Pool { fallback: 25, rigid: false, first: 257, count: 16, total: 49 }
+    Pool { fallback: 0, rigid: true, first: 273, count: 2, total: 11 }
+    Pool { fallback: 0, rigid: true, first: 275, count: 5, total: 17 }
+    Pool { fallback: 36, rigid: true, first: 280, count: 32, total: 81 }
+    Pool { fallback: 36, rigid: false, first: 312, count: 19, total: 56 }
+    Pool { fallback: 0, rigid: false, first: 331, count: 5, total: 5 }
+    Pool { fallback: 0, rigid: true, first: 336, count: 8, total: 459 }
+    Pool { fallback: 0, rigid: true, first: 344, count: 1, total: 1 }
+    Pool { fallback: 0, rigid: true, first: 345, count: 3, total: 12 }
+    Pool { fallback: 0, rigid: true, first: 348, count: 5, total: 17 }
+    Pool { fallback: 43, rigid: true, first: 353, count: 32, total: 72 }
+    Pool { fallback: 43, rigid: false, first: 385, count: 19, total: 56 }
+    Pool { fallback: 0, rigid: false, first: 404, count: 5, total: 5 }
+    Pool { fallback: 0, rigid: true, first: 409, count: 2, total: 11 }
+    Pool { fallback: 0, rigid: true, first: 411, count: 7, total: 27 }
+    Pool { fallback: 48, rigid: true, first: 418, count: 31, total: 68 }
+    Pool { fallback: 48, rigid: false, first: 449, count: 16, total: 47 }
+    Pool { fallback: 0, rigid: false, first: 465, count: 4, total: 4 }
+    Pool { fallback: 0, rigid: true, first: 469, count: 6, total: 306 }
+    Pool { fallback: 0, rigid: true, first: 475, count: 1, total: 1 }
+    Pool { fallback: 0, rigid: true, first: 476, count: 3, total: 12 }
+    Pool { fallback: 0, rigid: true, first: 479, count: 7, total: 22 }
+    Pool { fallback: 48, rigid: true, first: 486, count: 31, total: 65 }
+    Pool { fallback: 48, rigid: false, first: 517, count: 16, total: 47 }
+    Pool { fallback: 0, rigid: true, first: 533, count: 2, total: 11 }
+    Pool { fallback: 0, rigid: true, first: 535, count: 13, total: 39 }
+    Pool { fallback: 59, rigid: true, first: 548, count: 28, total: 76 }
+    Pool { fallback: 59, rigid: false, first: 576, count: 16, total: 49 }
+    Pool { fallback: 0, rigid: false, first: 592, count: 4, total: 4 }
+    Pool { fallback: 0, rigid: true, first: 596, count: 4, total: 100 }
+    Pool { fallback: 0, rigid: true, first: 600, count: 3, total: 12 }
+    Pool { fallback: 0, rigid: true, first: 603, count: 10, total: 26 }
+    Pool { fallback: 59, rigid: true, first: 613, count: 27, total: 74 }
+    Pool { fallback: 59, rigid: false, first: 640, count: 16, total: 49 }
+    Pool { fallback: 0, rigid: true, first: 656, count: 2, total: 11 }
+]
+
+/// Weighted pool entries in the exact order registered by the game.
+pub const ENTRIES: [Entry; 658] = [
+    Entry { weight: 1, element: .Plan { plan: 0, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 4, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 1, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 2, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 3, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 6, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 7, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 5, proc: .None } }, Entry { weight: 6, element: .Empty }
+    Entry { weight: 1, element: .Tower }, Entry { weight: 7, element: .Plan { plan: 20, proc: .None } }, Entry { weight: 7, element: .Plan { plan: 26, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 21, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 22, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 23, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 24, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 25, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 27, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 28, proc: .None } }, Entry { weight: 5, element: .Empty }, Entry { weight: 3, element: .Plan { plan: 20, proc: .None } }
+    Entry { weight: 3, element: .Plan { plan: 26, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 27, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 28, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 10, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 11, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 12, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 14, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 15, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 16, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 17, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 18, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 19, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 13, proc: .None } }, Entry { weight: 3, element: .Empty }, Entry { weight: 1, element: .Plan { plan: 29, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 27, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 28, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 30, proc: .None } }
+    Entry { weight: 10, element: .Plan { plan: 31, proc: .None } }, Entry { weight: 4, element: .Feature { feature: .Cactus } }, Entry { weight: 4, element: .Feature { feature: .HayPile } }
+    Entry { weight: 10, element: .Empty }, Entry { weight: 2, element: .Plan { plan: 47, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 48, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 49, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 50, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 51, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 52, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 53, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 54, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 44, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 45, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 35, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 58, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 40, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 46, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 34, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 39, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 55, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 36, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 42, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 43, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 59, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 56, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 57, proc: .None } }
+    Entry { weight: 11, element: .Plan { plan: 41, proc: .FarmDesert } }, Entry { weight: 4, element: .Plan { plan: 37, proc: .FarmDesert } }, Entry { weight: 4, element: .Plan { plan: 38, proc: .FarmDesert } }
+    Entry { weight: 2, element: .Plan { plan: 32, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 33, proc: .None } }, Entry { weight: 5, element: .Empty }
+    Entry { weight: 3, element: .Plan { plan: 60, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 61, proc: .None } }, Entry { weight: 4, element: .Plan { plan: 67, proc: .None } }
+    Entry { weight: 4, element: .Plan { plan: 68, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 69, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 62, proc: .None } }
+    Entry { weight: 3, element: .Plan { plan: 63, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 64, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 65, proc: .None } }
+    Entry { weight: 3, element: .Plan { plan: 66, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 70, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 71, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 72, proc: .None } }, Entry { weight: 98, element: .Plan { plan: 73, proc: .None } }, Entry { weight: 98, element: .Plan { plan: 74, proc: .None } }
+    Entry { weight: 49, element: .Plan { plan: 75, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 101, proc: .ZombieDesert } }, Entry { weight: 2, element: .Plan { plan: 102, proc: .ZombieDesert } }
+    Entry { weight: 1, element: .Plan { plan: 103, proc: .ZombieDesert } }, Entry { weight: 1, element: .Plan { plan: 77, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 76, proc: .None } }
+    Entry { weight: 10, element: .Plan { plan: 78, proc: .None } }, Entry { weight: 10, element: .Plan { plan: 31, proc: .ZombieDesert } }, Entry { weight: 4, element: .Feature { feature: .Cactus } }
+    Entry { weight: 4, element: .Feature { feature: .HayPile } }, Entry { weight: 10, element: .Empty }, Entry { weight: 2, element: .Plan { plan: 81, proc: .ZombieDesert } }
+    Entry { weight: 2, element: .Plan { plan: 82, proc: .ZombieDesert } }, Entry { weight: 2, element: .Plan { plan: 83, proc: .ZombieDesert } }, Entry { weight: 2, element: .Plan { plan: 84, proc: .ZombieDesert } }
+    Entry { weight: 2, element: .Plan { plan: 85, proc: .ZombieDesert } }, Entry { weight: 1, element: .Plan { plan: 86, proc: .ZombieDesert } }, Entry { weight: 2, element: .Plan { plan: 87, proc: .ZombieDesert } }
+    Entry { weight: 2, element: .Plan { plan: 88, proc: .ZombieDesert } }, Entry { weight: 2, element: .Plan { plan: 79, proc: .ZombieDesert } }, Entry { weight: 2, element: .Plan { plan: 80, proc: .ZombieDesert } }
+    Entry { weight: 2, element: .Plan { plan: 35, proc: .ZombieDesert } }, Entry { weight: 2, element: .Plan { plan: 58, proc: .ZombieDesert } }, Entry { weight: 2, element: .Plan { plan: 40, proc: .ZombieDesert } }
+    Entry { weight: 2, element: .Plan { plan: 46, proc: .ZombieDesert } }, Entry { weight: 1, element: .Plan { plan: 34, proc: .ZombieDesert } }, Entry { weight: 2, element: .Plan { plan: 39, proc: .ZombieDesert } }
+    Entry { weight: 2, element: .Plan { plan: 55, proc: .ZombieDesert } }, Entry { weight: 2, element: .Plan { plan: 36, proc: .ZombieDesert } }, Entry { weight: 2, element: .Plan { plan: 42, proc: .ZombieDesert } }
+    Entry { weight: 2, element: .Plan { plan: 43, proc: .ZombieDesert } }, Entry { weight: 2, element: .Plan { plan: 59, proc: .ZombieDesert } }, Entry { weight: 2, element: .Plan { plan: 56, proc: .ZombieDesert } }
+    Entry { weight: 2, element: .Plan { plan: 57, proc: .ZombieDesert } }, Entry { weight: 7, element: .Plan { plan: 41, proc: .ZombieDesert } }, Entry { weight: 4, element: .Plan { plan: 37, proc: .ZombieDesert } }
+    Entry { weight: 4, element: .Plan { plan: 38, proc: .ZombieDesert } }, Entry { weight: 2, element: .Plan { plan: 32, proc: .ZombieDesert } }, Entry { weight: 2, element: .Plan { plan: 33, proc: .ZombieDesert } }
+    Entry { weight: 5, element: .Empty }, Entry { weight: 3, element: .Plan { plan: 89, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 90, proc: .None } }
+    Entry { weight: 4, element: .Plan { plan: 96, proc: .None } }, Entry { weight: 4, element: .Plan { plan: 97, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 98, proc: .None } }
+    Entry { weight: 3, element: .Plan { plan: 91, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 92, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 93, proc: .None } }
+    Entry { weight: 3, element: .Plan { plan: 94, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 95, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 99, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 71, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 100, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 104, proc: .None } }
+    Entry { weight: 10, element: .Plan { plan: 105, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 142, proc: .None } }, Entry { weight: 1, element: .Feature { feature: .OakTree } }
+    Entry { weight: 1, element: .Feature { feature: .PlainsFlower } }, Entry { weight: 1, element: .Feature { feature: .HayPile } }, Entry { weight: 2, element: .Empty }
+    Entry { weight: 2, element: .Plan { plan: 127, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 128, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 129, proc: .Moss10 } }
+    Entry { weight: 2, element: .Plan { plan: 130, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 131, proc: .Moss10 } }, Entry { weight: 1, element: .Plan { plan: 132, proc: .Moss10 } }
+    Entry { weight: 2, element: .Plan { plan: 133, proc: .Moss10 } }, Entry { weight: 3, element: .Plan { plan: 134, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 121, proc: .Moss10 } }
+    Entry { weight: 2, element: .Plan { plan: 122, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 111, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 112, proc: .Moss10 } }
+    Entry { weight: 2, element: .Plan { plan: 113, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 140, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 116, proc: .Moss10 } }
+    Entry { weight: 2, element: .Plan { plan: 125, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 110, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 115, proc: .Moss10 } }
+    Entry { weight: 2, element: .Plan { plan: 137, proc: .Moss10 } }, Entry { weight: 1, element: .Plan { plan: 114, proc: .Moss10 } }, Entry { weight: 5, element: .Plan { plan: 118, proc: .Moss10 } }
+    Entry { weight: 1, element: .Plan { plan: 119, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 120, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 141, proc: .Moss10 } }
+    Entry { weight: 2, element: .Plan { plan: 138, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 139, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 135, proc: .Moss10 } }
+    Entry { weight: 2, element: .Plan { plan: 136, proc: .None } }, Entry { weight: 4, element: .Plan { plan: 117, proc: .FarmPlains } }, Entry { weight: 4, element: .Plan { plan: 126, proc: .FarmPlains } }
+    Entry { weight: 1, element: .Plan { plan: 107, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 108, proc: .None } }, Entry { weight: 5, element: .Plan { plan: 109, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 106, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 123, proc: .Moss70 } }, Entry { weight: 1, element: .Plan { plan: 124, proc: .None } }
+    Entry { weight: 10, element: .Empty }, Entry { weight: 2, element: .Plan { plan: 143, proc: .StreetPlains } }, Entry { weight: 2, element: .Plan { plan: 144, proc: .StreetPlains } }
+    Entry { weight: 2, element: .Plan { plan: 145, proc: .StreetPlains } }, Entry { weight: 4, element: .Plan { plan: 152, proc: .StreetPlains } }, Entry { weight: 4, element: .Plan { plan: 153, proc: .StreetPlains } }
+    Entry { weight: 7, element: .Plan { plan: 154, proc: .StreetPlains } }, Entry { weight: 7, element: .Plan { plan: 155, proc: .StreetPlains } }, Entry { weight: 3, element: .Plan { plan: 156, proc: .StreetPlains } }
+    Entry { weight: 4, element: .Plan { plan: 157, proc: .StreetPlains } }, Entry { weight: 2, element: .Plan { plan: 146, proc: .StreetPlains } }, Entry { weight: 1, element: .Plan { plan: 147, proc: .StreetPlains } }
+    Entry { weight: 2, element: .Plan { plan: 148, proc: .StreetPlains } }, Entry { weight: 2, element: .Plan { plan: 149, proc: .StreetPlains } }, Entry { weight: 2, element: .Plan { plan: 150, proc: .StreetPlains } }
+    Entry { weight: 2, element: .Plan { plan: 151, proc: .StreetPlains } }, Entry { weight: 3, element: .Plan { plan: 158, proc: .StreetPlains } }, Entry { weight: 1, element: .Plan { plan: 159, proc: .StreetPlains } }
+    Entry { weight: 1, element: .Plan { plan: 160, proc: .StreetPlains } }, Entry { weight: 1, element: .Plan { plan: 161, proc: .StreetPlains } }, Entry { weight: 1, element: .Plan { plan: 162, proc: .StreetPlains } }
+    Entry { weight: 50, element: .Plan { plan: 163, proc: .Moss20 } }, Entry { weight: 50, element: .Plan { plan: 164, proc: .Moss20 } }, Entry { weight: 50, element: .Plan { plan: 165, proc: .None } }
+    Entry { weight: 50, element: .Plan { plan: 166, proc: .Moss70 } }, Entry { weight: 1, element: .Plan { plan: 204, proc: .ZombiePlains } }, Entry { weight: 1, element: .Plan { plan: 205, proc: .ZombiePlains } }
+    Entry { weight: 1, element: .Plan { plan: 206, proc: .ZombiePlains } }, Entry { weight: 1, element: .Plan { plan: 207, proc: .ZombiePlains } }, Entry { weight: 1, element: .Feature { feature: .OakTree } }
+    Entry { weight: 1, element: .Plan { plan: 168, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 167, proc: .None } }, Entry { weight: 10, element: .Plan { plan: 169, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 142, proc: .ZombiePlains } }, Entry { weight: 1, element: .Feature { feature: .OakTree } }, Entry { weight: 1, element: .Feature { feature: .PlainsFlower } }
+    Entry { weight: 1, element: .Feature { feature: .HayPile } }, Entry { weight: 2, element: .Empty }, Entry { weight: 2, element: .Plan { plan: 179, proc: .ZombiePlains } }
+    Entry { weight: 2, element: .Plan { plan: 180, proc: .ZombiePlains } }, Entry { weight: 2, element: .Plan { plan: 181, proc: .ZombiePlains } }, Entry { weight: 2, element: .Plan { plan: 182, proc: .ZombiePlains } }
+    Entry { weight: 2, element: .Plan { plan: 183, proc: .ZombiePlains } }, Entry { weight: 1, element: .Plan { plan: 184, proc: .ZombiePlains } }, Entry { weight: 2, element: .Plan { plan: 185, proc: .ZombiePlains } }
+    Entry { weight: 2, element: .Plan { plan: 186, proc: .ZombiePlains } }, Entry { weight: 2, element: .Plan { plan: 174, proc: .ZombiePlains } }, Entry { weight: 2, element: .Plan { plan: 175, proc: .ZombiePlains } }
+    Entry { weight: 2, element: .Plan { plan: 171, proc: .ZombiePlains } }, Entry { weight: 2, element: .Plan { plan: 112, proc: .ZombiePlains } }, Entry { weight: 2, element: .Plan { plan: 172, proc: .ZombiePlains } }
+    Entry { weight: 2, element: .Plan { plan: 140, proc: .ZombiePlains } }, Entry { weight: 2, element: .Plan { plan: 173, proc: .ZombiePlains } }, Entry { weight: 2, element: .Plan { plan: 178, proc: .ZombiePlains } }
+    Entry { weight: 2, element: .Plan { plan: 110, proc: .ZombiePlains } }, Entry { weight: 2, element: .Plan { plan: 115, proc: .ZombiePlains } }, Entry { weight: 2, element: .Plan { plan: 137, proc: .ZombiePlains } }
+    Entry { weight: 1, element: .Plan { plan: 114, proc: .ZombiePlains } }, Entry { weight: 3, element: .Plan { plan: 118, proc: .ZombiePlains } }, Entry { weight: 1, element: .Plan { plan: 119, proc: .ZombiePlains } }
+    Entry { weight: 2, element: .Plan { plan: 120, proc: .ZombiePlains } }, Entry { weight: 2, element: .Plan { plan: 141, proc: .ZombiePlains } }, Entry { weight: 2, element: .Plan { plan: 138, proc: .ZombiePlains } }
+    Entry { weight: 2, element: .Plan { plan: 139, proc: .ZombiePlains } }, Entry { weight: 2, element: .Plan { plan: 187, proc: .ZombiePlains } }, Entry { weight: 2, element: .Plan { plan: 136, proc: .ZombiePlains } }
+    Entry { weight: 4, element: .Plan { plan: 117, proc: .ZombiePlains } }, Entry { weight: 4, element: .Plan { plan: 126, proc: .ZombiePlains } }, Entry { weight: 1, element: .Plan { plan: 107, proc: .ZombiePlains } }
+    Entry { weight: 1, element: .Plan { plan: 108, proc: .ZombiePlains } }, Entry { weight: 5, element: .Plan { plan: 170, proc: .ZombiePlains } }, Entry { weight: 3, element: .Plan { plan: 176, proc: .ZombiePlains } }
+    Entry { weight: 1, element: .Plan { plan: 177, proc: .ZombiePlains } }, Entry { weight: 10, element: .Empty }, Entry { weight: 2, element: .Plan { plan: 188, proc: .StreetPlains } }
+    Entry { weight: 2, element: .Plan { plan: 189, proc: .StreetPlains } }, Entry { weight: 2, element: .Plan { plan: 190, proc: .StreetPlains } }, Entry { weight: 4, element: .Plan { plan: 197, proc: .StreetPlains } }
+    Entry { weight: 4, element: .Plan { plan: 198, proc: .StreetPlains } }, Entry { weight: 7, element: .Plan { plan: 199, proc: .StreetPlains } }, Entry { weight: 7, element: .Plan { plan: 200, proc: .StreetPlains } }
+    Entry { weight: 3, element: .Plan { plan: 201, proc: .StreetPlains } }, Entry { weight: 4, element: .Plan { plan: 202, proc: .StreetPlains } }, Entry { weight: 2, element: .Plan { plan: 191, proc: .StreetPlains } }
+    Entry { weight: 1, element: .Plan { plan: 192, proc: .StreetPlains } }, Entry { weight: 2, element: .Plan { plan: 193, proc: .StreetPlains } }, Entry { weight: 2, element: .Plan { plan: 194, proc: .StreetPlains } }
+    Entry { weight: 2, element: .Plan { plan: 195, proc: .StreetPlains } }, Entry { weight: 2, element: .Plan { plan: 196, proc: .StreetPlains } }, Entry { weight: 3, element: .Plan { plan: 203, proc: .StreetPlains } }
+    Entry { weight: 1, element: .Plan { plan: 208, proc: .None } }, Entry { weight: 10, element: .Plan { plan: 209, proc: .None } }, Entry { weight: 4, element: .Plan { plan: 241, proc: .None } }
+    Entry { weight: 4, element: .Feature { feature: .AcaciaTree } }, Entry { weight: 4, element: .Feature { feature: .HayPile } }, Entry { weight: 1, element: .Feature { feature: .MelonPile } }
+    Entry { weight: 4, element: .Empty }, Entry { weight: 2, element: .Plan { plan: 227, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 228, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 229, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 230, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 231, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 232, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 233, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 234, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 223, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 224, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 214, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 215, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 238, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 218, proc: .None } }
+    Entry { weight: 7, element: .Plan { plan: 225, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 213, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 217, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 235, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 216, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 221, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 222, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 239, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 240, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 236, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 237, proc: .None } }, Entry { weight: 4, element: .Plan { plan: 219, proc: .FarmSavanna } }
+    Entry { weight: 6, element: .Plan { plan: 220, proc: .FarmSavanna } }, Entry { weight: 4, element: .Plan { plan: 226, proc: .FarmSavanna } }, Entry { weight: 2, element: .Plan { plan: 210, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 211, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 212, proc: .None } }, Entry { weight: 5, element: .Empty }
+    Entry { weight: 2, element: .Plan { plan: 242, proc: .StreetSavanna } }, Entry { weight: 2, element: .Plan { plan: 243, proc: .StreetSavanna } }, Entry { weight: 4, element: .Plan { plan: 252, proc: .StreetSavanna } }
+    Entry { weight: 7, element: .Plan { plan: 253, proc: .StreetSavanna } }, Entry { weight: 3, element: .Plan { plan: 254, proc: .StreetSavanna } }, Entry { weight: 4, element: .Plan { plan: 255, proc: .StreetSavanna } }
+    Entry { weight: 4, element: .Plan { plan: 256, proc: .StreetSavanna } }, Entry { weight: 4, element: .Plan { plan: 257, proc: .StreetSavanna } }, Entry { weight: 4, element: .Plan { plan: 258, proc: .StreetSavanna } }
+    Entry { weight: 4, element: .Plan { plan: 259, proc: .StreetSavanna } }, Entry { weight: 1, element: .Plan { plan: 244, proc: .StreetSavanna } }, Entry { weight: 2, element: .Plan { plan: 245, proc: .StreetSavanna } }
+    Entry { weight: 2, element: .Plan { plan: 246, proc: .StreetSavanna } }, Entry { weight: 2, element: .Plan { plan: 247, proc: .StreetSavanna } }, Entry { weight: 2, element: .Plan { plan: 248, proc: .StreetSavanna } }
+    Entry { weight: 2, element: .Plan { plan: 249, proc: .StreetSavanna } }, Entry { weight: 2, element: .Plan { plan: 250, proc: .StreetSavanna } }, Entry { weight: 2, element: .Plan { plan: 251, proc: .StreetSavanna } }
+    Entry { weight: 3, element: .Plan { plan: 260, proc: .StreetSavanna } }, Entry { weight: 1, element: .Plan { plan: 159, proc: .StreetSavanna } }, Entry { weight: 1, element: .Plan { plan: 160, proc: .StreetSavanna } }
+    Entry { weight: 1, element: .Plan { plan: 161, proc: .StreetSavanna } }, Entry { weight: 1, element: .Plan { plan: 162, proc: .StreetSavanna } }, Entry { weight: 1, element: .Plan { plan: 261, proc: .StreetSavanna } }
+    Entry { weight: 100, element: .Plan { plan: 262, proc: .None } }, Entry { weight: 50, element: .Plan { plan: 263, proc: .None } }, Entry { weight: 150, element: .Plan { plan: 264, proc: .None } }
+    Entry { weight: 150, element: .Plan { plan: 265, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 302, proc: .ZombieSavanna } }, Entry { weight: 1, element: .Plan { plan: 303, proc: .ZombieSavanna } }
+    Entry { weight: 3, element: .Plan { plan: 304, proc: .ZombieSavanna } }, Entry { weight: 3, element: .Plan { plan: 305, proc: .ZombieSavanna } }, Entry { weight: 1, element: .Feature { feature: .AcaciaTree } }
+    Entry { weight: 1, element: .Plan { plan: 267, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 266, proc: .None } }, Entry { weight: 10, element: .Plan { plan: 268, proc: .None } }
+    Entry { weight: 4, element: .Plan { plan: 241, proc: .ZombieSavanna } }, Entry { weight: 4, element: .Feature { feature: .AcaciaTree } }, Entry { weight: 4, element: .Feature { feature: .HayPile } }
+    Entry { weight: 1, element: .Feature { feature: .MelonPile } }, Entry { weight: 4, element: .Empty }, Entry { weight: 2, element: .Plan { plan: 274, proc: .ZombieSavanna } }
+    Entry { weight: 2, element: .Plan { plan: 275, proc: .ZombieSavanna } }, Entry { weight: 2, element: .Plan { plan: 276, proc: .ZombieSavanna } }, Entry { weight: 2, element: .Plan { plan: 277, proc: .ZombieSavanna } }
+    Entry { weight: 2, element: .Plan { plan: 278, proc: .ZombieSavanna } }, Entry { weight: 2, element: .Plan { plan: 279, proc: .ZombieSavanna } }, Entry { weight: 2, element: .Plan { plan: 280, proc: .ZombieSavanna } }
+    Entry { weight: 2, element: .Plan { plan: 281, proc: .ZombieSavanna } }, Entry { weight: 2, element: .Plan { plan: 272, proc: .ZombieSavanna } }, Entry { weight: 2, element: .Plan { plan: 273, proc: .ZombieSavanna } }
+    Entry { weight: 2, element: .Plan { plan: 214, proc: .ZombieSavanna } }, Entry { weight: 2, element: .Plan { plan: 215, proc: .ZombieSavanna } }, Entry { weight: 2, element: .Plan { plan: 238, proc: .ZombieSavanna } }
+    Entry { weight: 2, element: .Plan { plan: 218, proc: .ZombieSavanna } }, Entry { weight: 2, element: .Plan { plan: 225, proc: .ZombieSavanna } }, Entry { weight: 1, element: .Plan { plan: 213, proc: .ZombieSavanna } }
+    Entry { weight: 2, element: .Plan { plan: 217, proc: .ZombieSavanna } }, Entry { weight: 2, element: .Plan { plan: 235, proc: .ZombieSavanna } }, Entry { weight: 2, element: .Plan { plan: 216, proc: .ZombieSavanna } }
+    Entry { weight: 2, element: .Plan { plan: 221, proc: .ZombieSavanna } }, Entry { weight: 2, element: .Plan { plan: 222, proc: .ZombieSavanna } }, Entry { weight: 2, element: .Plan { plan: 239, proc: .ZombieSavanna } }
+    Entry { weight: 2, element: .Plan { plan: 240, proc: .ZombieSavanna } }, Entry { weight: 1, element: .Plan { plan: 236, proc: .ZombieSavanna } }, Entry { weight: 3, element: .Plan { plan: 237, proc: .ZombieSavanna } }
+    Entry { weight: 4, element: .Plan { plan: 219, proc: .ZombieSavanna } }, Entry { weight: 4, element: .Plan { plan: 271, proc: .ZombieSavanna } }, Entry { weight: 4, element: .Plan { plan: 226, proc: .ZombieSavanna } }
+    Entry { weight: 2, element: .Plan { plan: 210, proc: .ZombieSavanna } }, Entry { weight: 2, element: .Plan { plan: 269, proc: .ZombieSavanna } }, Entry { weight: 2, element: .Plan { plan: 270, proc: .ZombieSavanna } }
+    Entry { weight: 5, element: .Empty }, Entry { weight: 2, element: .Plan { plan: 282, proc: .StreetSavanna } }, Entry { weight: 2, element: .Plan { plan: 283, proc: .StreetSavanna } }
+    Entry { weight: 4, element: .Plan { plan: 292, proc: .StreetSavanna } }, Entry { weight: 7, element: .Plan { plan: 293, proc: .StreetSavanna } }, Entry { weight: 3, element: .Plan { plan: 294, proc: .StreetSavanna } }
+    Entry { weight: 4, element: .Plan { plan: 295, proc: .StreetSavanna } }, Entry { weight: 4, element: .Plan { plan: 296, proc: .StreetSavanna } }, Entry { weight: 4, element: .Plan { plan: 297, proc: .StreetSavanna } }
+    Entry { weight: 4, element: .Plan { plan: 298, proc: .StreetSavanna } }, Entry { weight: 4, element: .Plan { plan: 299, proc: .StreetSavanna } }, Entry { weight: 1, element: .Plan { plan: 284, proc: .StreetSavanna } }
+    Entry { weight: 2, element: .Plan { plan: 285, proc: .StreetSavanna } }, Entry { weight: 2, element: .Plan { plan: 286, proc: .StreetSavanna } }, Entry { weight: 2, element: .Plan { plan: 287, proc: .StreetSavanna } }
+    Entry { weight: 2, element: .Plan { plan: 288, proc: .StreetSavanna } }, Entry { weight: 2, element: .Plan { plan: 289, proc: .StreetSavanna } }, Entry { weight: 2, element: .Plan { plan: 290, proc: .StreetSavanna } }
+    Entry { weight: 2, element: .Plan { plan: 291, proc: .StreetSavanna } }, Entry { weight: 3, element: .Plan { plan: 300, proc: .StreetSavanna } }, Entry { weight: 1, element: .Plan { plan: 159, proc: .StreetSavanna } }
+    Entry { weight: 1, element: .Plan { plan: 160, proc: .StreetSavanna } }, Entry { weight: 1, element: .Plan { plan: 161, proc: .StreetSavanna } }, Entry { weight: 1, element: .Plan { plan: 162, proc: .StreetSavanna } }
+    Entry { weight: 1, element: .Plan { plan: 301, proc: .StreetSavanna } }, Entry { weight: 1, element: .Plan { plan: 306, proc: .None } }, Entry { weight: 10, element: .Plan { plan: 307, proc: .None } }
+    Entry { weight: 4, element: .Plan { plan: 338, proc: .None } }, Entry { weight: 4, element: .Plan { plan: 339, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 340, proc: .None } }
+    Entry { weight: 4, element: .Feature { feature: .SpruceTree } }, Entry { weight: 4, element: .Feature { feature: .SnowPile } }, Entry { weight: 1, element: .Feature { feature: .IcePile } }
+    Entry { weight: 9, element: .Empty }, Entry { weight: 2, element: .Plan { plan: 326, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 327, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 328, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 329, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 330, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 331, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 332, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 333, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 322, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 323, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 324, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 312, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 313, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 336, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 318, proc: .None } }, Entry { weight: 3, element: .Plan { plan: 325, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 310, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 311, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 317, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 334, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 314, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 319, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 320, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 321, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 337, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 335, proc: .None } }
+    Entry { weight: 3, element: .Plan { plan: 315, proc: .FarmSnowy } }, Entry { weight: 3, element: .Plan { plan: 316, proc: .FarmSnowy } }, Entry { weight: 2, element: .Plan { plan: 308, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 309, proc: .None } }, Entry { weight: 6, element: .Empty }, Entry { weight: 2, element: .Plan { plan: 341, proc: .StreetSnowyTaiga } }
+    Entry { weight: 2, element: .Plan { plan: 342, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 343, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 349, proc: .StreetSnowyTaiga } }
+    Entry { weight: 4, element: .Plan { plan: 350, proc: .StreetSnowyTaiga } }, Entry { weight: 4, element: .Plan { plan: 351, proc: .StreetSnowyTaiga } }, Entry { weight: 4, element: .Plan { plan: 352, proc: .StreetSnowyTaiga } }
+    Entry { weight: 7, element: .Plan { plan: 353, proc: .StreetSnowyTaiga } }, Entry { weight: 4, element: .Plan { plan: 354, proc: .StreetSnowyTaiga } }, Entry { weight: 4, element: .Plan { plan: 355, proc: .StreetSnowyTaiga } }
+    Entry { weight: 1, element: .Plan { plan: 344, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 345, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 346, proc: .StreetSnowyTaiga } }
+    Entry { weight: 2, element: .Plan { plan: 347, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 348, proc: .StreetSnowyTaiga } }, Entry { weight: 3, element: .Plan { plan: 356, proc: .StreetSnowyTaiga } }
+    Entry { weight: 1, element: .Plan { plan: 159, proc: .StreetSnowyTaiga } }, Entry { weight: 1, element: .Plan { plan: 160, proc: .StreetSnowyTaiga } }, Entry { weight: 1, element: .Plan { plan: 161, proc: .StreetSnowyTaiga } }
+    Entry { weight: 1, element: .Plan { plan: 162, proc: .StreetSnowyTaiga } }, Entry { weight: 100, element: .Plan { plan: 357, proc: .None } }, Entry { weight: 50, element: .Plan { plan: 358, proc: .None } }
+    Entry { weight: 150, element: .Plan { plan: 359, proc: .None } }, Entry { weight: 2, element: .Plan { plan: 390, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 391, proc: .None } }
+    Entry { weight: 3, element: .Plan { plan: 392, proc: .None } }, Entry { weight: 1, element: .Feature { feature: .SpruceTree } }, Entry { weight: 1, element: .Plan { plan: 361, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 360, proc: .None } }, Entry { weight: 10, element: .Plan { plan: 362, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 338, proc: .ZombieSnowy } }
+    Entry { weight: 1, element: .Plan { plan: 339, proc: .ZombieSnowy } }, Entry { weight: 1, element: .Plan { plan: 340, proc: .ZombieSnowy } }, Entry { weight: 4, element: .Feature { feature: .SpruceTree } }
+    Entry { weight: 4, element: .Feature { feature: .SnowPile } }, Entry { weight: 4, element: .Feature { feature: .IcePile } }, Entry { weight: 7, element: .Empty }
+    Entry { weight: 2, element: .Plan { plan: 366, proc: .ZombieSnowy } }, Entry { weight: 2, element: .Plan { plan: 367, proc: .ZombieSnowy } }, Entry { weight: 2, element: .Plan { plan: 368, proc: .ZombieSnowy } }
+    Entry { weight: 2, element: .Plan { plan: 369, proc: .ZombieSnowy } }, Entry { weight: 2, element: .Plan { plan: 370, proc: .ZombieSnowy } }, Entry { weight: 2, element: .Plan { plan: 371, proc: .ZombieSnowy } }
+    Entry { weight: 2, element: .Plan { plan: 372, proc: .ZombieSnowy } }, Entry { weight: 2, element: .Plan { plan: 373, proc: .ZombieSnowy } }, Entry { weight: 2, element: .Plan { plan: 363, proc: .ZombieSnowy } }
+    Entry { weight: 2, element: .Plan { plan: 364, proc: .ZombieSnowy } }, Entry { weight: 1, element: .Plan { plan: 365, proc: .ZombieSnowy } }, Entry { weight: 2, element: .Plan { plan: 312, proc: .ZombieSnowy } }
+    Entry { weight: 2, element: .Plan { plan: 313, proc: .ZombieSnowy } }, Entry { weight: 2, element: .Plan { plan: 336, proc: .ZombieSnowy } }, Entry { weight: 2, element: .Plan { plan: 318, proc: .ZombieSnowy } }
+    Entry { weight: 2, element: .Plan { plan: 325, proc: .ZombieSnowy } }, Entry { weight: 1, element: .Plan { plan: 310, proc: .ZombieSnowy } }, Entry { weight: 1, element: .Plan { plan: 311, proc: .ZombieSnowy } }
+    Entry { weight: 2, element: .Plan { plan: 317, proc: .ZombieSnowy } }, Entry { weight: 2, element: .Plan { plan: 334, proc: .ZombieSnowy } }, Entry { weight: 2, element: .Plan { plan: 314, proc: .ZombieSnowy } }
+    Entry { weight: 2, element: .Plan { plan: 319, proc: .ZombieSnowy } }, Entry { weight: 2, element: .Plan { plan: 320, proc: .ZombieSnowy } }, Entry { weight: 2, element: .Plan { plan: 321, proc: .ZombieSnowy } }
+    Entry { weight: 2, element: .Plan { plan: 337, proc: .ZombieSnowy } }, Entry { weight: 2, element: .Plan { plan: 335, proc: .ZombieSnowy } }, Entry { weight: 3, element: .Plan { plan: 315, proc: .ZombieSnowy } }
+    Entry { weight: 3, element: .Plan { plan: 316, proc: .ZombieSnowy } }, Entry { weight: 2, element: .Plan { plan: 308, proc: .ZombieSnowy } }, Entry { weight: 2, element: .Plan { plan: 309, proc: .ZombieSnowy } }
+    Entry { weight: 6, element: .Empty }, Entry { weight: 2, element: .Plan { plan: 374, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 375, proc: .StreetSnowyTaiga } }
+    Entry { weight: 2, element: .Plan { plan: 376, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 382, proc: .StreetSnowyTaiga } }, Entry { weight: 4, element: .Plan { plan: 383, proc: .StreetSnowyTaiga } }
+    Entry { weight: 4, element: .Plan { plan: 384, proc: .StreetSnowyTaiga } }, Entry { weight: 4, element: .Plan { plan: 385, proc: .StreetSnowyTaiga } }, Entry { weight: 7, element: .Plan { plan: 386, proc: .StreetSnowyTaiga } }
+    Entry { weight: 4, element: .Plan { plan: 387, proc: .StreetSnowyTaiga } }, Entry { weight: 4, element: .Plan { plan: 388, proc: .StreetSnowyTaiga } }, Entry { weight: 1, element: .Plan { plan: 377, proc: .StreetSnowyTaiga } }
+    Entry { weight: 2, element: .Plan { plan: 378, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 379, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 380, proc: .StreetSnowyTaiga } }
+    Entry { weight: 2, element: .Plan { plan: 381, proc: .StreetSnowyTaiga } }, Entry { weight: 3, element: .Plan { plan: 389, proc: .StreetSnowyTaiga } }, Entry { weight: 1, element: .Plan { plan: 393, proc: .None } }
+    Entry { weight: 10, element: .Plan { plan: 394, proc: .None } }, Entry { weight: 10, element: .Plan { plan: 444, proc: .None } }, Entry { weight: 4, element: .Plan { plan: 438, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 439, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 440, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 441, proc: .None } }
+    Entry { weight: 2, element: .Plan { plan: 442, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 443, proc: .None } }, Entry { weight: 4, element: .Feature { feature: .SpruceTree } }
+    Entry { weight: 4, element: .Feature { feature: .PineTree } }, Entry { weight: 2, element: .Feature { feature: .PumpkinPile } }, Entry { weight: 4, element: .Feature { feature: .TaigaGrass } }
+    Entry { weight: 1, element: .Feature { feature: .BerryBush } }, Entry { weight: 4, element: .Empty }, Entry { weight: 4, element: .Plan { plan: 412, proc: .Moss10 } }
+    Entry { weight: 4, element: .Plan { plan: 413, proc: .Moss10 } }, Entry { weight: 4, element: .Plan { plan: 414, proc: .Moss10 } }, Entry { weight: 4, element: .Plan { plan: 415, proc: .Moss10 } }
+    Entry { weight: 4, element: .Plan { plan: 416, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 406, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 407, proc: .Moss10 } }
+    Entry { weight: 2, element: .Plan { plan: 408, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 409, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 398, proc: .Moss10 } }
+    Entry { weight: 2, element: .Plan { plan: 419, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 401, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 410, proc: .Moss10 } }
+    Entry { weight: 1, element: .Plan { plan: 397, proc: .Moss10 } }, Entry { weight: 1, element: .Plan { plan: 396, proc: .Moss10 } }, Entry { weight: 3, element: .Plan { plan: 400, proc: .Moss10 } }
+    Entry { weight: 2, element: .Plan { plan: 417, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 399, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 404, proc: .Moss10 } }
+    Entry { weight: 2, element: .Plan { plan: 405, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 420, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 421, proc: .Moss10 } }
+    Entry { weight: 2, element: .Plan { plan: 418, proc: .Moss10 } }, Entry { weight: 6, element: .Plan { plan: 402, proc: .FarmTaiga } }, Entry { weight: 6, element: .Plan { plan: 403, proc: .FarmTaiga } }
+    Entry { weight: 1, element: .Plan { plan: 411, proc: .Moss10 } }, Entry { weight: 2, element: .Plan { plan: 395, proc: .Moss10 } }, Entry { weight: 6, element: .Empty }
+    Entry { weight: 2, element: .Plan { plan: 422, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 423, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 424, proc: .StreetSnowyTaiga } }
+    Entry { weight: 4, element: .Plan { plan: 431, proc: .StreetSnowyTaiga } }, Entry { weight: 4, element: .Plan { plan: 432, proc: .StreetSnowyTaiga } }, Entry { weight: 4, element: .Plan { plan: 433, proc: .StreetSnowyTaiga } }
+    Entry { weight: 7, element: .Plan { plan: 434, proc: .StreetSnowyTaiga } }, Entry { weight: 7, element: .Plan { plan: 435, proc: .StreetSnowyTaiga } }, Entry { weight: 4, element: .Plan { plan: 436, proc: .StreetSnowyTaiga } }
+    Entry { weight: 1, element: .Plan { plan: 425, proc: .StreetSnowyTaiga } }, Entry { weight: 1, element: .Plan { plan: 426, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 427, proc: .StreetSnowyTaiga } }
+    Entry { weight: 2, element: .Plan { plan: 428, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 429, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 430, proc: .StreetSnowyTaiga } }
+    Entry { weight: 3, element: .Plan { plan: 437, proc: .StreetSnowyTaiga } }, Entry { weight: 1, element: .Plan { plan: 159, proc: .StreetSnowyTaiga } }, Entry { weight: 1, element: .Plan { plan: 160, proc: .StreetSnowyTaiga } }
+    Entry { weight: 1, element: .Plan { plan: 161, proc: .StreetSnowyTaiga } }, Entry { weight: 1, element: .Plan { plan: 162, proc: .StreetSnowyTaiga } }, Entry { weight: 49, element: .Plan { plan: 445, proc: .Moss10 } }
+    Entry { weight: 49, element: .Plan { plan: 446, proc: .Moss10 } }, Entry { weight: 1, element: .Plan { plan: 483, proc: .ZombieTaiga } }, Entry { weight: 1, element: .Plan { plan: 484, proc: .ZombieTaiga } }
+    Entry { weight: 1, element: .Plan { plan: 448, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 447, proc: .None } }, Entry { weight: 10, element: .Plan { plan: 449, proc: .None } }
+    Entry { weight: 4, element: .Plan { plan: 438, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 439, proc: .None } }, Entry { weight: 1, element: .Plan { plan: 440, proc: .None } }
+    Entry { weight: 1, element: .Plan { plan: 441, proc: .None } }, Entry { weight: 4, element: .Feature { feature: .SpruceTree } }, Entry { weight: 4, element: .Feature { feature: .PineTree } }
+    Entry { weight: 2, element: .Feature { feature: .PumpkinPile } }, Entry { weight: 4, element: .Feature { feature: .TaigaGrass } }, Entry { weight: 1, element: .Feature { feature: .BerryBush } }
+    Entry { weight: 4, element: .Empty }, Entry { weight: 4, element: .Plan { plan: 459, proc: .ZombieTaiga } }, Entry { weight: 4, element: .Plan { plan: 460, proc: .ZombieTaiga } }
+    Entry { weight: 4, element: .Plan { plan: 461, proc: .ZombieTaiga } }, Entry { weight: 4, element: .Plan { plan: 462, proc: .ZombieTaiga } }, Entry { weight: 4, element: .Plan { plan: 463, proc: .ZombieTaiga } }
+    Entry { weight: 2, element: .Plan { plan: 454, proc: .ZombieTaiga } }, Entry { weight: 2, element: .Plan { plan: 455, proc: .ZombieTaiga } }, Entry { weight: 2, element: .Plan { plan: 456, proc: .ZombieTaiga } }
+    Entry { weight: 2, element: .Plan { plan: 457, proc: .ZombieTaiga } }, Entry { weight: 2, element: .Plan { plan: 398, proc: .ZombieTaiga } }, Entry { weight: 2, element: .Plan { plan: 465, proc: .ZombieTaiga } }
+    Entry { weight: 2, element: .Plan { plan: 401, proc: .ZombieTaiga } }, Entry { weight: 2, element: .Plan { plan: 458, proc: .ZombieTaiga } }, Entry { weight: 1, element: .Plan { plan: 397, proc: .ZombieTaiga } }
+    Entry { weight: 2, element: .Plan { plan: 451, proc: .ZombieTaiga } }, Entry { weight: 2, element: .Plan { plan: 417, proc: .ZombieTaiga } }, Entry { weight: 2, element: .Plan { plan: 450, proc: .ZombieTaiga } }
+    Entry { weight: 2, element: .Plan { plan: 453, proc: .ZombieTaiga } }, Entry { weight: 2, element: .Plan { plan: 405, proc: .ZombieTaiga } }, Entry { weight: 2, element: .Plan { plan: 420, proc: .ZombieTaiga } }
+    Entry { weight: 2, element: .Plan { plan: 466, proc: .ZombieTaiga } }, Entry { weight: 2, element: .Plan { plan: 464, proc: .ZombieTaiga } }, Entry { weight: 6, element: .Plan { plan: 402, proc: .ZombieTaiga } }
+    Entry { weight: 6, element: .Plan { plan: 452, proc: .ZombieTaiga } }, Entry { weight: 1, element: .Plan { plan: 411, proc: .ZombieTaiga } }, Entry { weight: 2, element: .Plan { plan: 395, proc: .ZombieTaiga } }
+    Entry { weight: 6, element: .Empty }, Entry { weight: 2, element: .Plan { plan: 467, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 468, proc: .StreetSnowyTaiga } }
+    Entry { weight: 2, element: .Plan { plan: 469, proc: .StreetSnowyTaiga } }, Entry { weight: 4, element: .Plan { plan: 476, proc: .StreetSnowyTaiga } }, Entry { weight: 4, element: .Plan { plan: 477, proc: .StreetSnowyTaiga } }
+    Entry { weight: 4, element: .Plan { plan: 478, proc: .StreetSnowyTaiga } }, Entry { weight: 7, element: .Plan { plan: 479, proc: .StreetSnowyTaiga } }, Entry { weight: 7, element: .Plan { plan: 480, proc: .StreetSnowyTaiga } }
+    Entry { weight: 4, element: .Plan { plan: 481, proc: .StreetSnowyTaiga } }, Entry { weight: 1, element: .Plan { plan: 470, proc: .StreetSnowyTaiga } }, Entry { weight: 1, element: .Plan { plan: 471, proc: .StreetSnowyTaiga } }
+    Entry { weight: 2, element: .Plan { plan: 472, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 473, proc: .StreetSnowyTaiga } }, Entry { weight: 2, element: .Plan { plan: 474, proc: .StreetSnowyTaiga } }
+    Entry { weight: 2, element: .Plan { plan: 475, proc: .StreetSnowyTaiga } }, Entry { weight: 3, element: .Plan { plan: 482, proc: .StreetSnowyTaiga } }, Entry { weight: 1, element: .Plan { plan: 485, proc: .None } }
+    Entry { weight: 10, element: .Plan { plan: 486, proc: .None } }
+]
+
+/// Finds a pool index by name, with or without the `minecraft:` prefix.
+pub fn find(name: str) -> Option<u16> {
+    let key: view str = if name.starts_with("minecraft:") { name[10..name.len()] } else { name[0..name.len()] }
+    let (lo, hi): (u64, u64) = (0, POOL_COUNT)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let cur: view str = POOL_NAMES[mid][0..POOL_NAMES[mid].len()]
+        if cur == key { return .Some(mid.to_u16()) }
+        if cur < key { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+/// The starting town center pool for a village biome, if villages start there.
+pub fn village_start(biome: u8) -> Option<u16> {
+    match biome {
+        1 => .Some(PLAINS_START), 2 => .Some(DESERT_START), 5 => .Some(TAIGA_START)
+        12 => .Some(SNOWY_START), 35 => .Some(SAVANNA_START), _ => .None
+    }
+}

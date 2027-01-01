@@ -1,6 +1,15 @@
 /// Flowers, grass, mushrooms, and what grows in the sea.
 namespace bloodseed.plants
 
+const SIDE: i64 = bloodseed.scene.SIDE
+const BEFORE: i64 = bloodseed.scene.BEFORE
+const LAYER: i64 = bloodseed.scene.LAYER
+const USIDE: u64 = SIDE.to_u64()
+const ULAYER: u64 = LAYER.to_u64()
+const WORLD_LEN: u64 = 256 * ULAYER
+const TOP_LAYER: u64 = 255 * ULAYER
+const TOP_FLOWER: u64 = 254 * ULAYER
+
 const LCG_A: u64 = 0x5deece66d
 const LCG_C: u64 = 11
 const LCG_MASK: u64 = (1 << 48) - 1
@@ -58,7 +67,6 @@ const MELON: u16 = bloodseed.states.of("melon")
 const SEAGRASS: u16 = bloodseed.states.of("seagrass")
 const TALL_SEAGRASS_LOWER: u16 = bloodseed.states.of("tall_seagrass[half=lower]")
 const TALL_SEAGRASS_UPPER: u16 = bloodseed.states.of("tall_seagrass[half=upper]")
-
 const KELP_FIRST: u16 = bloodseed.states.of("kelp[age=0]")
 const KELP_LAST: u16 = bloodseed.states.of("kelp[age=25]")
 const KELP_PLANT: u16 = bloodseed.states.of("kelp_plant")
@@ -72,63 +80,32 @@ const BAMBOO_TOP_LARGE: u16 = bloodseed.states.of("bamboo[age=1,leaves=large,sta
 const BAMBOO_TOP_SMALL: u16 = bloodseed.states.of("bamboo[age=1,leaves=small,stage=0]")
 
 const SEA_PICKLE_STATES: [u16; 4] = [
-    bloodseed.states.of("sea_pickle[pickles=1,waterlogged=true]")
-    bloodseed.states.of("sea_pickle[pickles=2,waterlogged=true]")
-    bloodseed.states.of("sea_pickle[pickles=3,waterlogged=true]")
-    bloodseed.states.of("sea_pickle[pickles=4,waterlogged=true]")
+    bloodseed.states.of("sea_pickle[pickles=1,waterlogged=true]"), bloodseed.states.of("sea_pickle[pickles=2,waterlogged=true]")
+    bloodseed.states.of("sea_pickle[pickles=3,waterlogged=true]"), bloodseed.states.of("sea_pickle[pickles=4,waterlogged=true]")
 ]
-
 const PLAINS_TULIPS: [u16; 4] = [
-    bloodseed.states.of("orange_tulip")
-    bloodseed.states.of("red_tulip")
-    bloodseed.states.of("pink_tulip")
-    bloodseed.states.of("white_tulip")
+    bloodseed.states.of("orange_tulip"), bloodseed.states.of("red_tulip"), bloodseed.states.of("pink_tulip"), bloodseed.states.of("white_tulip")
 ]
-
 const PLAINS_OTHER: [u16; 4] = [
-    bloodseed.states.of("poppy")
-    bloodseed.states.of("azure_bluet")
-    bloodseed.states.of("oxeye_daisy")
-    bloodseed.states.of("cornflower")
+    bloodseed.states.of("poppy"), bloodseed.states.of("azure_bluet"), bloodseed.states.of("oxeye_daisy"), bloodseed.states.of("cornflower")
 ]
-
 const DANDELION: u16 = bloodseed.states.of("dandelion")
-
 const FOREST_FLOWERS: [u16; 11] = [
-    bloodseed.states.of("dandelion")
-    bloodseed.states.of("poppy")
-    bloodseed.states.of("allium")
-    bloodseed.states.of("azure_bluet")
-    bloodseed.states.of("red_tulip")
-    bloodseed.states.of("orange_tulip")
-    bloodseed.states.of("white_tulip")
-    bloodseed.states.of("pink_tulip")
-    bloodseed.states.of("oxeye_daisy")
-    bloodseed.states.of("cornflower")
-    bloodseed.states.of("lily_of_the_valley")
+    bloodseed.states.of("dandelion"), bloodseed.states.of("poppy"), bloodseed.states.of("allium"), bloodseed.states.of("azure_bluet")
+    bloodseed.states.of("red_tulip"), bloodseed.states.of("orange_tulip"), bloodseed.states.of("white_tulip"), bloodseed.states.of("pink_tulip")
+    bloodseed.states.of("oxeye_daisy"), bloodseed.states.of("cornflower"), bloodseed.states.of("lily_of_the_valley")
 ]
-
 const CORAL_BLOCKS: [u16; 5] = [
-    bloodseed.states.of("tube_coral_block")
-    bloodseed.states.of("brain_coral_block")
-    bloodseed.states.of("bubble_coral_block")
-    bloodseed.states.of("fire_coral_block")
-    bloodseed.states.of("horn_coral_block")
+    bloodseed.states.of("tube_coral_block"), bloodseed.states.of("brain_coral_block"), bloodseed.states.of("bubble_coral_block")
+    bloodseed.states.of("fire_coral_block"), bloodseed.states.of("horn_coral_block")
 ]
-
 const CORALS: [u16; 10] = [
-    bloodseed.states.of("tube_coral[waterlogged=true]")
-    bloodseed.states.of("brain_coral[waterlogged=true]")
-    bloodseed.states.of("bubble_coral[waterlogged=true]")
-    bloodseed.states.of("fire_coral[waterlogged=true]")
-    bloodseed.states.of("horn_coral[waterlogged=true]")
-    bloodseed.states.of("tube_coral_fan[waterlogged=true]")
-    bloodseed.states.of("brain_coral_fan[waterlogged=true]")
-    bloodseed.states.of("bubble_coral_fan[waterlogged=true]")
-    bloodseed.states.of("fire_coral_fan[waterlogged=true]")
-    bloodseed.states.of("horn_coral_fan[waterlogged=true]")
+    bloodseed.states.of("tube_coral[waterlogged=true]"), bloodseed.states.of("brain_coral[waterlogged=true]")
+    bloodseed.states.of("bubble_coral[waterlogged=true]"), bloodseed.states.of("fire_coral[waterlogged=true]")
+    bloodseed.states.of("horn_coral[waterlogged=true]"), bloodseed.states.of("tube_coral_fan[waterlogged=true]")
+    bloodseed.states.of("brain_coral_fan[waterlogged=true]"), bloodseed.states.of("bubble_coral_fan[waterlogged=true]")
+    bloodseed.states.of("fire_coral_fan[waterlogged=true]"), bloodseed.states.of("horn_coral_fan[waterlogged=true]")
 ]
-
 const CORAL_PLANT_FIRST: u16 = bloodseed.states.of("tube_coral[waterlogged=true]")
 const CORAL_PLANT_LAST: u16 = bloodseed.states.of("horn_coral[waterlogged=false]")
 const CORAL_FAN_FIRST: u16 = bloodseed.states.of("tube_coral_fan[waterlogged=true]")
@@ -137,46 +114,21 @@ const CORAL_FAN_LAST: u16 = bloodseed.states.of("horn_coral_fan[waterlogged=fals
 /// Horizontal directions in the game's plane order: north, east, south, west.
 const HORIZ_DX: [i64; 4] = [0, 1, 0, -1]
 const HORIZ_DZ: [i64; 4] = [-1, 0, 1, 0]
-const HORIZ_OFF: [i64; 4] = [-48, 1, 48, -1]
+const HORIZ_OFF: [i64; 4] = [-SIDE, 1, SIDE, -1]
 
 /// Wall coral fans by kind (tube, brain, bubble, fire, horn) and horizontal direction (north, east, south, west).
 const WALL_CORALS: [[u16; 4]; 5] = [
-    [
-        bloodseed.states.of("tube_coral_wall_fan[facing=north,waterlogged=true]")
-        bloodseed.states.of("tube_coral_wall_fan[facing=east,waterlogged=true]")
-        bloodseed.states.of("tube_coral_wall_fan[facing=south,waterlogged=true]")
-        bloodseed.states.of("tube_coral_wall_fan[facing=west,waterlogged=true]")
-    ]
-    [
-        bloodseed.states.of("brain_coral_wall_fan[facing=north,waterlogged=true]")
-        bloodseed.states.of("brain_coral_wall_fan[facing=east,waterlogged=true]")
-        bloodseed.states.of("brain_coral_wall_fan[facing=south,waterlogged=true]")
-        bloodseed.states.of("brain_coral_wall_fan[facing=west,waterlogged=true]")
-    ]
-    [
-        bloodseed.states.of("bubble_coral_wall_fan[facing=north,waterlogged=true]")
-        bloodseed.states.of("bubble_coral_wall_fan[facing=east,waterlogged=true]")
-        bloodseed.states.of("bubble_coral_wall_fan[facing=south,waterlogged=true]")
-        bloodseed.states.of("bubble_coral_wall_fan[facing=west,waterlogged=true]")
-    ]
-    [
-        bloodseed.states.of("fire_coral_wall_fan[facing=north,waterlogged=true]")
-        bloodseed.states.of("fire_coral_wall_fan[facing=east,waterlogged=true]")
-        bloodseed.states.of("fire_coral_wall_fan[facing=south,waterlogged=true]")
-        bloodseed.states.of("fire_coral_wall_fan[facing=west,waterlogged=true]")
-    ]
-    [
-        bloodseed.states.of("horn_coral_wall_fan[facing=north,waterlogged=true]")
-        bloodseed.states.of("horn_coral_wall_fan[facing=east,waterlogged=true]")
-        bloodseed.states.of("horn_coral_wall_fan[facing=south,waterlogged=true]")
-        bloodseed.states.of("horn_coral_wall_fan[facing=west,waterlogged=true]")
-    ]
+    [bloodseed.states.of("tube_coral_wall_fan[facing=north,waterlogged=true]"), bloodseed.states.of("tube_coral_wall_fan[facing=east,waterlogged=true]"), bloodseed.states.of("tube_coral_wall_fan[facing=south,waterlogged=true]"), bloodseed.states.of("tube_coral_wall_fan[facing=west,waterlogged=true]")]
+    [bloodseed.states.of("brain_coral_wall_fan[facing=north,waterlogged=true]"), bloodseed.states.of("brain_coral_wall_fan[facing=east,waterlogged=true]"), bloodseed.states.of("brain_coral_wall_fan[facing=south,waterlogged=true]"), bloodseed.states.of("brain_coral_wall_fan[facing=west,waterlogged=true]")]
+    [bloodseed.states.of("bubble_coral_wall_fan[facing=north,waterlogged=true]"), bloodseed.states.of("bubble_coral_wall_fan[facing=east,waterlogged=true]"), bloodseed.states.of("bubble_coral_wall_fan[facing=south,waterlogged=true]"), bloodseed.states.of("bubble_coral_wall_fan[facing=west,waterlogged=true]")]
+    [bloodseed.states.of("fire_coral_wall_fan[facing=north,waterlogged=true]"), bloodseed.states.of("fire_coral_wall_fan[facing=east,waterlogged=true]"), bloodseed.states.of("fire_coral_wall_fan[facing=south,waterlogged=true]"), bloodseed.states.of("fire_coral_wall_fan[facing=west,waterlogged=true]")]
+    [bloodseed.states.of("horn_coral_wall_fan[facing=north,waterlogged=true]"), bloodseed.states.of("horn_coral_wall_fan[facing=east,waterlogged=true]"), bloodseed.states.of("horn_coral_wall_fan[facing=south,waterlogged=true]"), bloodseed.states.of("horn_coral_wall_fan[facing=west,waterlogged=true]")]
 ]
 
 /// Bit flags per block state for what can stand where.
 const F_REPL: u16 = 1
 const F_BUSH: u16 = 2
-const F_DIRT: u16 = 4
+const F_GRASS: u16 = 4
 const F_MUSH: u16 = 8
 const F_DEAD: u16 = 16
 const F_BAMBOO: u16 = 32
@@ -206,7 +158,8 @@ fn build_flags() -> [u16; 65536] {
         let water = st >= WATER_FIRST && st <= WATER_LAST
         let kelp = st >= KELP_FIRST && st <= KELP_LAST
         let frosted = st >= FROSTED_ICE_FIRST && st <= FROSTED_ICE_LAST
-        if dirt { f |= F_DIRT | F_BUSH | F_SUGAR | F_BAMBOO }
+        if st == GRASS_BLOCK || st == GRASS_BLOCK_SNOWY { f |= F_GRASS }
+        if dirt { f |= F_BUSH | F_SUGAR | F_BAMBOO }
         if st >= FARMLAND_FIRST && st <= FARMLAND_LAST { f |= F_BUSH }
         if mush { f |= F_MUSH }
         if sand || st == TERRACOTTA || (st >= COLOR_TERRACOTTA_FIRST && st <= COLOR_TERRACOTTA_LAST) || st == DIRT || st == COARSE_DIRT || st == PODZOL || st == PODZOL_SNOWY { f |= F_DEAD }
@@ -248,50 +201,23 @@ const STEP1: (u64, u64) = lcg_skip(1)
 const STEP2: (u64, u64) = lcg_skip(2)
 const STEP3: (u64, u64) = lcg_skip(3)
 const STEP5: (u64, u64) = lcg_skip(5)
-const STEP8: (u64, u64) = lcg_skip(8)
-const STEP32: (u64, u64) = lcg_skip(32)
 const STEP48: (u64, u64) = lcg_skip(48)
-const SKIP_24: (u64, u64) = lcg_skip(24)
-const SKIP_60: (u64, u64) = lcg_skip(60)
-const SKIP_192: (u64, u64) = lcg_skip(192)
-const SKIP_384: (u64, u64) = lcg_skip(384)
 const SKIP_768: (u64, u64) = lcg_skip(768)
 
-/// SIMD LCG jump tables for vectorised draws and fast rejection-checked skips.
-const JUMP_A: simd<u64, 8> = lcg_jump_a(0)
-const JUMP_C: simd<u64, 8> = lcg_jump_c(0)
-const JUMP8_A: simd<u64, 8> = lcg_jump_a(8)
-const JUMP8_C: simd<u64, 8> = lcg_jump_c(8)
-const JUMP16_A: simd<u64, 8> = lcg_jump_a(16)
-const JUMP16_C: simd<u64, 8> = lcg_jump_c(16)
-const JUMP24_A: simd<u64, 8> = lcg_jump_a(24)
-const JUMP24_C: simd<u64, 8> = lcg_jump_c(24)
-const SOA6_A: simd<u64, 8> = lcg_stride_a(6)
-const SOA6_C: simd<u64, 8> = lcg_stride_c(6)
+/// SIMD LCG jump tables for vectorised 8-try patch searches and sea pickles.
+const JUMP_A: simd<u64, 8> = lcg_vec(1, false)
+const JUMP_C: simd<u64, 8> = lcg_vec(1, true)
+const SOA6_A: simd<u64, 8> = lcg_vec(6, false)
+const SOA6_C: simd<u64, 8> = lcg_vec(6, true)
 const SHIFT_884: simd<u64, 8> = std.simd.u64x8.from_array([45, 45, 45, 45, 46, 0, 0, 0])
 
-fn lcg_jump_a(base: u64) -> simd<u64, 8> {
-    let a: [u64; 8] = [0; 8]
-    for k in 0..8u64 { a[k] = lcg_skip(base + k + 1).0 }
-    std.simd.u64x8.from_array(a)
-}
-
-fn lcg_jump_c(base: u64) -> simd<u64, 8> {
-    let c: [u64; 8] = [0; 8]
-    for k in 0..8u64 { c[k] = lcg_skip(base + k + 1).1 }
-    std.simd.u64x8.from_array(c)
-}
-
-fn lcg_stride_a(stride: u64) -> simd<u64, 8> {
-    let a: [u64; 8] = [0; 8]
-    for k in 0..8u64 { a[k] = lcg_skip(k * stride + 1).0 }
-    std.simd.u64x8.from_array(a)
-}
-
-fn lcg_stride_c(stride: u64) -> simd<u64, 8> {
-    let c: [u64; 8] = [0; 8]
-    for k in 0..8u64 { c[k] = lcg_skip(k * stride + 1).1 }
-    std.simd.u64x8.from_array(c)
+fn lcg_vec(stride: u64, add: bool) -> simd<u64, 8> {
+    let v: [u64; 8] = [0; 8]
+    for k in 0..8u64 {
+        let p = lcg_skip(k * stride + 1)
+        v[k] = if add { p.1 } else { p.0 }
+    }
+    std.simd.u64x8.from_array(v)
 }
 
 @inline(always) @overflow(wrap)
@@ -354,232 +280,11 @@ fn is_sugar_cane(st: u16) -> bool { (st - SUGAR_CANE_FIRST) <= 15 }
 @inline(always) @overflow(wrap)
 fn is_frosted_ice(st: u16) -> bool { (st - FROSTED_ICE_FIRST) <= 3 }
 
+/// Returns true when `(x, z)` has at least `m` columns of room to every edge of the scene.
 @inline(always) @overflow(wrap)
-fn idx_of(x: i64, y: i64, z: i64) -> u64 { ((y * 48 + z + 16) * 48 + x + 16).to_u64() }
-
-/// Probes a `7x3x7` power-of-2 patch in the sky using only the surface heightmap.
-/// Collects `bidx = idx_of(tx, ty - 1, tz)` for tries with `ty <= surface(tx, tz)` and advances `r.state`.
-@inline(never) @overflow(wrap)
-fn sky_pow2_hits(s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, oy: i64, z: i64, tries: i32, mut hits: [u32; 64]) -> u64 {
-    let a1 = std.simd.u64x8.splat(STEP1.0)
-    let c1 = std.simd.u64x8.splat(STEP1.1)
-    let a2 = std.simd.u64x8.splat(STEP2.0)
-    let c2 = std.simd.u64x8.splat(STEP2.1)
-    let a48 = std.simd.u64x8.splat(STEP48.0)
-    let c48 = std.simd.u64x8.splat(STEP48.1)
-    let s45 = std.simd.u64x8.splat(45)
-    let s46 = std.simd.u64x8.splat(46)
-    let m7 = std.simd.u64x8.splat(7)
-    let m3 = std.simd.u64x8.splat(3)
-    let xv = std.simd.u64x8.splat(x.to_u64())
-    let yv = std.simd.u64x8.splat(oy.to_u64())
-    let zv = std.simd.u64x8.splat(z.to_u64())
-    let v0 = std.simd.u64x8.splat(r.state) * SOA6_A + SOA6_C
-    let batches = tries >> 3
-    let last5 = v0
-    let nhits: u64 = 0
-    for _ in 0..batches {
-        let v1 = v0 * a1 + c1
-        let v2 = v0 * a2 + c2
-        let v3 = v2 * a1 + c1
-        let v4 = v2 * a2 + c2
-        let v5 = v4 * a1 + c1
-        let txs = (xv + ((v0 >> s45) & m7) - ((v1 >> s45) & m7)).to_array()
-        let tys = (yv + ((v2 >> s46) & m3) - ((v3 >> s46) & m3)).to_array()
-        let tzs = (zv + ((v4 >> s45) & m7) - ((v5 >> s45) & m7)).to_array()
-        last5 = v5
-        v0 = v0 * a48 + c48
-        for lane in 0..8u64 {
-            let tx = txs[lane].to_i64()
-            let tz = tzs[lane].to_i64()
-            let ty = tys[lane].to_i64()
-            if ty <= s.height(.Surface, tx, tz) && (ty - 1).to_u64() < 255 {
-                hits[nhits] = idx_of(tx, ty - 1, tz).to_u32()
-                nhits += 1
-            }
-        }
-    }
-    r.state = last5.lane(7) & LCG_MASK
-    nhits
-}
-
-/// Probes a flower patch in the sky using only the surface heightmap.
-/// Returns `nhits`, or `u64.MAX` if SIMD rejection triggers (leaving `r.state` unchanged).
-@inline(never) @overflow(wrap)
-fn sky_flower_hits(s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64, tries: i32, mut hits: [u32; 64]) -> u64 {
-    let a1 = std.simd.u64x8.splat(STEP1.0)
-    let c1 = std.simd.u64x8.splat(STEP1.1)
-    let a2 = std.simd.u64x8.splat(STEP2.0)
-    let c2 = std.simd.u64x8.splat(STEP2.1)
-    let a48 = std.simd.u64x8.splat(STEP48.0)
-    let c48 = std.simd.u64x8.splat(STEP48.1)
-    let s17 = std.simd.u64x8.splat(17)
-    let s33 = std.simd.u64x8.splat(33)
-    let s34 = std.simd.u64x8.splat(34)
-    let m31 = std.simd.u64x8.splat(0x7fffffff)
-    let mag7 = std.simd.u64x8.splat(2454267027)
-    let mag3 = std.simd.u64x8.splat(2863311531)
-    let c7 = std.simd.u64x8.splat(7)
-    let c3 = std.simd.u64x8.splat(3)
-    let xv = std.simd.u64x8.splat(x.to_u64())
-    let yv = std.simd.u64x8.splat(y.to_u64())
-    let zv = std.simd.u64x8.splat(z.to_u64())
-    let v0 = std.simd.u64x8.splat(r.state) * SOA6_A + SOA6_C
-    let bmax = std.simd.u64x8.splat(0)
-    let batches = tries >> 3
-    let last5 = v0
-    let nhits: u64 = 0
-    for _ in 0..batches {
-        let v1 = v0 * a1 + c1
-        let v2 = v0 * a2 + c2
-        let v3 = v2 * a1 + c1
-        let v4 = v2 * a2 + c2
-        let v5 = v4 * a1 + c1
-        let b0 = (v0 >> s17) & m31
-        let b1 = (v1 >> s17) & m31
-        let b2 = (v2 >> s17) & m31
-        let b3 = (v3 >> s17) & m31
-        let b4 = (v4 >> s17) & m31
-        let b5 = (v5 >> s17) & m31
-        last5 = v5
-        v0 = v0 * a48 + c48
-        bmax = bmax.max(b0.max(b1).max(b2.max(b3)).max(b4.max(b5)))
-        let txs = (xv + (b0 - b1) - (((b0 * mag7) >> s34) - ((b1 * mag7) >> s34)) * c7).to_array()
-        let tys = (yv + (b2 - b3) - (((b2 * mag3) >> s33) - ((b3 * mag3) >> s33)) * c3).to_array()
-        let tzs = (zv + (b4 - b5) - (((b4 * mag7) >> s34) - ((b5 * mag7) >> s34)) * c7).to_array()
-        for lane in 0..8u64 {
-            let tx = txs[lane].to_i64()
-            let tz = tzs[lane].to_i64()
-            let ty = tys[lane].to_i64()
-            if ty <= s.height(.Surface, tx, tz) && (ty - 1).to_u64() < 254 {
-                hits[nhits] = idx_of(tx, ty - 1, tz).to_u32()
-                nhits += 1
-            }
-        }
-    }
-    if bmax.reduce_max() >= 0x7ffffffe { return std.u64.MAX }
-    r.state = last5.lane(7) & LCG_MASK
-    nhits
-}
-
-/// Probes a `tries=20` sugar cane patch in the sky using the surface heightmap.
-/// Returns true if any try can place (or rejection triggers), leaving `r.state` unchanged on true.
-@inline(never) @overflow(wrap)
-fn sky_cane_hits(s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    let blocks: [u16] = s.blocks.view_of()
-    if blocks.len() < 589824 { return false }
-    let a1 = std.simd.u64x8.splat(STEP1.0)
-    let c1 = std.simd.u64x8.splat(STEP1.1)
-    let a3 = std.simd.u64x8.splat(STEP3.0)
-    let c3 = std.simd.u64x8.splat(STEP3.1)
-    let a48 = std.simd.u64x8.splat(STEP48.0)
-    let c48 = std.simd.u64x8.splat(STEP48.1)
-    let s17 = std.simd.u64x8.splat(17)
-    let s34 = std.simd.u64x8.splat(34)
-    let m31 = std.simd.u64x8.splat(0x7fffffff)
-    let mag5 = std.simd.u64x8.splat(3435973837)
-    let c5 = std.simd.u64x8.splat(5)
-    let xv = std.simd.u64x8.splat(x.to_u64())
-    let zv = std.simd.u64x8.splat(z.to_u64())
-    let v0 = std.simd.u64x8.splat(r.state) * SOA6_A + SOA6_C
-    let bmax = std.simd.u64x8.splat(0)
-    for _ in 0..2i32 {
-        let v1 = v0 * a1 + c1
-        let v4 = v1 * a3 + c3
-        let v5 = v4 * a1 + c1
-        let b0 = (v0 >> s17) & m31
-        let b1 = (v1 >> s17) & m31
-        let b4 = (v4 >> s17) & m31
-        let b5 = (v5 >> s17) & m31
-        v0 = v0 * a48 + c48
-        bmax = bmax.max(b0.max(b1).max(b4.max(b5)))
-        let txs = (xv + (b0 - b1) - (((b0 * mag5) >> s34) - ((b1 * mag5) >> s34)) * c5).to_array()
-        let tzs = (zv + (b4 - b5) - (((b4 * mag5) >> s34) - ((b5 * mag5) >> s34)) * c5).to_array()
-        for lane in 0..8u64 {
-            let tx = txs[lane].to_i64()
-            let tz = tzs[lane].to_i64()
-            if y <= s.height(.Surface, tx, tz) {
-                let bidx = idx_of(tx, y - 1, tz)
-                if bidx >= 48 && bidx < 587472 && is_air(blocks[bidx + 2304]) && FLAGS[blocks[bidx].to_u64()] & F_SUGAR != 0 {
-                    let w = FLAGS[blocks[bidx - 1].to_u64()] | FLAGS[blocks[bidx + 1].to_u64()]
-                        | FLAGS[blocks[bidx - 48].to_u64()] | FLAGS[blocks[bidx + 48].to_u64()]
-                    if w & F_WET != 0 { return true }
-                }
-            }
-        }
-    }
-    let v1 = v0 * a1 + c1
-    let v4 = v1 * a3 + c3
-    let v5 = v4 * a1 + c1
-    let b0 = (v0 >> s17) & m31
-    let b1 = (v1 >> s17) & m31
-    let b4 = (v4 >> s17) & m31
-    let b5 = (v5 >> s17) & m31
-    bmax = bmax.max(b0.max(b1).max(b4.max(b5)))
-    let txs = (xv + (b0 - b1) - (((b0 * mag5) >> s34) - ((b1 * mag5) >> s34)) * c5).to_array()
-    let tzs = (zv + (b4 - b5) - (((b4 * mag5) >> s34) - ((b5 * mag5) >> s34)) * c5).to_array()
-    for lane in 0..4u64 {
-        let tx = txs[lane].to_i64()
-        let tz = tzs[lane].to_i64()
-        if y <= s.height(.Surface, tx, tz) {
-            let bidx = idx_of(tx, y - 1, tz)
-            if bidx >= 48 && bidx < 587472 && is_air(blocks[bidx + 2304]) && FLAGS[blocks[bidx].to_u64()] & F_SUGAR != 0 {
-                let w = FLAGS[blocks[bidx - 1].to_u64()] | FLAGS[blocks[bidx + 1].to_u64()]
-                    | FLAGS[blocks[bidx - 48].to_u64()] | FLAGS[blocks[bidx + 48].to_u64()]
-                if w & F_WET != 0 { return true }
-            }
-        }
-    }
-    if bmax.reduce_max() >= 0x7ffffffd { return true }
-    r.state = v5.lane(3) & LCG_MASK
-    false
-}
-
-/// Fast 4-way SIMD skip of `steps` (a multiple of 8) LCG draws when none reach `limit`; returns false on rejection.
-@overflow(wrap)
-fn try_skip_simd(mut r: bloodseed.java_random.Random, steps: u64, limit: u64) -> bool {
-    let s17 = std.simd.u64x8.splat(17)
-    let m31 = std.simd.u64x8.splat(0x7fffffff)
-    let bmax = std.simd.u64x8.splat(0)
-    let cur = r.state
-    let chunks = steps >> 5
-    if chunks > 0 {
-        let a32 = std.simd.u64x8.splat(STEP32.0)
-        let c32 = std.simd.u64x8.splat(STEP32.1)
-        let sv = std.simd.u64x8.splat(cur)
-        let v0 = sv * JUMP_A + JUMP_C
-        let v1 = sv * JUMP8_A + JUMP8_C
-        let v2 = sv * JUMP16_A + JUMP16_C
-        let v3 = sv * JUMP24_A + JUMP24_C
-        let last3 = v3
-        for _ in 0..chunks {
-            let m01 = ((v0 >> s17) & m31).max((v1 >> s17) & m31)
-            let m23 = ((v2 >> s17) & m31).max((v3 >> s17) & m31)
-            bmax = bmax.max(m01.max(m23))
-            last3 = v3
-            v0 = v0 * a32 + c32
-            v1 = v1 * a32 + c32
-            v2 = v2 * a32 + c32
-            v3 = v3 * a32 + c32
-        }
-        cur = last3.lane(7) & LCG_MASK
-    }
-    let rem = (steps & 31) >> 3
-    if rem > 0 {
-        let a8 = std.simd.u64x8.splat(STEP8.0)
-        let c8 = std.simd.u64x8.splat(STEP8.1)
-        let v = std.simd.u64x8.splat(cur) * JUMP_A + JUMP_C
-        let last = v
-        for _ in 0..rem {
-            bmax = bmax.max((v >> s17) & m31)
-            last = v
-            v = v * a8 + c8
-        }
-        cur = last.lane(7) & LCG_MASK
-    }
-    if bmax.reduce_max() >= limit { return false }
-    r.state = cur
-    true
+fn has_margin(x: i64, z: i64, m: i64) -> bool {
+    let span = (SIDE - 2 * m).to_u64()
+    (x + BEFORE - m).to_u64() < span && (z + BEFORE - m).to_u64() < span
 }
 
 /// Picks the block state for a patch at world coordinates `(wx, wz)`.
@@ -625,716 +330,229 @@ fn pick_state(src: bloodseed.plans.Source, mut turned: bool, info: bloodseed.noi
     }
 }
 
-/// Scalar fallback for the full flower patch when SIMD rejection triggers.
-@cold @overflow(wrap)
-fn patch_flower_slow(state: u16, tries: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    let st = r.state
-    let placed = false
-    for _ in 0..tries {
-        let tx = x + step_small(mut st, 7, RECIP_7) - step_small(mut st, 7, RECIP_7)
-        let ty = y + step_small(mut st, 3, RECIP_3) - step_small(mut st, 3, RECIP_3)
-        let tz = z + step_small(mut st, 7, RECIP_7) - step_small(mut st, 7, RECIP_7)
-        if (ty - 1).to_u64() >= 254 { continue }
-        let idx = idx_of(tx, ty, tz)
-        if is_air(s.blocks[idx]) && is_bush_ground(s.blocks[idx - 2304]) {
-            s.set(tx, ty, tz, state)
-            placed = true
-        }
-    }
-    r.state = st
-    placed
-}
+/// Which random spread and cell test the unified patch search runs.
+@derive(Copy, Eq)
+enum SearchKind { Pow2, Flower, Cane }
 
-/// Flower patch (`dx=7, dy=3, dz=7`), 8-wide SoA ZMM probe then place.
-@inline(never) @overflow(wrap)
-fn patch_flower_std(state: u16, tries: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    if tries <= 0 { return false }
-    if y + 2 <= 0 {
-        let steps = (tries * 6).to_u64()
-        if steps & 7 == 0 && try_skip_simd(mut r, steps, 0x7ffffffe) { return false }
-        return patch_flower_slow(state, tries, mut s, mut r, x, y, z)
-    }
-    if tries > 64 || (tries & 7) != 0 || (x + 10).to_u64() > 35 || (z + 10).to_u64() > 35 || (y + 2).to_u64() > 260 {
-        return patch_flower_slow(state, tries, mut s, mut r, x, y, z)
-    }
-    if s.height(.Surface, x, z) < y - 2 {
-        let cand: [u32; 64] = [0; 64]
-        let n = sky_flower_hits(s, mut r, x, y, z, tries, mut cand)
-        if n == std.u64.MAX { return patch_flower_slow(state, tries, mut s, mut r, x, y, z) }
-        if n == 0 { return false }
-        let placed = false
-        for k in 0..n {
-            let bidx = cand[k].to_u64()
-            if is_air(s.blocks[bidx + 2304]) && is_bush_ground(s.blocks[bidx]) {
-                let idx = bidx + 2304
-                s.set((idx % 48).to_i64() - 16, (idx / 2304).to_i64(), ((idx / 48) % 48).to_i64() - 16, state)
-                placed = true
-            }
-        }
-        return placed
-    }
-    let saved = r.state
-    let hits: [u32; 64] = [0; 64]
-    let nhits: u64 = 0
-    let rejected = false
-    let final_st: u64 = saved
-    {
-        let blocks: [u16] = s.blocks.view_of()
-        if blocks.len() < 589824 { return false }
-        let a1 = std.simd.u64x8.splat(STEP1.0)
-        let c1 = std.simd.u64x8.splat(STEP1.1)
-        let a2 = std.simd.u64x8.splat(STEP2.0)
-        let c2 = std.simd.u64x8.splat(STEP2.1)
-        let a48 = std.simd.u64x8.splat(STEP48.0)
-        let c48 = std.simd.u64x8.splat(STEP48.1)
-        let s17 = std.simd.u64x8.splat(17)
-        let s33 = std.simd.u64x8.splat(33)
-        let s34 = std.simd.u64x8.splat(34)
-        let m31 = std.simd.u64x8.splat(0x7fffffff)
-        let mag7 = std.simd.u64x8.splat(2454267027)
-        let mag3 = std.simd.u64x8.splat(2863311531)
-        let c7 = std.simd.u64x8.splat(7)
-        let c3 = std.simd.u64x8.splat(3)
-        let s4 = std.simd.u64x8.splat(4)
-        let s5 = std.simd.u64x8.splat(5)
-        let s8 = std.simd.u64x8.splat(8)
-        let s11 = std.simd.u64x8.splat(11)
-        let base_v = std.simd.u64x8.splat(idx_of(x, y - 1, z))
-        let v0 = std.simd.u64x8.splat(saved) * SOA6_A + SOA6_C
-        let bmax = std.simd.u64x8.splat(0)
-        let batches = tries >> 3
-        let last5 = v0
-        for _ in 0..batches {
-            let v1 = v0 * a1 + c1
-            let v2 = v0 * a2 + c2
-            let v3 = v2 * a1 + c1
-            let v4 = v2 * a2 + c2
-            let v5 = v4 * a1 + c1
-            let b0 = (v0 >> s17) & m31
-            let b1 = (v1 >> s17) & m31
-            let b2 = (v2 >> s17) & m31
-            let b3 = (v3 >> s17) & m31
-            let b4 = (v4 >> s17) & m31
-            let b5 = (v5 >> s17) & m31
-            last5 = v5
-            v0 = v0 * a48 + c48
-            bmax = bmax.max(b0.max(b1).max(b2.max(b3)).max(b4.max(b5)))
-            let dx = (b0 - b1) - (((b0 * mag7) >> s34) - ((b1 * mag7) >> s34)) * c7
-            let dy = (b2 - b3) - (((b2 * mag3) >> s33) - ((b3 * mag3) >> s33)) * c3
-            let dz = (b4 - b5) - (((b4 * mag7) >> s34) - ((b5 * mag7) >> s34)) * c7
-            let bidxs = (base_v + (dy << s11) + (dy << s8) + (dz << s5) + (dz << s4) + dx).to_array()
-            for lane in 0..8u64 {
-                let bidx = bidxs[lane]
-                if bidx < 585216 && is_air(blocks[bidx + 2304]) && is_bush_ground(blocks[bidx]) {
-                    hits[nhits] = (bidx + 2304).to_u32()
-                    nhits += 1
-                }
-            }
-        }
-        rejected = bmax.reduce_max() >= 0x7ffffffe
-        final_st = last5.lane(7) & LCG_MASK
-    }
-    if rejected { return patch_flower_slow(state, tries, mut s, mut r, x, y, z) }
-    r.state = final_st
-    if nhits == 0 { return false }
-    for k in 0..nhits {
-        let idx = hits[k].to_u64()
-        s.set((idx % 48).to_i64() - 16, (idx / 2304).to_i64(), ((idx / 48) % 48).to_i64() - 16, state)
-    }
-    true
-}
-
-/// Fast skip of `6 * tries` power-of-2 draws.
+/// Computes 8 relative `(dx, dy, dz)` offsets for one SoA batch and returns the 6th-draw state vector.
 @inline(always) @overflow(wrap)
-fn skip_pow2_tries(mut r: bloodseed.java_random.Random, tries: i32) {
-    let pair = match tries {
-        64 => SKIP_384
-        32 => SKIP_192
-        10 => SKIP_60
-        4 => SKIP_24
-        _ => lcg_skip((tries * 6).to_u64())
-    }
-    r.state = (r.state * pair.0 + pair.1) & LCG_MASK
-}
-
-/// Standard `7x3x7` bush-ground patch (grass, fern, tall grass, large fern, double flowers), 8-wide SoA ZMM probe then place.
-@inline(never) @overflow(wrap)
-fn patch_bush_std(state: u16, not_on: u16, has_not: bool, dbl: bool, tries: i32, falls: bool, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    if tries <= 0 { return false }
-    let oy = if falls { s.height(.OldSurface, x, z) } else { y }
-    if oy + 3 <= 0 {
-        skip_pow2_tries(mut r, tries)
-        return false
-    }
-    if !falls && s.height(.Surface, x, z) < oy - 3 {
-        let cand: [u32; 64] = [0; 64]
-        let n = sky_pow2_hits(s, mut r, x, oy, z, tries, mut cand)
-        if n == 0 { return false }
-        let placed = false
-        for k in 0..n {
-            let bidx = cand[k].to_u64()
-            let idx = bidx + 2304
-            if is_air(s.blocks[idx]) {
-                let bel = s.blocks[bidx]
-                if is_bush_ground(bel) && (!has_not || bel != not_on) {
-                    let (tx, ty, tz) = ((idx % 48).to_i64() - 16, (idx / 2304).to_i64(), ((idx / 48) % 48).to_i64() - 16)
-                    s.set(tx, ty, tz, state)
-                    if dbl { s.set(tx, ty + 1, tz, state - 1) }
-                    placed = true
-                }
-            }
-        }
-        return placed
-    }
-    let hits: [u32; 64] = [0; 64]
-    let nhits: u64 = 0
-    let final_st: u64 = r.state
-    {
-        let blocks: [u16] = s.blocks.view_of()
-        if blocks.len() < 589824 { return false }
-        let a1 = std.simd.u64x8.splat(STEP1.0)
-        let c1 = std.simd.u64x8.splat(STEP1.1)
-        let a2 = std.simd.u64x8.splat(STEP2.0)
-        let c2 = std.simd.u64x8.splat(STEP2.1)
-        let a48 = std.simd.u64x8.splat(STEP48.0)
-        let c48 = std.simd.u64x8.splat(STEP48.1)
-        let s45 = std.simd.u64x8.splat(45)
-        let s46 = std.simd.u64x8.splat(46)
-        let m7 = std.simd.u64x8.splat(7)
-        let m3 = std.simd.u64x8.splat(3)
-        let s4 = std.simd.u64x8.splat(4)
-        let s5 = std.simd.u64x8.splat(5)
-        let s8 = std.simd.u64x8.splat(8)
-        let s11 = std.simd.u64x8.splat(11)
-        let base_v = std.simd.u64x8.splat(idx_of(x, oy - 1, z))
-        let v0 = std.simd.u64x8.splat(r.state) * SOA6_A + SOA6_C
-        let batches = tries >> 3
-        let last5 = v0
-        for _ in 0..batches {
-            let v1 = v0 * a1 + c1
+fn step_batch(kind: SearchKind, v0: simd<u64, 8>, mut bmax: simd<u64, 8>) -> (simd<u64, 8>, simd<u64, 8>, simd<u64, 8>, simd<u64, 8>) {
+    let a1 = std.simd.u64x8.splat(STEP1.0)
+    let c1 = std.simd.u64x8.splat(STEP1.1)
+    let v1 = v0 * a1 + c1
+    match kind {
+        .Pow2 => {
+            let a2 = std.simd.u64x8.splat(STEP2.0)
+            let c2 = std.simd.u64x8.splat(STEP2.1)
             let v2 = v0 * a2 + c2
             let v3 = v2 * a1 + c1
             let v4 = v2 * a2 + c2
             let v5 = v4 * a1 + c1
-            let dx = ((v0 >> s45) & m7) - ((v1 >> s45) & m7)
-            let dy = ((v2 >> s46) & m3) - ((v3 >> s46) & m3)
-            let dz = ((v4 >> s45) & m7) - ((v5 >> s45) & m7)
-            last5 = v5
-            v0 = v0 * a48 + c48
-            let bidxs = (base_v + (dy << s11) + (dy << s8) + (dz << s5) + (dz << s4) + dx).to_array()
+            let (s45, s46, m7, m3) = (std.simd.u64x8.splat(45), std.simd.u64x8.splat(46), std.simd.u64x8.splat(7), std.simd.u64x8.splat(3))
+            (v5, ((v0 >> s45) & m7) - ((v1 >> s45) & m7), ((v2 >> s46) & m3) - ((v3 >> s46) & m3), ((v4 >> s45) & m7) - ((v5 >> s45) & m7))
+        }
+        .Flower => {
+            let a2 = std.simd.u64x8.splat(STEP2.0)
+            let c2 = std.simd.u64x8.splat(STEP2.1)
+            let v2 = v0 * a2 + c2
+            let v3 = v2 * a1 + c1
+            let v4 = v2 * a2 + c2
+            let v5 = v4 * a1 + c1
+            let (s17, s33, s34, m31) = (std.simd.u64x8.splat(17), std.simd.u64x8.splat(33), std.simd.u64x8.splat(34), std.simd.u64x8.splat(0x7fffffff))
+            let (mag7, mag3) = (std.simd.u64x8.splat(2454267027), std.simd.u64x8.splat(2863311531))
+            let (b0, b1, b2, b3, b4, b5) = ((v0 >> s17) & m31, (v1 >> s17) & m31, (v2 >> s17) & m31, (v3 >> s17) & m31, (v4 >> s17) & m31, (v5 >> s17) & m31)
+            bmax = bmax.max(b0.max(b1).max(b2.max(b3)).max(b4.max(b5)))
+            let dx = (b0 - b1) - (((b0 * mag7) >> s34) - ((b1 * mag7) >> s34)) * std.simd.u64x8.splat(7)
+            let dy = (b2 - b3) - (((b2 * mag3) >> s33) - ((b3 * mag3) >> s33)) * std.simd.u64x8.splat(3)
+            let dz = (b4 - b5) - (((b4 * mag7) >> s34) - ((b5 * mag7) >> s34)) * std.simd.u64x8.splat(7)
+            (v5, dx, dy, dz)
+        }
+        .Cane => {
+            let v4 = v1 * std.simd.u64x8.splat(STEP3.0) + std.simd.u64x8.splat(STEP3.1)
+            let v5 = v4 * a1 + c1
+            let (s17, s34, m31, mag5) = (std.simd.u64x8.splat(17), std.simd.u64x8.splat(34), std.simd.u64x8.splat(0x7fffffff), std.simd.u64x8.splat(3435973837))
+            let (b0, b1, b4, b5) = ((v0 >> s17) & m31, (v1 >> s17) & m31, (v4 >> s17) & m31, (v5 >> s17) & m31)
+            bmax = bmax.max(b0.max(b1).max(b4.max(b5)))
+            let dx = (b0 - b1) - (((b0 * mag5) >> s34) - ((b1 * mag5) >> s34)) * std.simd.u64x8.splat(5)
+            let dz = (b4 - b5) - (((b4 * mag5) >> s34) - ((b5 * mag5) >> s34)) * std.simd.u64x8.splat(5)
+            (v5, dx, std.simd.u64x8.splat(0), dz)
+        }
+    }
+}
+
+/// Checks whether a candidate position (given by the index `bidx` of the block below it) can hold the plant.
+@inline(always) @overflow(wrap)
+fn cell_ok(kind: SearchKind, blocks: [u16], bidx: u64, below_mask: u16, not_on: u16, replaces: bool) -> bool requires blocks.len() >= WORLD_LEN {
+    match kind {
+        .Pow2 => {
+            if bidx >= TOP_LAYER { return false }
+            let cur = blocks[bidx + ULAYER]
+            if replaces { if FLAGS[cur.to_u64()] & F_REPL == 0 { return false } } else if !is_air(cur) { return false }
+            let bel = blocks[bidx]
+            FLAGS[bel.to_u64()] & below_mask != 0 && bel != not_on
+        }
+        .Flower => bidx < TOP_FLOWER && is_air(blocks[bidx + ULAYER]) && is_bush_ground(blocks[bidx])
+        .Cane => {
+            if bidx < USIDE || bidx >= TOP_LAYER - USIDE || !is_air(blocks[bidx + ULAYER]) { return false }
+            if FLAGS[blocks[bidx].to_u64()] & F_SUGAR == 0 { return false }
+            let w = FLAGS[blocks[bidx - 1].to_u64()] | FLAGS[blocks[bidx + 1].to_u64()]
+                | FLAGS[blocks[bidx - USIDE].to_u64()] | FLAGS[blocks[bidx + USIDE].to_u64()]
+            w & F_WET != 0
+        }
+    }
+}
+
+/// Unified 8-wide SoA patch search in ground or sky mode.
+/// Returns the number of matching cells in `hits`, or `u64.MAX` when the caller must run `patch_general` (leaving `r.state` unchanged).
+@inline(always) @overflow(wrap)
+fn search_patch(
+    kind: SearchKind, sky: bool,
+    below_mask: u16, not_on: u16, replaces: bool, tries: i32,
+    s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random,
+    x: i64, oy: i64, z: i64, mut hits: [u32; 64]
+) -> u64 {
+    let blocks: [u16] = s.window()
+    if blocks.len() < WORLD_LEN { return 0 }
+    let (a48, c48) = (std.simd.u64x8.splat(STEP48.0), std.simd.u64x8.splat(STEP48.1))
+    let (c_side, c_layer) = (std.simd.u64x8.splat(USIDE), std.simd.u64x8.splat(ULAYER))
+    let base_v = std.simd.u64x8.splat(bloodseed.scene.at(x, oy, z) - ULAYER)
+    let (xv, yv, zv) = (std.simd.u64x8.splat(x.to_u64()), std.simd.u64x8.splat(oy.to_u64()), std.simd.u64x8.splat(z.to_u64()))
+    let v0 = std.simd.u64x8.splat(r.state) * SOA6_A + SOA6_C
+    let bmax = std.simd.u64x8.splat(0)
+    let nhits: u64 = 0
+    let final_st = r.state
+    let full = tries >> 3
+    for _ in 0..full {
+        let (v5, dx, dy, dz) = step_batch(kind, v0, mut bmax)
+        final_st = v5.lane(7) & LCG_MASK
+        v0 = v0 * a48 + c48
+        if sky {
+            let txs = (xv + dx).to_array()
+            let tzs = (zv + dz).to_array()
+            let tys = if kind == .Cane { [oy.to_u64(); 8] } else { (yv + dy).to_array() }
             for lane in 0..8u64 {
-                let bidx = bidxs[lane]
-                if bidx < 587520 && is_air(blocks[bidx + 2304]) {
-                    let bel = blocks[bidx]
-                    if is_bush_ground(bel) && (!has_not || bel != not_on) {
-                        hits[nhits] = (bidx + 2304).to_u32()
+                let (tx, tz) = (txs[lane].to_i64(), tzs[lane].to_i64())
+                let ty = if kind == .Cane { oy } else { tys[lane].to_i64() }
+                if ty <= s.height(.Surface, tx, tz) {
+                    let bidx = bloodseed.scene.at(tx, ty, tz) - ULAYER
+                    if cell_ok(kind, blocks, bidx, below_mask, not_on, replaces) {
+                        if kind == .Cane { return std.u64.MAX }
+                        hits[nhits] = (bidx + ULAYER).to_u32()
                         nhits += 1
                     }
                 }
             }
+        } else {
+            let bidxs = (base_v + (if kind == .Cane { std.simd.u64x8.splat(0) } else { dy * c_layer }) + dz * c_side + dx).to_array()
+            for lane in 0..8u64 {
+                let bidx = bidxs[lane]
+                if cell_ok(kind, blocks, bidx, below_mask, not_on, replaces) {
+                    if kind == .Cane { return std.u64.MAX }
+                    hits[nhits] = (bidx + ULAYER).to_u32()
+                    nhits += 1
+                }
+            }
         }
-        final_st = last5.lane(7) & LCG_MASK
     }
+    let rem = (tries & 7).to_u64()
+    if rem > 0 {
+        let (v5, dx, dy, dz) = step_batch(kind, v0, mut bmax)
+        final_st = v5.lane(rem - 1) & LCG_MASK
+        if sky {
+            let txs = (xv + dx).to_array()
+            let tzs = (zv + dz).to_array()
+            let tys = if kind == .Cane { [oy.to_u64(); 8] } else { (yv + dy).to_array() }
+            for lane in 0..rem {
+                let (tx, tz) = (txs[lane].to_i64(), tzs[lane].to_i64())
+                let ty = if kind == .Cane { oy } else { tys[lane].to_i64() }
+                if ty <= s.height(.Surface, tx, tz) {
+                    let bidx = bloodseed.scene.at(tx, ty, tz) - ULAYER
+                    if cell_ok(kind, blocks, bidx, below_mask, not_on, replaces) {
+                        if kind == .Cane { return std.u64.MAX }
+                        hits[nhits] = (bidx + ULAYER).to_u32()
+                        nhits += 1
+                    }
+                }
+            }
+        } else {
+            let bidxs = (base_v + (if kind == .Cane { std.simd.u64x8.splat(0) } else { dy * c_layer }) + dz * c_side + dx).to_array()
+            for lane in 0..rem {
+                let bidx = bidxs[lane]
+                if cell_ok(kind, blocks, bidx, below_mask, not_on, replaces) {
+                    if kind == .Cane { return std.u64.MAX }
+                    hits[nhits] = (bidx + ULAYER).to_u32()
+                    nhits += 1
+                }
+            }
+        }
+    }
+    let lim = if kind == .Flower { 0x7ffffffeu64 } else { 0x7ffffffdu64 }
+    if kind != .Pow2 && bmax.reduce_max() >= lim { return std.u64.MAX }
     r.state = final_st
+    nhits
+}
+
+/// Places collected single or double plants after a read-only patch search.
+@inline(always) @overflow(wrap)
+fn place_hits(state: u16, dbl: bool, mut s: bloodseed.scene.Scene, hits: [u32; 64], nhits: u64) -> bool {
     if nhits == 0 { return false }
     if dbl {
         for k in 0..nhits {
             let idx = hits[k].to_u64()
-            let (tx, ty, tz) = ((idx % 48).to_i64() - 16, (idx / 2304).to_i64(), ((idx / 48) % 48).to_i64() - 16)
-            if k > 0 && (!is_air(s.blocks[idx]) || !is_bush_ground(s.blocks[idx - 2304])) { continue }
+            if k > 0 && (!is_air(s.window()[idx]) || !is_bush_ground(s.window()[idx - ULAYER])) { continue }
+            let (tx, ty, tz) = bloodseed.scene.place(idx)
             s.set(tx, ty, tz, state)
             s.set(tx, ty + 1, tz, state - 1)
         }
     } else {
         for k in 0..nhits {
-            let idx = hits[k].to_u64()
-            s.set((idx % 48).to_i64() - 16, (idx / 2304).to_i64(), ((idx / 48) % 48).to_i64() - 16, state)
+            let (tx, ty, tz) = bloodseed.scene.place(hits[k].to_u64())
+            s.set(tx, ty, tz, state)
         }
     }
     true
 }
 
-/// Standard `7x3x7` grass-block-only patch (pumpkin, sweet berry bush, melon), 8-wide SoA ZMM probe then place.
 @inline(never) @overflow(wrap)
-fn patch_grass_only(state: u16, replaces: bool, tries: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    if tries <= 0 { return false }
-    if y + 3 <= 0 {
-        skip_pow2_tries(mut r, tries)
-        return false
-    }
-    if s.height(.Surface, x, z) < y - 3 {
-        let cand: [u32; 64] = [0; 64]
-        let n = sky_pow2_hits(s, mut r, x, y, z, tries, mut cand)
-        if n == 0 { return false }
-        let placed = false
-        for k in 0..n {
-            let bidx = cand[k].to_u64()
-            let idx = bidx + 2304
-            let cur = s.blocks[idx]
-            if (if replaces { FLAGS[cur.to_u64()] & F_REPL != 0 } else { is_air(cur) })
-                && (s.blocks[bidx] - GRASS_BLOCK_SNOWY) <= 1 {
-                s.set((idx % 48).to_i64() - 16, (idx / 2304).to_i64(), ((idx / 48) % 48).to_i64() - 16, state)
-                placed = true
-            }
-        }
-        return placed
-    }
-    let hits: [u32; 64] = [0; 64]
-    let nhits: u64 = 0
-    let final_st: u64 = r.state
-    {
-        let blocks: [u16] = s.blocks.view_of()
-        if blocks.len() < 589824 { return false }
-        let a1 = std.simd.u64x8.splat(STEP1.0)
-        let c1 = std.simd.u64x8.splat(STEP1.1)
-        let a2 = std.simd.u64x8.splat(STEP2.0)
-        let c2 = std.simd.u64x8.splat(STEP2.1)
-        let a48 = std.simd.u64x8.splat(STEP48.0)
-        let c48 = std.simd.u64x8.splat(STEP48.1)
-        let s45 = std.simd.u64x8.splat(45)
-        let s46 = std.simd.u64x8.splat(46)
-        let m7 = std.simd.u64x8.splat(7)
-        let m3 = std.simd.u64x8.splat(3)
-        let s4 = std.simd.u64x8.splat(4)
-        let s5 = std.simd.u64x8.splat(5)
-        let s8 = std.simd.u64x8.splat(8)
-        let s11 = std.simd.u64x8.splat(11)
-        let base_v = std.simd.u64x8.splat(idx_of(x, y - 1, z))
-        let v0 = std.simd.u64x8.splat(r.state) * SOA6_A + SOA6_C
-        let batches = tries >> 3
-        let last5 = v0
-        for _ in 0..batches {
-            let v1 = v0 * a1 + c1
-            let v2 = v0 * a2 + c2
-            let v3 = v2 * a1 + c1
-            let v4 = v2 * a2 + c2
-            let v5 = v4 * a1 + c1
-            let dx = ((v0 >> s45) & m7) - ((v1 >> s45) & m7)
-            let dy = ((v2 >> s46) & m3) - ((v3 >> s46) & m3)
-            let dz = ((v4 >> s45) & m7) - ((v5 >> s45) & m7)
-            last5 = v5
-            v0 = v0 * a48 + c48
-            let bidxs = (base_v + (dy << s11) + (dy << s8) + (dz << s5) + (dz << s4) + dx).to_array()
-            for lane in 0..8u64 {
-                let bidx = bidxs[lane]
-                if bidx < 587520 {
-                    let cur = blocks[bidx + 2304]
-                    if (if replaces { FLAGS[cur.to_u64()] & F_REPL != 0 } else { is_air(cur) })
-                        && (blocks[bidx] - GRASS_BLOCK_SNOWY) <= 1 {
-                        hits[nhits] = (bidx + 2304).to_u32()
-                        nhits += 1
-                    }
-                }
-            }
-        }
-        final_st = last5.lane(7) & LCG_MASK
-    }
-    r.state = final_st
-    if nhits == 0 { return false }
-    for k in 0..nhits {
-        let idx = hits[k].to_u64()
-        s.set((idx % 48).to_i64() - 16, (idx / 2304).to_i64(), ((idx / 48) % 48).to_i64() - 16, state)
-    }
-    true
-}
-
-/// Standard `7x3x7` single-block patch gated by one bit in `FLAGS` (`tries` a multiple of 8: mushrooms).
-@inline(never) @overflow(wrap)
-fn patch_flag_single(state: u16, mask_f: u16, tries: i32, falls: bool, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    if tries <= 0 { return false }
+fn run_pow2(state: u16, below_mask: u16, not_on: u16, replaces: bool, dbl: bool, tries: i32, falls: bool, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
     let oy = if falls { s.height(.OldSurface, x, z) } else { y }
     if oy + 3 <= 0 {
-        skip_pow2_tries(mut r, tries)
+        let (a, c) = lcg_skip((tries * 6).to_u64())
+        r.state = (r.state * a + c) & LCG_MASK
         return false
-    }
-    if !falls && s.height(.Surface, x, z) < oy - 3 {
-        let cand: [u32; 64] = [0; 64]
-        let n = sky_pow2_hits(s, mut r, x, oy, z, tries, mut cand)
-        if n == 0 { return false }
-        let placed = false
-        for k in 0..n {
-            let bidx = cand[k].to_u64()
-            let idx = bidx + 2304
-            if is_air(s.blocks[idx]) && FLAGS[s.blocks[bidx].to_u64()] & mask_f != 0 {
-                s.set((idx % 48).to_i64() - 16, (idx / 2304).to_i64(), ((idx / 48) % 48).to_i64() - 16, state)
-                placed = true
-            }
-        }
-        return placed
     }
     let hits: [u32; 64] = [0; 64]
-    let nhits: u64 = 0
-    let final_st: u64 = r.state
-    {
-        let blocks: [u16] = s.blocks.view_of()
-        if blocks.len() < 589824 { return false }
-        let a1 = std.simd.u64x8.splat(STEP1.0)
-        let c1 = std.simd.u64x8.splat(STEP1.1)
-        let a2 = std.simd.u64x8.splat(STEP2.0)
-        let c2 = std.simd.u64x8.splat(STEP2.1)
-        let a48 = std.simd.u64x8.splat(STEP48.0)
-        let c48 = std.simd.u64x8.splat(STEP48.1)
-        let s45 = std.simd.u64x8.splat(45)
-        let s46 = std.simd.u64x8.splat(46)
-        let m7 = std.simd.u64x8.splat(7)
-        let m3 = std.simd.u64x8.splat(3)
-        let s4 = std.simd.u64x8.splat(4)
-        let s5 = std.simd.u64x8.splat(5)
-        let s8 = std.simd.u64x8.splat(8)
-        let s11 = std.simd.u64x8.splat(11)
-        let base_v = std.simd.u64x8.splat(idx_of(x, oy - 1, z))
-        let v0 = std.simd.u64x8.splat(r.state) * SOA6_A + SOA6_C
-        let batches = tries >> 3
-        let last5 = v0
-        for _ in 0..batches {
-            let v1 = v0 * a1 + c1
-            let v2 = v0 * a2 + c2
-            let v3 = v2 * a1 + c1
-            let v4 = v2 * a2 + c2
-            let v5 = v4 * a1 + c1
-            let dx = ((v0 >> s45) & m7) - ((v1 >> s45) & m7)
-            let dy = ((v2 >> s46) & m3) - ((v3 >> s46) & m3)
-            let dz = ((v4 >> s45) & m7) - ((v5 >> s45) & m7)
-            last5 = v5
-            v0 = v0 * a48 + c48
-            let bidxs = (base_v + (dy << s11) + (dy << s8) + (dz << s5) + (dz << s4) + dx).to_array()
-            for lane in 0..8u64 {
-                let bidx = bidxs[lane]
-                if bidx < 587520 && is_air(blocks[bidx + 2304]) && FLAGS[blocks[bidx].to_u64()] & mask_f != 0 {
-                    hits[nhits] = (bidx + 2304).to_u32()
-                    nhits += 1
-                }
-            }
-        }
-        final_st = last5.lane(7) & LCG_MASK
+    let nhits = if !falls && s.height(.Surface, x, z) < oy - 3 {
+        search_patch(.Pow2, true, below_mask, not_on, replaces, tries, s, mut r, x, oy, z, mut hits)
+    } else {
+        search_patch(.Pow2, false, below_mask, not_on, replaces, tries, s, mut r, x, oy, z, mut hits)
     }
-    r.state = final_st
-    if nhits == 0 { return false }
-    for k in 0..nhits {
-        let idx = hits[k].to_u64()
-        s.set((idx % 48).to_i64() - 16, (idx / 2304).to_i64(), ((idx / 48) % 48).to_i64() - 16, state)
-    }
-    true
+    place_hits(state, dbl, mut s, hits, nhits)
 }
 
-/// Small `7x3x7` single-block patch gated by `FLAGS` (`tries` = 4 for dead bush, 10 for lily pad).
 @inline(never) @overflow(wrap)
-fn patch_flag_small(state: u16, mask_f: u16, tries: i32, falls: bool, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    let oy = if falls { s.height(.OldSurface, x, z) } else { y }
-    if oy + 3 <= 0 {
-        skip_pow2_tries(mut r, tries)
-        return false
+fn run_flower(state: u16, tries: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> Option<bool> {
+    let hits: [u32; 64] = [0; 64]
+    let nhits = if s.height(.Surface, x, z) < y - 2 {
+        search_patch(.Flower, true, 0, 0xffff, false, tries, s, mut r, x, y, z, mut hits)
+    } else {
+        search_patch(.Flower, false, 0, 0xffff, false, tries, s, mut r, x, y, z, mut hits)
     }
-    let hits: [u32; 16] = [0; 16]
-    let nhits: u64 = 0
-    let final_st: u64 = r.state
-    {
-        let blocks: [u16] = s.blocks.view_of()
-        if blocks.len() < 589824 { return false }
-        let a1 = std.simd.u64x8.splat(STEP1.0)
-        let c1 = std.simd.u64x8.splat(STEP1.1)
-        let a2 = std.simd.u64x8.splat(STEP2.0)
-        let c2 = std.simd.u64x8.splat(STEP2.1)
-        let s45 = std.simd.u64x8.splat(45)
-        let s46 = std.simd.u64x8.splat(46)
-        let m7 = std.simd.u64x8.splat(7)
-        let m3 = std.simd.u64x8.splat(3)
-        let s4 = std.simd.u64x8.splat(4)
-        let s5 = std.simd.u64x8.splat(5)
-        let s8 = std.simd.u64x8.splat(8)
-        let s11 = std.simd.u64x8.splat(11)
-        let base_v = std.simd.u64x8.splat(idx_of(x, oy - 1, z))
-        let v0 = std.simd.u64x8.splat(r.state) * SOA6_A + SOA6_C
-        if tries == 4 {
-            let v1 = v0 * a1 + c1
-            let v2 = v0 * a2 + c2
-            let v3 = v2 * a1 + c1
-            let v4 = v2 * a2 + c2
-            let v5 = v4 * a1 + c1
-            let dx = ((v0 >> s45) & m7) - ((v1 >> s45) & m7)
-            let dy = ((v2 >> s46) & m3) - ((v3 >> s46) & m3)
-            let dz = ((v4 >> s45) & m7) - ((v5 >> s45) & m7)
-            let bidxs = (base_v + (dy << s11) + (dy << s8) + (dz << s5) + (dz << s4) + dx).to_array()
-            for lane in 0..4u64 {
-                let bidx = bidxs[lane]
-                if bidx < 587520 && is_air(blocks[bidx + 2304]) && FLAGS[blocks[bidx].to_u64()] & mask_f != 0 {
-                    hits[nhits] = (bidx + 2304).to_u32()
-                    nhits += 1
-                }
-            }
-            final_st = v5.lane(3) & LCG_MASK
-        } else {
-            let v1 = v0 * a1 + c1
-            let v2 = v0 * a2 + c2
-            let v3 = v2 * a1 + c1
-            let v4 = v2 * a2 + c2
-            let v5 = v4 * a1 + c1
-            let dx = ((v0 >> s45) & m7) - ((v1 >> s45) & m7)
-            let dy = ((v2 >> s46) & m3) - ((v3 >> s46) & m3)
-            let dz = ((v4 >> s45) & m7) - ((v5 >> s45) & m7)
-            let bidxs = (base_v + (dy << s11) + (dy << s8) + (dz << s5) + (dz << s4) + dx).to_array()
-            for lane in 0..8u64 {
-                let bidx = bidxs[lane]
-                if bidx < 587520 && is_air(blocks[bidx + 2304]) && FLAGS[blocks[bidx].to_u64()] & mask_f != 0 {
-                    hits[nhits] = (bidx + 2304).to_u32()
-                    nhits += 1
-                }
-            }
-            let w0 = v0 * std.simd.u64x8.splat(STEP48.0) + std.simd.u64x8.splat(STEP48.1)
-            let w1 = w0 * a1 + c1
-            let w2 = w0 * a2 + c2
-            let w3 = w2 * a1 + c1
-            let w4 = w2 * a2 + c2
-            let w5 = w4 * a1 + c1
-            let wdx = ((w0 >> s45) & m7) - ((w1 >> s45) & m7)
-            let wdy = ((w2 >> s46) & m3) - ((w3 >> s46) & m3)
-            let wdz = ((w4 >> s45) & m7) - ((w5 >> s45) & m7)
-            let wbidxs = (base_v + (wdy << s11) + (wdy << s8) + (wdz << s5) + (wdz << s4) + wdx).to_array()
-            for lane in 0..2u64 {
-                let bidx = wbidxs[lane]
-                if bidx < 587520 && is_air(blocks[bidx + 2304]) && FLAGS[blocks[bidx].to_u64()] & mask_f != 0 {
-                    hits[nhits] = (bidx + 2304).to_u32()
-                    nhits += 1
-                }
-            }
-            final_st = w5.lane(1) & LCG_MASK
-        }
-    }
-    r.state = final_st
-    if nhits == 0 { return false }
-    for k in 0..nhits {
-        let idx = hits[k].to_u64()
-        s.set((idx % 48).to_i64() - 16, (idx / 2304).to_i64(), ((idx / 48) % 48).to_i64() - 16, state)
-    }
-    true
+    if nhits == std.u64.MAX { .None } else { .Some(place_hits(state, false, mut s, hits, nhits)) }
 }
 
-/// Scalar placement path for sugar cane when a try hits (or SIMD rejection triggers).
-@cold @overflow(wrap)
-fn patch_sugar_cane_place(state: u16, least: i32, more: i32, tries: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    let st = r.state
-    let placed = false
-    let base_idx = idx_of(x, y, z).to_i64()
-    for _ in 0..tries {
-        let dx = step_small(mut st, 5, RECIP_5) - step_small(mut st, 5, RECIP_5)
-        st = (st * STEP2.0 + STEP2.1) & LCG_MASK
-        let dz = step_small(mut st, 5, RECIP_5) - step_small(mut st, 5, RECIP_5)
-        let idx = (base_idx + dz * 48 + dx).to_u64()
-        if !is_air(s.blocks[idx]) { continue }
-        let bidx = idx - 2304
-        if FLAGS[s.blocks[bidx].to_u64()] & F_SUGAR == 0 { continue }
-        let w = FLAGS[s.blocks[bidx - 1].to_u64()] | FLAGS[s.blocks[bidx + 1].to_u64()]
-            | FLAGS[s.blocks[bidx - 48].to_u64()] | FLAGS[s.blocks[bidx + 48].to_u64()]
-        if w & F_WET == 0 { continue }
-        r.state = st
-        let h = (least + r.below(r.below(more + 1) + 1)).to_i64()
-        st = r.state
-        let (tx, tz) = (x + dx, z + dz)
-        for k in 0..h { s.set(tx, y + k, tz, state) }
-        placed = true
-    }
-    r.state = st
-    placed
-}
-
-/// Sugar cane patch (`dx=4, dy=0, dz=4`, `tries=20`): 8-wide SoA read-only scan, falling back only on hit.
 @inline(never) @overflow(wrap)
-fn patch_sugar_cane(state: u16, least: i32, more: i32, tries: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    if tries <= 0 { return false }
-    if (y - 1).to_u64() >= 255 {
-        let steps = (tries * 6).to_u64()
-        if steps & 7 == 0 && try_skip_simd(mut r, steps, 0x7ffffffd) { return false }
-        return patch_sugar_cane_place(state, least, more, tries, mut s, mut r, x, y, z)
+fn run_cane(tries: i32, s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+    let dummy: [u32; 64] = [0; 64]
+    let res = if s.height(.Surface, x, z) < y {
+        search_patch(.Cane, true, 0, 0xffff, false, tries, s, mut r, x, y, z, mut dummy)
+    } else {
+        search_patch(.Cane, false, 0, 0xffff, false, tries, s, mut r, x, y, z, mut dummy)
     }
-    if tries != 20 || (x + 11).to_u64() > 37 || (z + 11).to_u64() > 37 {
-        return patch_sugar_cane_place(state, least, more, tries, mut s, mut r, x, y, z)
-    }
-    if s.height(.Surface, x, z) < y {
-        if sky_cane_hits(s, mut r, x, y, z) { return patch_sugar_cane_place(state, least, more, tries, mut s, mut r, x, y, z) }
-        return false
-    }
-    let need_place = false
-    let final_st: u64 = r.state
-    {
-        let blocks: [u16] = s.blocks.view_of()
-        if blocks.len() < 589824 { return false }
-        let a1 = std.simd.u64x8.splat(STEP1.0)
-        let c1 = std.simd.u64x8.splat(STEP1.1)
-        let a3 = std.simd.u64x8.splat(STEP3.0)
-        let c3 = std.simd.u64x8.splat(STEP3.1)
-        let a48 = std.simd.u64x8.splat(STEP48.0)
-        let c48 = std.simd.u64x8.splat(STEP48.1)
-        let s17 = std.simd.u64x8.splat(17)
-        let s34 = std.simd.u64x8.splat(34)
-        let m31 = std.simd.u64x8.splat(0x7fffffff)
-        let mag5 = std.simd.u64x8.splat(3435973837)
-        let c5 = std.simd.u64x8.splat(5)
-        let s4 = std.simd.u64x8.splat(4)
-        let s5 = std.simd.u64x8.splat(5)
-        let base_v = std.simd.u64x8.splat(idx_of(x, y - 1, z))
-        let v0 = std.simd.u64x8.splat(r.state) * SOA6_A + SOA6_C
-        let bmax = std.simd.u64x8.splat(0)
-        for _ in 0..2i32 {
-            let v1 = v0 * a1 + c1
-            let v4 = v1 * a3 + c3
-            let v5 = v4 * a1 + c1
-            let b0 = (v0 >> s17) & m31
-            let b1 = (v1 >> s17) & m31
-            let b4 = (v4 >> s17) & m31
-            let b5 = (v5 >> s17) & m31
-            v0 = v0 * a48 + c48
-            bmax = bmax.max(b0.max(b1).max(b4.max(b5)))
-            let dx = (b0 - b1) - (((b0 * mag5) >> s34) - ((b1 * mag5) >> s34)) * c5
-            let dz = (b4 - b5) - (((b4 * mag5) >> s34) - ((b5 * mag5) >> s34)) * c5
-            let bidxs = (base_v + (dz << s5) + (dz << s4) + dx).to_array()
-            for lane in 0..8u64 {
-                let bidx = bidxs[lane]
-                if bidx >= 48 && bidx < 587472 && is_air(blocks[bidx + 2304]) && FLAGS[blocks[bidx].to_u64()] & F_SUGAR != 0 {
-                    let w = FLAGS[blocks[bidx - 1].to_u64()] | FLAGS[blocks[bidx + 1].to_u64()]
-                        | FLAGS[blocks[bidx - 48].to_u64()] | FLAGS[blocks[bidx + 48].to_u64()]
-                    if w & F_WET != 0 { need_place = true; break }
-                }
-            }
-            if need_place { break }
-        }
-        if !need_place {
-            let v1 = v0 * a1 + c1
-            let v4 = v1 * a3 + c3
-            let v5 = v4 * a1 + c1
-            let b0 = (v0 >> s17) & m31
-            let b1 = (v1 >> s17) & m31
-            let b4 = (v4 >> s17) & m31
-            let b5 = (v5 >> s17) & m31
-            bmax = bmax.max(b0.max(b1).max(b4.max(b5)))
-            let dx = (b0 - b1) - (((b0 * mag5) >> s34) - ((b1 * mag5) >> s34)) * c5
-            let dz = (b4 - b5) - (((b4 * mag5) >> s34) - ((b5 * mag5) >> s34)) * c5
-            let bidxs = (base_v + (dz << s5) + (dz << s4) + dx).to_array()
-            for lane in 0..4u64 {
-                let bidx = bidxs[lane]
-                if bidx >= 48 && bidx < 587472 && is_air(blocks[bidx + 2304]) && FLAGS[blocks[bidx].to_u64()] & F_SUGAR != 0 {
-                    let w = FLAGS[blocks[bidx - 1].to_u64()] | FLAGS[blocks[bidx + 1].to_u64()]
-                        | FLAGS[blocks[bidx - 48].to_u64()] | FLAGS[blocks[bidx + 48].to_u64()]
-                    if w & F_WET != 0 { need_place = true; break }
-                }
-            }
-            final_st = v5.lane(3) & LCG_MASK
-        }
-        if bmax.reduce_max() >= 0x7ffffffd { need_place = true }
-    }
-    if need_place { return patch_sugar_cane_place(state, least, more, tries, mut s, mut r, x, y, z) }
-    r.state = final_st
-    false
+    res == std.u64.MAX
 }
 
-/// Cactus placement path when any try hits.
-@cold @overflow(wrap)
-fn patch_cactus_place(state: u16, least: i32, more: i32, tries: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    let st = r.state
-    let placed = false
-    let base_idx = idx_of(x, y, z).to_i64()
-    for _ in 0..tries {
-        let dx = step_pow2(mut st, 45) - step_pow2(mut st, 45)
-        let dy = step_pow2(mut st, 46) - step_pow2(mut st, 46)
-        let dz = step_pow2(mut st, 45) - step_pow2(mut st, 45)
-        let ty = y + dy
-        if (ty - 1).to_u64() >= 255 { continue }
-        let idx = (base_idx + (dy * 48 + dz) * 48 + dx).to_u64()
-        if !is_air(s.blocks[idx]) { continue }
-        if FLAGS[s.blocks[idx - 2304].to_u64()] & F_CACTUS == 0 { continue }
-        if ty < 255 && bloodseed.states.is(s.blocks[idx + 2304], bloodseed.states.LIQUID) { continue }
-        let sides = FLAGS[s.blocks[idx - 48].to_u64()] | FLAGS[s.blocks[idx + 1].to_u64()]
-            | FLAGS[s.blocks[idx + 48].to_u64()] | FLAGS[s.blocks[idx - 1].to_u64()]
-        if sides & F_CACTUS_SIDE != 0 { continue }
-        r.state = st
-        let h = (least + r.below(r.below(more + 1) + 1)).to_i64()
-        st = r.state
-        let (tx, tz) = (x + dx, z + dz)
-        for k in 0..h { s.set(tx, ty + k, tz, state) }
-        placed = true
-    }
-    r.state = st
-    placed
-}
-
-/// Cactus patch (`dx=7, dy=3, dz=7`, `tries=10`), 8-wide SoA read-only scan falling back only on hit.
-@inline(never) @overflow(wrap)
-fn patch_cactus(state: u16, least: i32, more: i32, tries: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    if tries <= 0 { return false }
-    if y + 3 <= 0 {
-        skip_pow2_tries(mut r, tries)
-        return false
-    }
-    if tries != 10 || (x + 8).to_u64() > 31 || (z + 8).to_u64() > 31 || (y + 3).to_u64() > 262 {
-        return patch_cactus_place(state, least, more, tries, mut s, mut r, x, y, z)
-    }
-    let need_place = false
-    let final_st: u64 = r.state
-    {
-        let blocks: [u16] = s.blocks.view_of()
-        if blocks.len() < 589824 { return false }
-        let a1 = std.simd.u64x8.splat(STEP1.0)
-        let c1 = std.simd.u64x8.splat(STEP1.1)
-        let a2 = std.simd.u64x8.splat(STEP2.0)
-        let c2 = std.simd.u64x8.splat(STEP2.1)
-        let s45 = std.simd.u64x8.splat(45)
-        let s46 = std.simd.u64x8.splat(46)
-        let m7 = std.simd.u64x8.splat(7)
-        let m3 = std.simd.u64x8.splat(3)
-        let s4 = std.simd.u64x8.splat(4)
-        let s5 = std.simd.u64x8.splat(5)
-        let s8 = std.simd.u64x8.splat(8)
-        let s11 = std.simd.u64x8.splat(11)
-        let base_v = std.simd.u64x8.splat(idx_of(x, y - 1, z))
-        let v0 = std.simd.u64x8.splat(r.state) * SOA6_A + SOA6_C
-        let v1 = v0 * a1 + c1
-        let v2 = v0 * a2 + c2
-        let v3 = v2 * a1 + c1
-        let v4 = v2 * a2 + c2
-        let v5 = v4 * a1 + c1
-        let dx = ((v0 >> s45) & m7) - ((v1 >> s45) & m7)
-        let dy = ((v2 >> s46) & m3) - ((v3 >> s46) & m3)
-        let dz = ((v4 >> s45) & m7) - ((v5 >> s45) & m7)
-        let bidxs = (base_v + (dy << s11) + (dy << s8) + (dz << s5) + (dz << s4) + dx).to_array()
-        for lane in 0..8u64 {
-            let bidx = bidxs[lane]
-            if bidx >= 48 && bidx < 587472 && is_air(blocks[bidx + 2304]) && FLAGS[blocks[bidx].to_u64()] & F_CACTUS != 0 {
-                if bidx >= 585216 || !bloodseed.states.is(blocks[bidx + 4608], bloodseed.states.LIQUID) {
-                    let sd = FLAGS[blocks[bidx + 2256].to_u64()] | FLAGS[blocks[bidx + 2305].to_u64()]
-                        | FLAGS[blocks[bidx + 2352].to_u64()] | FLAGS[blocks[bidx + 2303].to_u64()]
-                    if sd & F_CACTUS_SIDE == 0 { need_place = true; break }
-                }
-            }
-        }
-        if !need_place {
-            let w0 = v0 * std.simd.u64x8.splat(STEP48.0) + std.simd.u64x8.splat(STEP48.1)
-            let w1 = w0 * a1 + c1
-            let w2 = w0 * a2 + c2
-            let w3 = w2 * a1 + c1
-            let w4 = w2 * a2 + c2
-            let w5 = w4 * a1 + c1
-            let wdx = ((w0 >> s45) & m7) - ((w1 >> s45) & m7)
-            let wdy = ((w2 >> s46) & m3) - ((w3 >> s46) & m3)
-            let wdz = ((w4 >> s45) & m7) - ((w5 >> s45) & m7)
-            let wbidxs = (base_v + (wdy << s11) + (wdy << s8) + (wdz << s5) + (wdz << s4) + wdx).to_array()
-            for lane in 0..2u64 {
-                let bidx = wbidxs[lane]
-                if bidx >= 48 && bidx < 587472 && is_air(blocks[bidx + 2304]) && FLAGS[blocks[bidx].to_u64()] & F_CACTUS != 0 {
-                    if bidx >= 585216 || !bloodseed.states.is(blocks[bidx + 4608], bloodseed.states.LIQUID) {
-                        let sd = FLAGS[blocks[bidx + 2256].to_u64()] | FLAGS[blocks[bidx + 2305].to_u64()]
-                            | FLAGS[blocks[bidx + 2352].to_u64()] | FLAGS[blocks[bidx + 2303].to_u64()]
-                        if sd & F_CACTUS_SIDE == 0 { need_place = true; break }
-                    }
-                }
-            }
-            final_st = w5.lane(1) & LCG_MASK
-        }
-    }
-    if need_place { return patch_cactus_place(state, least, more, tries, mut s, mut r, x, y, z) }
-    r.state = final_st
-    false
-}
-
-/// General fallback for any patch geometry not covered by the fast paths.
+/// General fallback for columns, cactus, rejection retries, and any other patch geometry.
 @cold @overflow(wrap)
 fn patch_general(state: u16, p: bloodseed.plans.Patch, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
     if p.flower {
@@ -1361,7 +579,7 @@ fn patch_general(state: u16, p: bloodseed.plans.Patch, mut s: bloodseed.scene.Sc
         if !is_air(cur) && !(p.replaces && FLAGS[cur.to_u64()] & F_REPL != 0) { continue }
         let below = s.get(tx, ty - 1, tz)
         if p.only_on is .Some(want) {
-            if want == GRASS_BLOCK { if (below - GRASS_BLOCK_SNOWY) > 1 { continue } } else if below != want { continue }
+            if want == GRASS_BLOCK { if FLAGS[below.to_u64()] & F_GRASS == 0 { continue } } else if below != want { continue }
         }
         if p.not_on is .Some(bad) && below == bad { continue }
         let ok = if state == PUMPKIN || state == MELON { true }
@@ -1415,48 +633,34 @@ fn patch_general(state: u16, p: bloodseed.plans.Patch, mut s: bloodseed.scene.Sc
 @overflow(wrap)
 pub fn patch(p: bloodseed.plans.Patch, info: bloodseed.noise.Octaves, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
     let state = pick_state(p.what, mut s.turned, info, mut r, s.cx * 16 + x, s.cz * 16 + z)
+    if p.tries <= 0 { return false }
     if p.flower {
-        if p.dx == 7 && p.dy == 3 && p.dz == 7 { return patch_flower_std(state, p.tries, mut s, mut r, x, y, z) }
+        if p.dx == 7 && p.dy == 3 && p.dz == 7 && p.tries <= 64 && y + 2 > 0 && (y + 2).to_u64() <= 260 && has_margin(x, z, 6) {
+            if run_flower(state, p.tries, mut s, mut r, x, y, z) is .Some(placed) { return placed }
+        }
         return patch_general(state, p, mut s, mut r, x, y, z)
     }
-    if p.dx == 7 && p.dy == 3 && p.dz == 7 && !p.needs_water && p.tries <= 64 && (x + 9).to_u64() <= 33 && (z + 9).to_u64() <= 33 {
-        match p.how {
-            .Single | .Double => {
-                let dbl = p.how == .Double
-                if !dbl && p.only_on == .Some(GRASS_BLOCK) && p.not_on == .None && !p.falls && (p.tries & 7) == 0
-                    && state != BROWN_MUSHROOM && state != RED_MUSHROOM && state != DEAD_BUSH && state != LILY_PAD
-                    && state != SUGAR_CANE_FIRST && state != CACTUS_FIRST {
-                    return patch_grass_only(state, p.replaces, p.tries, mut s, mut r, x, y, z)
-                }
-                if p.only_on == .None && !p.replaces && state != PUMPKIN && state != MELON && state != SUGAR_CANE_FIRST && state != CACTUS_FIRST {
-                    if !dbl && p.not_on == .None {
-                        if state == BROWN_MUSHROOM || state == RED_MUSHROOM {
-                            if (p.tries & 7) == 0 { return patch_flag_single(state, F_MUSH, p.tries, p.falls, mut s, mut r, x, y, z) }
-                        }
-                        if state == DEAD_BUSH {
-                            if p.tries == 4 || p.tries == 10 { return patch_flag_small(state, F_DEAD, p.tries, p.falls, mut s, mut r, x, y, z) }
-                        }
-                        if state == LILY_PAD {
-                            if p.tries == 4 || p.tries == 10 { return patch_flag_small(state, F_LILY, p.tries, p.falls, mut s, mut r, x, y, z) }
-                        }
-                    }
-                    if (p.tries & 7) == 0 && state != BROWN_MUSHROOM && state != RED_MUSHROOM && state != DEAD_BUSH && state != LILY_PAD {
-                        let (not_on, has_not) = match p.not_on { .Some(v) => (v, true), .None => (0u16, false) }
-                        return patch_bush_std(state, not_on, has_not, dbl, p.tries, p.falls, mut s, mut r, x, y, z)
-                    }
-                }
-            }
-            .Column { least, more } => {
-                if state == CACTUS_FIRST && !p.replaces && !p.falls && p.only_on == .None && p.not_on == .None {
-                    return patch_cactus(state, least, more, p.tries, mut s, mut r, x, y, z)
-                }
-            }
+    if p.dx == 7 && p.dy == 3 && p.dz == 7 && !p.needs_water && p.tries <= 64 && has_margin(x, z, 7) {
+        if p.how == .Single || p.how == .Double {
+            let dbl = p.how == .Double
+            let not_on = match p.not_on { .Some(v) => v, .None => 0xffffu16 }
+            let mask: u16 = if !dbl && p.only_on == .Some(GRASS_BLOCK) && !p.falls
+                && state != BROWN_MUSHROOM && state != RED_MUSHROOM && state != DEAD_BUSH && state != LILY_PAD
+                && state != SUGAR_CANE_FIRST && state != CACTUS_FIRST {
+                F_GRASS
+            } else if p.only_on == .None && !p.replaces && state != PUMPKIN && state != MELON
+                && state != SUGAR_CANE_FIRST && state != CACTUS_FIRST {
+                if state == BROWN_MUSHROOM || state == RED_MUSHROOM { if dbl { 0 } else { F_MUSH } }
+                else if state == DEAD_BUSH { if dbl { 0 } else { F_DEAD } }
+                else if state == LILY_PAD { if dbl { 0 } else { F_LILY } }
+                else { F_BUSH }
+            } else { 0 }
+            if mask != 0 { return run_pow2(state, mask, not_on, p.replaces, dbl, p.tries, p.falls, mut s, mut r, x, y, z) }
         }
     }
-    if state == SUGAR_CANE_FIRST && p.dx == 4 && p.dy == 0 && p.dz == 4 && p.needs_water && !p.replaces && !p.falls && p.only_on == .None && p.not_on == .None {
-        if p.how is .Column { least, more } {
-            return patch_sugar_cane(state, least, more, p.tries, mut s, mut r, x, y, z)
-        }
+    if state == SUGAR_CANE_FIRST && p.dx == 4 && p.dy == 0 && p.dz == 4 && p.needs_water && !p.replaces && !p.falls
+        && p.only_on == .None && p.not_on == .None && p.tries <= 64 && (y - 1).to_u64() < 255 && has_margin(x, z, 5) {
+        if !run_cane(p.tries, s, mut r, x, y, z) { return false }
     }
     patch_general(state, p, mut s, mut r, x, y, z)
 }
@@ -1464,12 +668,8 @@ pub fn patch(p: bloodseed.plans.Patch, info: bloodseed.noise.Octaves, mut s: blo
 /// Cap block state with directional faces, starting from `cap` (down=false, all other faces true).
 @inline(always) @overflow(wrap)
 fn cap_state(cap: u16, east: bool, north: bool, south: bool, up: bool, west: bool) -> u16 {
-    cap
-        + (if east { 0u16 } else { 16u16 })
-        + (if north { 0u16 } else { 8u16 })
-        + (if south { 0u16 } else { 4u16 })
-        + (if up { 0u16 } else { 2u16 })
-        + (if west { 0u16 } else { 1u16 })
+    cap + (if east { 0u16 } else { 16u16 }) + (if north { 0u16 } else { 8u16 })
+        + (if south { 0u16 } else { 4u16 }) + (if up { 0u16 } else { 2u16 }) + (if west { 0u16 } else { 1u16 })
 }
 
 @inline(never) @overflow(wrap)
@@ -1484,7 +684,7 @@ fn red_cap(cap: u16, rad: i64, h: i64, mut s: bloodseed.scene.Scene, x: i64, y: 
                 let z_edge = dz == -rr || dz == rr
                 if dy >= h || x_edge != z_edge {
                     let (tx, tz) = (x + dx, z + dz)
-                    if !bloodseed.states.is(s.blocks[idx_of(tx, ty, tz)], bloodseed.states.SOLID_RENDER) {
+                    if !bloodseed.states.is(s.window()[bloodseed.scene.at(tx, ty, tz)], bloodseed.states.SOLID_RENDER) {
                         s.set(tx, ty, tz, cap_state(cap, dx > inner, dz < -inner, dz > inner, dy >= h - 1, dx < -inner))
                     }
                 }
@@ -1497,16 +697,14 @@ fn red_cap(cap: u16, rad: i64, h: i64, mut s: bloodseed.scene.Scene, x: i64, y: 
 fn brown_cap(cap: u16, rad: i64, h: i64, mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) {
     let ty = y + h
     for dx in -rad..=rad {
-        let is_w = dx == -rad
-        let is_e = dx == rad
+        let (is_w, is_e) = (dx == -rad, dx == rad)
         let x_edge = is_w || is_e
         for dz in -rad..=rad {
-            let is_n = dz == -rad
-            let is_s = dz == rad
+            let (is_n, is_s) = (dz == -rad, dz == rad)
             let z_edge = is_n || is_s
             if !x_edge || !z_edge {
                 let (tx, tz) = (x + dx, z + dz)
-                if !bloodseed.states.is(s.blocks[idx_of(tx, ty, tz)], bloodseed.states.SOLID_RENDER) {
+                if !bloodseed.states.is(s.window()[bloodseed.scene.at(tx, ty, tz)], bloodseed.states.SOLID_RENDER) {
                     let west = is_w || (z_edge && dx == 1 - rad)
                     let east = is_e || (z_edge && dx == rad - 1)
                     let north = is_n || (x_edge && dz == 1 - rad)
@@ -1526,17 +724,18 @@ pub fn huge_mushroom(red: bool, cap: u16, stem: u16, radius: i32, mut s: bloodse
     if step_small(mut st, 12, RECIP_12) == 0 { h *= 2 }
     r.state = st
     if y < 1 || y + h + 1 >= 256 { return false }
-    let base = idx_of(x, y, z)
+    let base = bloodseed.scene.at(x, y, z)
     let rad = radius.to_i64()
     {
-        let blocks: [u16] = s.blocks.view_of()
-        if FLAGS[blocks[base - 2304].to_u64()] & (F_DIRT | F_MUSH) == 0 { return false }
+        let blocks: [u16] = s.window()
+        let below = blocks[base - ULAYER]
+        if !is_dirt(below) && FLAGS[below.to_u64()] & F_MUSH == 0 { return false }
         for dy in 0..=h {
             let rr = if !red && dy > 3 { rad } else { 0 }
-            let layer = base + (dy * 2304).to_u64()
+            let layer = base + (dy * LAYER).to_u64()
             for dx in -rr..=rr {
                 for dz in -rr..=rr {
-                    let b = blocks[(layer.to_i64() + dz * 48 + dx).to_u64()]
+                    let b = blocks[(layer.to_i64() + dz * SIDE + dx).to_u64()]
                     if !is_air(b) && !bloodseed.states.is(b, bloodseed.states.LEAVES) { return false }
                 }
             }
@@ -1544,7 +743,7 @@ pub fn huge_mushroom(red: bool, cap: u16, stem: u16, radius: i32, mut s: bloodse
     }
     if red { red_cap(cap, rad, h, mut s, x, y, z) } else { brown_cap(cap, rad, h, mut s, x, y, z) }
     for dy in 0..h {
-        if !bloodseed.states.is(s.blocks[base + (dy * 2304).to_u64()], bloodseed.states.SOLID_RENDER) { s.set(x, y + dy, z, stem) }
+        if !bloodseed.states.is(s.window()[base + (dy * LAYER).to_u64()], bloodseed.states.SOLID_RENDER) { s.set(x, y + dy, z, stem) }
     }
     true
 }
@@ -1561,22 +760,22 @@ pub fn seagrass(tall: f64, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_r
     let tz = z + ((s3 >> 45) & 7).to_i64() - ((s4 >> 45) & 7).to_i64()
     let ty = s.height(.Floor, tx, tz)
     if ty > 255 { r.state = s4 & LCG_MASK; return false }
-    let idx = idx_of(tx, ty, tz)
+    let idx = bloodseed.scene.at(tx, ty, tz)
     let action: u8 = 0
     {
-        let blocks: [u16] = s.blocks.view_of()
-        if blocks.len() < 589824 || idx >= 589824 || !is_water(blocks[idx]) {
+        let blocks: [u16] = s.window()
+        if blocks.len() < WORLD_LEN || idx >= WORLD_LEN || !is_water(blocks[idx]) {
             r.state = s4 & LCG_MASK
             return false
         }
         let s5 = s4 * STEP1.0 + STEP1.1
         let s6 = s4 * STEP2.0 + STEP2.1
         r.state = s6 & LCG_MASK
-        if idx < 2304 || FLAGS[blocks[idx - 2304].to_u64()] & F_SEAGRASS == 0 { return false }
+        if idx < ULAYER || FLAGS[blocks[idx - ULAYER].to_u64()] & F_SEAGRASS == 0 { return false }
         let hi = ((s5 & LCG_MASK) >> 22).to_i64()
         let lo = ((s6 & LCG_MASK) >> 21).to_i64()
         if ((hi << 27) + lo).to_f64() < tall * 9007199254740992.0 {
-            if idx < 587520 && is_water(blocks[idx + 2304]) { action = 2 } else { return true }
+            if idx < TOP_LAYER && is_water(blocks[idx + ULAYER]) { action = 2 } else { return true }
         } else {
             action = 1
         }
@@ -1594,12 +793,12 @@ pub fn seagrass(tall: f64, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_r
 @inline(always) @overflow(wrap)
 pub fn cave_seagrass(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> bool {
     if (y - 1).to_u64() >= 254 { return false }
-    let bidx = idx_of(x, y - 1, z)
+    let bidx = bloodseed.scene.at(x, y, z) - ULAYER
     let ok = false
     {
-        let blocks: [u16] = s.blocks.view_of()
-        if blocks.len() >= 589824 && bidx < 585216
-            && blocks[bidx] == STONE && blocks[bidx + 2304] == WATER_FIRST && blocks[bidx + 4608] == WATER_FIRST {
+        let blocks: [u16] = s.window()
+        if blocks.len() >= WORLD_LEN && bidx < TOP_FLOWER
+            && blocks[bidx] == STONE && blocks[bidx + ULAYER] == WATER_FIRST && blocks[bidx + 2 * ULAYER] == WATER_FIRST {
             ok = true
         }
     }
@@ -1612,23 +811,21 @@ pub fn cave_seagrass(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> bo
 pub fn kelp(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
     let ty = s.height(.Floor, x, z)
     if ty > 255 { return false }
-    let idx = idx_of(x, ty, z)
+    let idx = bloodseed.scene.at(x, ty, z)
     let st = r.state
-    let height: i64 = 0
-    let floor_flags: u16 = 0
-    let l: i64 = 0
+    let (height, floor_flags, l): (i64, u16, i64) = (0, 0, 0)
     {
-        let blocks: [u16] = s.blocks.view_of()
-        if blocks.len() < 589824 || idx >= 589824 || !is_water(blocks[idx]) { return false }
+        let blocks: [u16] = s.window()
+        if blocks.len() < WORLD_LEN || idx >= WORLD_LEN || !is_water(blocks[idx]) { return false }
         height = 1 + step_small(mut st, 10, RECIP_10)
-        floor_flags = if idx >= 2304 { FLAGS[blocks[idx - 2304].to_u64()] } else { 0u16 }
-        if floor_flags & F_KELP_PLANT != 0 && idx < 587520 && is_water(blocks[idx + 2304]) {
+        floor_flags = if idx >= ULAYER { FLAGS[blocks[idx - ULAYER].to_u64()] } else { 0u16 }
+        if floor_flags & F_KELP_PLANT != 0 && idx < TOP_LAYER && is_water(blocks[idx + ULAYER]) {
             l = 1
-            let aidx = idx + 4608
+            let aidx = idx + 2 * ULAYER
             let lim = if ty + height < 255 { height } else { 254 - ty }
-            while l <= lim && aidx < 589824 && is_water(blocks[aidx]) {
+            while l <= lim && aidx < WORLD_LEN && is_water(blocks[aidx]) {
                 l += 1
-                aidx += 2304
+                aidx += ULAYER
             }
         }
     }
@@ -1642,22 +839,16 @@ pub fn kelp(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x
         r.state = st
         return false
     }
-    if l > height {
-        let age = (step_pow2(mut st, 46) + 20).to_u16()
-        r.state = st
-        for k in 0..height { s.set(x, ty + k, z, KELP_PLANT) }
-        s.set(x, ty + height, z, KELP_FIRST + age)
-        return true
-    }
     if l == 1 && floor_flags & F_KELP_TOP == 0 {
         r.state = st
         s.set(x, ty, z, KELP_PLANT)
         return false
     }
+    let stem = if l > height { height } else { l - 1 }
     let age = (step_pow2(mut st, 46) + 20).to_u16()
     r.state = st
-    for k in 0..l - 1 { s.set(x, ty + k, z, KELP_PLANT) }
-    s.set(x, ty + l - 1, z, KELP_FIRST + age)
+    for k in 0..stem { s.set(x, ty + k, z, KELP_PLANT) }
+    s.set(x, ty + stem, z, KELP_FIRST + age)
     true
 }
 
@@ -1666,14 +857,14 @@ pub fn kelp(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x
 pub fn bamboo(podzol: f32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
     let valid = false
     {
-        let blocks: [u16] = s.blocks.view_of()
-        if blocks.len() < 589824 { return false }
+        let blocks: [u16] = s.window()
+        if blocks.len() < WORLD_LEN { return false }
         if y.to_u64() <= 255 {
-            let idx = idx_of(x, y, z)
-            if idx >= 589824 || !is_air(blocks[idx]) { return false }
-            valid = idx >= 2304 && FLAGS[blocks[idx - 2304].to_u64()] & F_BAMBOO != 0
+            let idx = bloodseed.scene.at(x, y, z)
+            if idx >= WORLD_LEN || !is_air(blocks[idx]) { return false }
+            valid = idx >= ULAYER && FLAGS[blocks[idx - ULAYER].to_u64()] & F_BAMBOO != 0
         } else {
-            valid = y == 256 && FLAGS[blocks[idx_of(x, 255, z)].to_u64()] & F_BAMBOO != 0
+            valid = y == 256 && FLAGS[blocks[bloodseed.scene.at(x, 255, z)].to_u64()] & F_BAMBOO != 0
         }
     }
     if valid {
@@ -1690,7 +881,7 @@ pub fn bamboo(podzol: f32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_r
                     let dz = pz - z
                     if dx2 + dz * dz <= rr {
                         let py = s.height(.Surface, px, pz) - 1
-                        if py >= 0 && is_dirt(s.blocks[idx_of(px, py, pz)]) { s.set(px, py, pz, PODZOL) }
+                        if py >= 0 && is_dirt(s.window()[bloodseed.scene.at(px, py, pz)]) { s.set(px, py, pz, PODZOL) }
                     }
                 }
             }
@@ -1700,12 +891,12 @@ pub fn bamboo(podzol: f32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_r
         if y < 0 || y > 255 {
             k = h
         } else {
-            let blocks: [u16] = s.blocks.view_of()
-            if blocks.len() < 589824 { return false }
+            let blocks: [u16] = s.window()
+            if blocks.len() < WORLD_LEN { return false }
             let cap = if y + h > 256 { 256 - y } else { h }
-            let cidx = idx_of(x, y, z)
-            while k < cap && cidx < 589824 && is_air(blocks[cidx]) {
-                cidx += 2304
+            let cidx = bloodseed.scene.at(x, y, z)
+            while k < cap && cidx < WORLD_LEN && is_air(blocks[cidx]) {
+                cidx += ULAYER
                 k += 1
             }
             if k == cap && y + k == 256 { k = h }
@@ -1727,9 +918,7 @@ pub fn bamboo(podzol: f32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_r
 pub fn sea_pickles(base: i32, spread: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
     let count = bloodseed.place.between(base, spread, mut r)
     if count <= 0 { return false }
-    let a5 = std.simd.u64x8.splat(STEP5.0)
-    let c5 = std.simd.u64x8.splat(STEP5.1)
-    let mask = std.simd.u64x8.splat(LCG_MASK)
+    let (a5, c5, mask) = (std.simd.u64x8.splat(STEP5.0), std.simd.u64x8.splat(STEP5.1), std.simd.u64x8.splat(LCG_MASK))
     let v = std.simd.u64x8.splat(r.state) * JUMP_A + JUMP_C
     let placed = false
     let last = v
@@ -1741,8 +930,8 @@ pub fn sea_pickles(base: i32, spread: i32, mut s: bloodseed.scene.Scene, mut r: 
         let tz = z + a[2].to_i64() - a[3].to_i64()
         let ty = s.height(.Floor, tx, tz)
         if (ty - 1).to_u64() >= 255 { continue }
-        let idx = idx_of(tx, ty, tz)
-        if is_water(s.blocks[idx]) && FLAGS[s.blocks[idx - 2304].to_u64()] & F_STURDY_UP != 0 {
+        let idx = bloodseed.scene.at(tx, ty, tz)
+        if is_water(s.window()[idx]) && FLAGS[s.window()[idx - ULAYER].to_u64()] & F_STURDY_UP != 0 {
             s.set(tx, ty, tz, SEA_PICKLE_STATES[a[4]])
             placed = true
         }
@@ -1764,11 +953,11 @@ pub fn vines(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, 
 @overflow(wrap)
 fn place_coral_block(mut s: bloodseed.scene.Scene, mut st: u64, x: i64, y: i64, z: i64, block: u16) -> bool {
     if y.to_u64() >= 255 { return false }
-    let idx = idx_of(x, y, z)
+    let idx = bloodseed.scene.at(x, y, z)
     {
-        let blocks: [u16] = s.blocks.view_of()
-        if blocks.len() < 589824 || idx >= 587520
-            || !is_water(blocks[idx + 2304]) || FLAGS[blocks[idx].to_u64()] & F_CORAL_IN == 0 { return false }
+        let blocks: [u16] = s.window()
+        if blocks.len() < WORLD_LEN || idx >= TOP_LAYER
+            || !is_water(blocks[idx + ULAYER]) || FLAGS[blocks[idx].to_u64()] & F_CORAL_IN == 0 { return false }
     }
     s.set(x, y, z, block)
     if step_f24_lt(mut st, F24_025) {
@@ -1779,7 +968,7 @@ fn place_coral_block(mut s: bloodseed.scene.Scene, mut st: u64, x: i64, y: i64, 
     for d in 0..4u64 {
         if step_f24_lt(mut st, F24_020) {
             let nidx = (idx.to_i64() + HORIZ_OFF[d]).to_u64()
-            if is_water(s.blocks[nidx]) {
+            if is_water(s.window()[nidx]) {
                 s.set(x + HORIZ_DX[d], y, z + HORIZ_DZ[d], WALL_CORALS[step_small(mut st, 5, RECIP_5).to_u64()][d])
             }
         }

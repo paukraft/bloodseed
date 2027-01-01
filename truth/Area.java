@@ -74,7 +74,7 @@ public class Area extends Structures {
         int x0 = Integer.parseInt(a[5]), z0 = Integer.parseInt(a[6]), w = Integer.parseInt(a[7]), h = Integer.parseInt(a[8]);
         String without = a.length > 9 ? a[9] : "";
         Area area = new Area(Long.parseLong(a[4]));
-        area.plan(x0 - 3, z0 - 3, x0 + w + 2, z0 + h + 2);
+        if (!without.equals("structures")) area.plan(x0 - 3, z0 - 3, x0 + w + 2, z0 + h + 2);
         for (int from = x0 - 1; from <= x0 + w; from += STRIP)
             for (int z = z0 - 1; z <= z0 + h; z++) for (int x = from; x < from + STRIP && x <= x0 + w; x++) area.fill(x, z, !without.equals("structures"), !without.equals("features"));
         Object registry = field(L + "block.Block", "BLOCK_STATE_REGISTRY").get(null), at = make("net.minecraft.core.BlockPos$MutableBlockPos", new Class<?>[0]);

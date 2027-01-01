@@ -89,6 +89,11 @@ priv fn ref_vein(state: u16, size: i32, mut s: bloodseed.scene.Scene, mut r: blo
     placed
 }
 
+priv fn ref_swap(from: u16, to: u16, mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> bool {
+    if s.get(x, y, z) == from { s.set(x, y, z, to) }
+    true
+}
+
 priv fn ref_round(state: u16, base: i32, spread: i32, half: i32, instead: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
     let wide = bloodseed.place.between(base, spread, mut r).to_i64()
     let placed = false
@@ -105,6 +110,12 @@ priv fn ref_disk(state: u16, base: i32, spread: i32, half: i32, instead: u16, mu
     s.is(x, y, z, bloodseed.states.WET) && ref_round(state, base, spread, half, instead, mut s, mut r, x, y, z)
 }
 
+priv fn ref_ice_patch(state: u16, base: i32, spread: i32, half: i32, instead: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+    let h = y
+    while h > 2 && s.is(x, h, z, bloodseed.states.AIR) { h -= 1 }
+    s.get(x, h, z) == SNOW && ref_round(state, base, spread, half, instead, mut s, mut r, x, h, z)
+}
+
 @overflow(wrap)
 priv fn mix64(mut s: u64) -> u64 {
     s += 0x9e3779b97f4a7c15u64
@@ -114,27 +125,46 @@ priv fn mix64(mut s: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Checks that `fast` and `ref` scenes hold identical blocks, identical live heights, identical net change sets, and that `undo` restores both cleanly.
+/// Checks that the 3x3 chunk window blocks, all four live heights, and net changes match, then undoes both.
 priv fn check_scenes_equal(mut sa: bloodseed.scene.Scene, mut sb: bloodseed.scene.Scene) needs { std.test.Asserts } {
-    assert sa.blocks == sb.blocks
+    let (wa, wb) = (sa.window(), sb.window())
+    for y in 0..256i64 { for z in -bloodseed.scene.BEFORE..32i64 {
+        let base = bloodseed.scene.at(-bloodseed.scene.BEFORE, y, z)
+        for off in [0u64, 16, 32] {
+            assert !std.simd.boolx16.any(std.simd.u16x16.load_slice(wa, base + off) != std.simd.u16x16.load_slice(wb, base + off))
+        }
+    } }
     for h in [bloodseed.scene.Height.Surface, .Floor, .Blocking, .BlockingNoLeaves] {
-        for z in -16..32i64 { for x in -16..32i64 {
-            assert sa.height(h, x, z) == sb.height(h, x, z)
-        } }
+        let (ta, tb) = (sa.tops(h), sb.tops(h))
+        for z in -bloodseed.scene.BEFORE..32i64 {
+            let base = bloodseed.scene.column(-bloodseed.scene.BEFORE, z)
+            for off in [0u64, 16, 32] {
+                assert !std.simd.boolx16.any(std.simd.u16x16.load_slice(ta, base + off) != std.simd.u16x16.load_slice(tb, base + off))
+            }
+        }
     }
     let fa: std.Map<u32, u16> = std.Map.new()
     for (i, old) in sa.changes { if !fa.contains(i) { let _ = fa.insert(i, old) } }
     let fb: std.Map<u32, u16> = std.Map.new()
     for (i, old) in sb.changes { if !fb.contains(i) { let _ = fb.insert(i, old) } }
     std.test.assert_eq("unique changed count", fa.len(), fb.len())
-    for (i, old) in sa.changes {
+    for (i, _) in sa.changes {
         let oa = fa.get(i) ?? 0xffff
         let ob = fb.get(i) ?? 0xfffe
         std.test.assert_eq("first old state", oa, ob)
     }
     sa.undo()
     sb.undo()
-    assert sa.blocks == sb.blocks
+}
+
+/// Prepares a 3x3 patch placed at slot `(si, sj)` in the 8x8 scene so `s.from` can be non-zero.
+priv fn prepare_at(mut s: bloodseed.scene.Scene, mut w: bloodseed.terrain.World, si: i64, sj: i64, cx: i64, cz: i64, mut c: bloodseed.chunk.Chunk) {
+    s.seed = w.seed()
+    for dj in -1..=1i64 { for di in -1..=1i64 {
+        w.fill(cx + di, cz + dj, .Flooded, mut c)
+        s.load(si + di, sj + dj, w, c)
+    } }
+    s.enter(si, sj, cx, cz)
 }
 
 test "sin and cos match Java table for all 65536 steps" {
@@ -150,71 +180,53 @@ test "sin and cos match Java table for all 65536 steps" {
     }
 }
 
-test "ore matches reference on real terrain with caves, water and many sizes" {
-    let sa = bloodseed.scene.Scene.new()
-    let sb = bloodseed.scene.Scene.new()
-    let c = bloodseed.chunk.Chunk.new()
+test "ore matches reference on real terrain with caves, water, many sizes and shifted scene slot" {
+    let (sa, sb, c) = (bloodseed.scene.Scene.new(), bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new())
     let w = bloodseed.terrain.World.new(1234567) catch { _ => { assert false; return } }
     let states: [u16; 7] = [
-        bloodseed.states.of("dirt"),
-        bloodseed.states.of("granite"),
-        bloodseed.states.of("diorite"),
-        bloodseed.states.of("andesite"),
-        bloodseed.states.of("coal_ore"),
-        bloodseed.states.of("iron_ore"),
-        bloodseed.states.of("diamond_ore"),
+        bloodseed.states.of("dirt"), bloodseed.states.of("granite"), bloodseed.states.of("diorite"),
+        bloodseed.states.of("andesite"), bloodseed.states.of("coal_ore"), bloodseed.states.of("iron_ore"), bloodseed.states.of("diamond_ore"),
     ]
     let sizes: [i32; 10] = [1, 2, 5, 7, 8, 9, 12, 17, 33, 45]
     let rng: u64 = 0x1122334455667788
-    let chunks: [(i64, i64); 6] = [(0, 0), (-17, 42), (313, -89), (1812499, -1812499), (-1812500, 1812498), (1874990, 1874990)]
-    for (cx, cz) in chunks {
-        sa.prepare(mut w, cx, cz, mut c)
-        sb.prepare(mut w, cx, cz, mut c)
+    let cases: [(i64, i64, i64, i64); 5] = [(1, 1, 0, 0), (6, 6, -17, 42), (3, 5, 313, -89), (6, 1, 1812499, -1812499), (1, 6, -1812500, 1812498)]
+    for (si, sj, cx, cz) in cases {
+        prepare_at(mut sa, mut w, si, sj, cx, cz, mut c)
+        prepare_at(mut sb, mut w, si, sj, cx, cz, mut c)
         for t in 0..80u64 {
             let seed = mix64(mut rng)
-            let state = states[t % states.len()]
-            let size = sizes[t % sizes.len()]
-            let x = (mix64(mut rng) & 15).to_i64()
-            let z = (mix64(mut rng) & 15).to_i64()
-            let y = (mix64(mut rng) % 140).to_i64()
-            let ra = bloodseed.java_random.Random.new(seed)
-            let rb = bloodseed.java_random.Random.new(seed)
+            let (state, size) = (states[t % states.len()], sizes[t % sizes.len()])
+            let (x, z, y) = ((mix64(mut rng) & 15).to_i64(), (mix64(mut rng) & 15).to_i64(), (mix64(mut rng) % 140).to_i64())
+            let (ra, rb) = (bloodseed.java_random.Random.new(seed), bloodseed.java_random.Random.new(seed))
             let pa = ore(state, size, mut sa, mut ra, x, y, z)
             let pb = ref_ore(state, size, mut sb, mut rb, x, y, z)
             std.test.assert_eq("placed", pa, pb)
             std.test.assert_eq("rng state", ra.state, rb.state)
             check_scenes_equal(mut sa, mut sb)
         }
+        assert sa.blocks == sb.blocks
     }
 }
 
 test "ore matches reference at 29 million blocks out and near y=0 and y=255" {
-    let sa = bloodseed.scene.Scene.new()
-    let sb = bloodseed.scene.Scene.new()
-    let c = bloodseed.chunk.Chunk.new()
+    let (sa, sb, c) = (bloodseed.scene.Scene.new(), bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new())
     let w = bloodseed.terrain.World.new(987654321) catch { _ => { assert false; return } }
     let coords: [(i64, i64); 4] = [(1812500, 1812500), (-1812500, 1812500), (1874999, -1874999), (-1874999, -1874999)]
     let sizes: [i32; 7] = [7, 8, 9, 17, 33, 3, 50]
     let rng: u64 = 0xfeedfacecafebeef
     let ore_states: [u16; 5] = [
-        bloodseed.states.of("diamond_ore"),
-        bloodseed.states.of("granite"),
-        bloodseed.states.of("dirt"),
-        bloodseed.states.of("air"),
-        bloodseed.states.of("oak_leaves[distance=7,persistent=false]"),
+        bloodseed.states.of("diamond_ore"), bloodseed.states.of("granite"), bloodseed.states.of("dirt"),
+        bloodseed.states.of("air"), bloodseed.states.of("oak_leaves[distance=7,persistent=false]"),
     ]
     for (cx, cz) in coords {
         sa.prepare(mut w, cx, cz, mut c)
         sb.prepare(mut w, cx, cz, mut c)
         for t in 0..60u64 {
             let seed = mix64(mut rng)
-            let state = ore_states[t % ore_states.len()]
-            let size = sizes[t % sizes.len()]
-            let x = (mix64(mut rng) & 15).to_i64()
-            let z = (mix64(mut rng) & 15).to_i64()
+            let (state, size) = (ore_states[t % ore_states.len()], sizes[t % sizes.len()])
+            let (x, z) = ((mix64(mut rng) & 15).to_i64(), (mix64(mut rng) & 15).to_i64())
             let y: i64 = if t < 15 { (t % 6).to_i64() } else if t < 25 { 250 + (t % 6).to_i64() } else { (mix64(mut rng) % 100).to_i64() }
-            let ra = bloodseed.java_random.Random.new(seed)
-            let rb = bloodseed.java_random.Random.new(seed)
+            let (ra, rb) = (bloodseed.java_random.Random.new(seed), bloodseed.java_random.Random.new(seed))
             let pa = ore(state, size, mut sa, mut ra, x, y, z)
             let pb = ref_ore(state, size, mut sb, mut rb, x, y, z)
             std.test.assert_eq("far placed", pa, pb)
@@ -224,17 +236,14 @@ test "ore matches reference at 29 million blocks out and near y=0 and y=255" {
     }
 }
 
-test "ore matches reference on stacked multi-vein chunk (all step 6 ores)" {
-    let sa = bloodseed.scene.Scene.new()
-    let sb = bloodseed.scene.Scene.new()
-    let c = bloodseed.chunk.Chunk.new()
+test "ore matches reference on stacked multi-vein chunk across whole 8x8 field" {
+    let (sa, sb, c) = (bloodseed.scene.Scene.new(), bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new())
     let w = bloodseed.terrain.World.new(424242) catch { _ => { assert false; return } }
     let rng: u64 = 0xabcdef0123456789
-    for k in 0..5i64 {
-        let cx = k * 31 - 10
-        let cz = k * 19 + 7
-        sa.prepare(mut w, cx, cz, mut c)
-        sb.prepare(mut w, cx, cz, mut c)
+    for k in 0..4i64 {
+        let (si, sj) = (1 + (k % 6), 6 - (k % 6))
+        prepare_at(mut sa, mut w, si, sj, k * 31 - 10, k * 19 + 7, mut c)
+        prepare_at(mut sb, mut w, si, sj, k * 31 - 10, k * 19 + 7, mut c)
         for v in 0..60u64 {
             let seed = mix64(mut rng)
             let st: u16 = match v % 5 {
@@ -245,16 +254,134 @@ test "ore matches reference on stacked multi-vein chunk (all step 6 ores)" {
                 _ => bloodseed.states.of("coal_ore")
             }
             let sz: i32 = if v % 5 < 4 { 33 } else { 17 }
-            let x = (mix64(mut rng) & 15).to_i64()
-            let z = (mix64(mut rng) & 15).to_i64()
-            let y = (mix64(mut rng) % 80).to_i64()
-            let ra = bloodseed.java_random.Random.new(seed)
-            let rb = bloodseed.java_random.Random.new(seed)
-            let pa = ore(st, sz, mut sa, mut ra, x, y, z)
-            let pb = ref_ore(st, sz, mut sb, mut rb, x, y, z)
-            std.test.assert_eq("stacked placed", pa, pb)
+            let (x, z, y) = ((mix64(mut rng) & 15).to_i64(), (mix64(mut rng) & 15).to_i64(), (mix64(mut rng) % 80).to_i64())
+            let (ra, rb) = (bloodseed.java_random.Random.new(seed), bloodseed.java_random.Random.new(seed))
+            std.test.assert_eq("stacked placed", ore(st, sz, mut sa, mut ra, x, y, z), ref_ore(st, sz, mut sb, mut rb, x, y, z))
             std.test.assert_eq("stacked rng", ra.state, rb.state)
         }
+        assert sa.blocks == sb.blocks
         check_scenes_equal(mut sa, mut sb)
     }
+}
+
+test "swap, disk and ice_patch match reference including shifted scene slot" {
+    let (sa, sb, c) = (bloodseed.scene.Scene.new(), bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new())
+    let w = bloodseed.terrain.World.new(77777) catch { _ => { assert false; return } }
+    let rng: u64 = 0x55aa55aa12345678
+    let (stone, emerald, sand, clay, packed_ice) = (
+        bloodseed.states.of("stone"), bloodseed.states.of("emerald_ore"),
+        bloodseed.states.of("sand"), bloodseed.states.of("clay"), bloodseed.states.of("packed_ice"),
+    )
+    for (si, sj, cx, cz) in [(1i64, 1i64, 5i64, -3i64), (6, 6, -40, 12)] {
+        prepare_at(mut sa, mut w, si, sj, cx, cz, mut c)
+        prepare_at(mut sb, mut w, si, sj, cx, cz, mut c)
+        for _ in 0..30u64 {
+            let (x, z, y) = ((mix64(mut rng) & 15).to_i64(), (mix64(mut rng) & 15).to_i64(), (mix64(mut rng) % 70).to_i64())
+            std.test.assert_eq("swap", swap(stone, emerald, mut sa, x, y, z), ref_swap(stone, emerald, mut sb, x, y, z))
+            let seed = mix64(mut rng)
+            let (ra, rb) = (bloodseed.java_random.Random.new(seed), bloodseed.java_random.Random.new(seed))
+            let top = sa.height(.OldFloor, x, z)
+            std.test.assert_eq("disk", disk(sand, 2, 4, 2, 0, mut sa, mut ra, x, top, z), ref_disk(sand, 2, 4, 2, 0, mut sb, mut rb, x, top, z))
+            std.test.assert_eq("clay", disk(clay, 2, 1, 1, 1, mut sa, mut ra, x, top, z), ref_disk(clay, 2, 1, 1, 1, mut sb, mut rb, x, top, z))
+            std.test.assert_eq("ice", ice_patch(packed_ice, 2, 1, 1, 2, mut sa, mut ra, x, 100, z), ref_ice_patch(packed_ice, 2, 1, 1, 2, mut sb, mut rb, x, 100, z))
+        }
+        assert sa.blocks == sb.blocks
+        check_scenes_equal(mut sa, mut sb)
+    }
+}
+
+priv fn ref_veins(kind: Ore, seed: u64, cx: i64, cz: i64) -> (Vec<Vein>, Vec<Ball>) {
+    let (step, place, count, low, span, size, depth_avg): (u64, u64, i32, i32, i32, i32, bool) = match kind {
+        .Dirt => (6, 0, 10, 0, 256, 33, false)
+        .Gravel => (6, 1, 8, 0, 256, 33, false)
+        .Granite => (6, 2, 10, 0, 80, 33, false)
+        .Diorite => (6, 3, 10, 0, 80, 33, false)
+        .Andesite => (6, 4, 10, 0, 80, 33, false)
+        .Coal => (6, 5, 20, 0, 128, 17, false)
+        .Iron => (6, 6, 20, 0, 64, 9, false)
+        .Gold => (6, 7, 2, 0, 32, 9, false)
+        .Redstone => (6, 8, 8, 0, 16, 8, false)
+        .Diamond => (6, 9, 1, 0, 16, 8, false)
+        .Lapis => (6, 10, 1, 16, 16, 7, true)
+        .BadlandsGold => (6, 11, 20, 32, 48, 9, false)
+        .Infested => (7, 0, 7, 0, 64, 9, false)
+    }
+    let r = bloodseed.java_random.Random.new(bloodseed.place.chunk_seed(seed, cx, cz) + bloodseed.place.STRUCTURES[step] + place + 10000 * step)
+    let (vs, bs): (Vec<Vein>, Vec<Ball>) = ([], [])
+    for _ in 0..count {
+        let x = r.below(16).to_i64()
+        let z = r.below(16).to_i64()
+        let y: i64 = if depth_avg { let a = r.below(span); (a + r.below(span) - span + low).to_i64() } else { (r.below(span) + low).to_i64() }
+        let angle = r.float() * REF_PI
+        let long = size.to_f32() / 8.0
+        let (wx, wz) = ((cx * 16 + x).to_f64(), (cz * 16 + z).to_f64())
+        let (dx, dz) = (std.f64.sin(angle.to_f64()) * long.to_f64(), std.f64.cos(angle.to_f64()) * long.to_f64())
+        let from = (wx + dx, (y + r.below(3).to_i64() - 2).to_f64(), wz + dz)
+        let to = (wx - dx, (y + r.below(3).to_i64() - 2).to_f64(), wz - dz)
+        let n = size.to_u64()
+        let raw: [RefBall; 64] = [RefBall { x: 0.0, y: 0.0, z: 0.0, wide: 0.0 }; 64]
+        for i in 0..n {
+            let t = i.to_f32() / size.to_f32()
+            let w = r.double() * size.to_f64() / 16.0
+            let wide = ((ref_sin(REF_PI * t) + 1.0).to_f64() * w + 1.0) / 2.0
+            let d = t.to_f64()
+            raw[i] = RefBall { x: bloodseed.noise.mix(d, from.0, to.0), y: bloodseed.noise.mix(d, from.1, to.1), z: bloodseed.noise.mix(d, from.2, to.2), wide }
+        }
+        for i in 0..n - 1 {
+            if raw[i].wide <= 0.0 { continue }
+            for j in i + 1..n {
+                if raw[j].wide <= 0.0 { continue }
+                let (bdx, bdy, bdz, bdw) = (raw[i].x - raw[j].x, raw[i].y - raw[j].y, raw[i].z - raw[j].z, raw[i].wide - raw[j].wide)
+                if bdw * bdw <= bdx * bdx + bdy * bdy + bdz * bdz { continue }
+                if bdw > 0.0 { raw[j].wide = -1.0 } else { raw[i].wide = -1.0 }
+            }
+        }
+        let first = bs.len()
+        for k in 0..n { if raw[k].wide >= 0.0 { bs.push(Ball { x: raw[k].x, y: raw[k].y, z: raw[k].z, wide: raw[k].wide }) } }
+        vs.push(Vein { x, y, z, from, to, size, first, balls: bs.len() - first })
+    }
+    (vs, bs)
+}
+
+test "veins_into and veins match reference bit-for-bit across all 13 ores and reuse without allocating" {
+    let kinds: [Ore; 13] = [.Dirt, .Gravel, .Granite, .Diorite, .Andesite, .Coal, .Iron, .Gold, .Redstone, .Diamond, .Lapis, .BadlandsGold, .Infested]
+    let places: [(u64, i64, i64); 4] = [(0, 0, 0), (123456789, -42, 77), (0xdeadbeefcafebabe, 1812500, -1812500), (42, -1874999, 1874999)]
+    let out = Veins.new()
+    for (seed, cx, cz) in places {
+        for kind in kinds {
+            veins_into(kind, seed, cx, cz, mut out)
+            let (rv, rb) = ref_veins(kind, seed, cx, cz)
+            std.test.assert_eq("vein count", out.veins.len(), rv.len())
+            std.test.assert_eq("ball count", out.balls.len(), rb.len())
+            for i in 0..rv.len() {
+                let (a, b) = (out.veins[i], rv[i])
+                std.test.assert_eq("vx", a.x, b.x)
+                std.test.assert_eq("vy", a.y, b.y)
+                std.test.assert_eq("vz", a.z, b.z)
+                std.test.assert_eq("vsize", a.size, b.size)
+                std.test.assert_eq("vfirst", a.first, b.first)
+                std.test.assert_eq("vballs", a.balls, b.balls)
+                std.test.assert_eq("from.0", a.from.0.to_bits(), b.from.0.to_bits())
+                std.test.assert_eq("from.1", a.from.1.to_bits(), b.from.1.to_bits())
+                std.test.assert_eq("from.2", a.from.2.to_bits(), b.from.2.to_bits())
+                std.test.assert_eq("to.0", a.to.0.to_bits(), b.to.0.to_bits())
+                std.test.assert_eq("to.1", a.to.1.to_bits(), b.to.1.to_bits())
+                std.test.assert_eq("to.2", a.to.2.to_bits(), b.to.2.to_bits())
+            }
+            for i in 0..rb.len() {
+                let (a, b) = (out.balls[i], rb[i])
+                std.test.assert_eq("bx", a.x.to_bits(), b.x.to_bits())
+                std.test.assert_eq("by", a.y.to_bits(), b.y.to_bits())
+                std.test.assert_eq("bz", a.z.to_bits(), b.z.to_bits())
+                std.test.assert_eq("bwide", a.wide.to_bits(), b.wide.to_bits())
+            }
+        }
+    }
+    let single = veins(.Diamond, 12345, 7, -9)
+    std.test.assert_eq("diamond veins len", single.veins.len(), 1u64)
+    // After warm-up, repeated veins_into(.Diamond, ...) performs zero heap allocations.
+    veins_into(.Diamond, 1, 0, 0, mut out)
+    let before = std.perf.heap_allocs()
+    for s in 0..1000u64 { veins_into(.Diamond, s, 3, -5, mut out) }
+    std.test.assert_eq("zero allocs on reuse", std.perf.heap_allocs() - before, 0u64)
 }

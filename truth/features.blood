@@ -1,6 +1,7 @@
 namespace bloodseed.golden_features
 
-/// The changes as text, sorted from the bottom up, from north to south and from west to east, and how many there are.
+/// The changes as text, sorted from the bottom up, from north to south and from west to east, and how many there are. Cave air
+/// counts even where the game would hide it, in 16 layers without any block.
 pub fn changes(s: bloodseed.scene.Scene) -> (str, u64) {
     let first: std.Map<u32, u16> = std.Map.new()
     let places: Vec<u32> = []
@@ -9,9 +10,10 @@ pub fn changes(s: bloodseed.scene.Scene) -> (str, u64) {
     let (out, n): (str, u64) = ("", 0)
     for i in places {
         let k = i.to_u64()
-        if (first.get(i) ?? 0) == s.blocks[k] { continue }
-        let (x, z, y) = ((k % 48).to_i64() - 16, (k / 48 % 48).to_i64() - 16, k / 2304)
-        out.push("$x $y $z ${bloodseed.states.name(s.blocks[k])}\n")
+        let now = s.window()[k]
+        if (first.get(i) ?? 0) == now { continue }
+        let (x, y, z) = bloodseed.scene.place(k)
+        out.push("$x $y $z ${bloodseed.states.name(now)}\n")
         n += 1
     }
     (out, n)

@@ -1052,7 +1052,7 @@ pub fn Caves.paths_rect(c: Caves, x0: i64, z0: i64, x1: i64, z1: i64, sea: bool,
 /// Carves a chunk. `biome` is that of its corner, and `tops` has the top block of the biome in every column, row by row
 /// from north to south. `flooded` carves below the sea, which comes after all others.
 @overflow(wrap)
-pub fn Caves.carve(mut c: Caves, biome: u8, tops: [u8; 256], flooded: bool, mut out: bloodseed.chunk.Chunk) {
+pub fn Caves.cut(mut c: Caves, biome: u8, tops: [u8; 256], flooded: bool, mut out: bloodseed.chunk.Chunk) {
     let sea = bloodseed.climate.OF[biome.to_u64()].sea
     if flooded && !sea { return }
     if out.blocks.len() < 65536 { return }
@@ -1098,7 +1098,12 @@ pub fn Caves.carve(mut c: Caves, biome: u8, tops: [u8; 256], flooded: bool, mut 
     } else {
         c.carve_stream(sea, tops, flooded, mut out)
     }
-    clear_empty_sections(mut out.blocks[0..65536])
+}
+
+/// The same, and then what the game forgets is gone: see `forget`.
+pub fn Caves.carve(mut c: Caves, biome: u8, tops: [u8; 256], flooded: bool, mut out: bloodseed.chunk.Chunk) {
+    c.cut(biome, tops, flooded, mut out)
+    forget(mut out.blocks[0..65536])
 }
 
 @inline(always) @overflow(wrap)
@@ -1516,9 +1521,9 @@ fn Caves.carve_cached(mut c: Caves, sea: bool, tops: [u8], flooded: bool, mut ou
     }
 }
 
-/// The game forgets which air is a cave where 16 whole layers are empty.
+/// Where 16 whole layers are empty the game does not say which air is a cave. It remembers, and says so once anything stands there.
 @overflow(wrap)
-fn clear_empty_sections(mut blocks: [u8]) requires blocks.len() == 65536 {
+pub fn forget(mut blocks: [u8]) requires blocks.len() == 65536 {
     let one = std.simd.u8x64.splat(bloodseed.blocks.CAVE_AIR)
     let zero = std.simd.u8x64.splat(bloodseed.blocks.AIR)
     for k in 0..16u64 {

@@ -1,0 +1,78 @@
+namespace bloodseed.strongholds
+
+fn has_block(s: bloodseed.scene.Scene, state: u16) -> bool {
+    for y in 1..256i64 { for z in 0..16i64 { for x in 0..16i64 {
+        if s.get(x, y, z) == state { return true }
+    } } }
+    false
+}
+
+fn same_chunk(a: bloodseed.scene.Scene, b: bloodseed.scene.Scene) -> bool {
+    for y in 0..256i64 { for z in 0..16i64 { for x in 0..16i64 {
+        if a.get(x, y, z) != b.get(x, y, z) { return false }
+    } } }
+    true
+}
+
+test "stronghold starts at shstart and always places one portal room" {
+    let cases: [(u64, i64, i64); 3] = [
+        ((-9187313530130606890i64).to_u64(), 1352, -609)
+        ((-4470352295945510684i64).to_u64(), 129, -46)
+        (2286201764522154921u64, -110, 44)
+    ]
+    for (seed, x, z) in cases {
+        let b = bloodseed.structures.Builder.new(seed, .None) catch { _ => { assert false; return } }
+        let sh = make(b, x, z)
+        let ps = sh.pieces()
+        assert ps.len() > 1
+        assert ps[0].0 == "shstart"
+        assert sh.bb.y1 < SEA - 10
+        let portals: u64 = 0
+        for (name, box) in ps {
+            assert sh.bb.meets(box)
+            if name == "shpr" { portals += 1 }
+        }
+        assert portals == 1
+    }
+}
+
+test "portal room, order independence and outside chunk skip" {
+    let seed = (-9187313530130606890i64).to_u64()
+    let b = bloodseed.structures.Builder.new(seed, .None) catch { _ => { assert false; return } }
+    let sh = make(b, 1352, -609)
+
+    // Find the chunk holding the portal room's spawner and verify portal room blocks appear.
+    let (pcx, pcz): (i64, i64) = (0, 0)
+    for (name, box) in sh.pieces() {
+        if name == "shpr" {
+            let (cx, _, cz) = box.centre()
+            pcx = cx >> 4
+            pcz = cz >> 4
+        }
+    }
+    let (sa, sb, chunk) = (bloodseed.scene.Scene.new(), bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new())
+    sa.prepare(mut b.heights.world, 1352, -609, mut chunk)
+    let r0 = bloodseed.pieces.block_random(seed, 1352, -609, 0, 5)
+    sh.build(mut sa, mut r0)
+
+    // Build portal chunk after another chunk vs directly on fresh ground.
+    sa.prepare(mut b.heights.world, pcx, pcz, mut chunk)
+    let ra = bloodseed.pieces.block_random(seed, pcx, pcz, 0, 5)
+    sh.build(mut sa, mut ra)
+    sb.prepare(mut b.heights.world, pcx, pcz, mut chunk)
+    let rb = bloodseed.pieces.block_random(seed, pcx, pcz, 0, 5)
+    sh.build(mut sb, mut rb)
+
+    assert same_chunk(sa, sb)
+    assert ra.state == rb.state
+    assert has_block(sa, SPAWNER)
+    assert has_block(sa, LAVA)
+
+    // Outside the stronghold: no blocks changed and random state untouched.
+    sa.prepare(mut b.heights.world, 1300, -609, mut chunk)
+    let r_out = bloodseed.pieces.block_random(seed, 1300, -609, 0, 5)
+    let before = r_out.state
+    sh.build(mut sa, mut r_out)
+    assert sa.changes.len() == 0
+    assert r_out.state == before
+}

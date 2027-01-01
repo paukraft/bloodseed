@@ -98,7 +98,7 @@ fn is_iceberg_block(state: u16) -> bool { state == PACKED_ICE || state == SNOW_B
 
 @inline(always)
 fn biome_at(s: bloodseed.scene.Scene, x: i64, z: i64) -> bloodseed.climate.Climate {
-    bloodseed.climate.OF[s.biomes[((z + bloodseed.scene.BEFORE) * bloodseed.scene.SIDE + x + bloodseed.scene.BEFORE).to_u64()].to_u64()]
+    bloodseed.climate.OF[s.biome(x, z).to_u64()]
 }
 
 @inline(always)
@@ -152,7 +152,7 @@ fn should_snow(s: bloodseed.scene.Scene, b: bloodseed.climate.Climate, x: i64, y
 pub fn lake(state: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y_in: i64, z: i64) -> bool {
     let y = y_in
     while y > 5 && is_air(s.get(x, y, z)) { y -= 1 }
-    if y <= 4 { return false }
+    if y <= 4 || s.village { return false }
     y -= 4
 
     // Each entry holds 8 bits for dy = 0..8 at column (dx, dz).

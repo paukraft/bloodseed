@@ -1,0 +1,720 @@
+/// Abandoned mineshafts, normal and badlands (mesa), of Minecraft 1.16.5.
+namespace bloodseed.mines
+
+const CAVE_AIR: u16 = bloodseed.states.of("cave_air")
+const DIRT: u16 = bloodseed.states.of("dirt")
+const OAK_PLANKS: u16 = bloodseed.states.of("oak_planks")
+const DARK_OAK_PLANKS: u16 = bloodseed.states.of("dark_oak_planks")
+const OAK_FENCE_WEST: u16 = bloodseed.states.of("oak_fence[east=false,north=false,south=false,waterlogged=false,west=true]")
+const OAK_FENCE_EAST: u16 = bloodseed.states.of("oak_fence[east=true,north=false,south=false,waterlogged=false,west=false]")
+const DARK_OAK_FENCE_WEST: u16 = bloodseed.states.of("dark_oak_fence[east=false,north=false,south=false,waterlogged=false,west=true]")
+const DARK_OAK_FENCE_EAST: u16 = bloodseed.states.of("dark_oak_fence[east=true,north=false,south=false,waterlogged=false,west=false]")
+const COBWEB: u16 = bloodseed.states.of("cobweb")
+const TORCH_NORTH: u16 = bloodseed.states.of("wall_torch[facing=north]")
+const TORCH_SOUTH: u16 = bloodseed.states.of("wall_torch[facing=south]")
+const RAIL_NS: u16 = bloodseed.states.of("rail[shape=north_south]")
+const RAIL_EW: u16 = bloodseed.states.of("rail[shape=east_west]")
+const SPAWNER: u16 = bloodseed.states.of("spawner")
+
+const SEA: i64 = bloodseed.chunk.SEA.to_i64()
+
+@derive(Copy, Eq)
+enum Kind { Room, Corridor, Crossing, Stairs }
+
+@derive(Copy)
+struct Part {
+    kind: Kind
+    box: bloodseed.pieces.Box
+    /// Piece frame facing; `None` for rooms and crossings.
+    facing: Option<bloodseed.pieces.Side>
+    /// Direction a crossing was entered from.
+    dir: bloodseed.pieces.Side
+    depth: i32
+    sections: i32
+    rails: bool
+    spider: bool
+    two_floored: bool
+}
+
+/// A laid-out mineshaft: its timber kind, enclosing box, every piece in game order, and starting-room entrances.
+pub struct Mine {
+    mesa: bool
+    bb: bloodseed.pieces.Box
+    parts: Vec<Part>
+    entrances: [bloodseed.pieces.Box; 12]
+    entrance_len: u8
+}
+
+/// Eight piece boxes packed by coordinate for SIMD overlap checks on the stack.
+@derive(Copy)
+struct Slab8 {
+    x0: [i32; 8]
+    z0: [i32; 8]
+    x1: [i32; 8]
+    z1: [i32; 8]
+    y0: [i32; 8]
+    y1: [i32; 8]
+}
+
+const EMPTY_SLAB: Slab8 = Slab8 {
+    x0: [std.i32.MAX; 8], z0: [std.i32.MAX; 8], x1: [std.i32.MIN; 8], z1: [std.i32.MIN; 8]
+    y0: [std.i32.MAX; 8], y1: [std.i32.MIN; 8]
+}
+
+const ZERO_BOX: bloodseed.pieces.Box = bloodseed.pieces.Box { x0: 0, y0: 0, z0: 0, x1: 0, y1: 0, z1: 0 }
+
+/// Scratch state held during layout so collision checks avoid extra heap allocations.
+struct Layout {
+    parts: Vec<Part>
+    slabs: [Slab8; 48]
+    slab_count: u64
+    entrances: [bloodseed.pieces.Box; 12]
+    entrance_len: u8
+}
+
+@inline
+fn Layout.push(mut l: Layout, p: Part) -> u64 {
+    let idx = l.parts.len()
+    l.parts.push(p)
+    if idx < 384 {
+        let g = idx >> 3
+        let lane = idx & 7
+        if lane == 0 { l.slabs[g] = EMPTY_SLAB; l.slab_count = g + 1 }
+        l.slabs[g].x0[lane] = p.box.x0.to_i32()
+        l.slabs[g].y0[lane] = p.box.y0.to_i32()
+        l.slabs[g].z0[lane] = p.box.z0.to_i32()
+        l.slabs[g].x1[lane] = p.box.x1.to_i32()
+        l.slabs[g].y1[lane] = p.box.y1.to_i32()
+        l.slabs[g].z1[lane] = p.box.z1.to_i32()
+    }
+    idx
+}
+
+@inline
+fn is_mesa_biome(biome: u8) -> bool {
+    biome == 37 || biome == 38 || biome == 39 || biome == 165 || biome == 166 || biome == 167
+}
+
+@inline(always)
+fn is_air(state: u16) -> bool { bloodseed.states.is(state, bloodseed.states.AIR) }
+
+/// Whether any piece already laid out overlaps `box`.
+@overflow(wrap)
+fn collides(l: Layout, box: bloodseed.pieces.Box) -> bool {
+    let vx0 = std.simd.i32x8.splat(box.x0.to_i32())
+    let vx1 = std.simd.i32x8.splat(box.x1.to_i32())
+    let vz0 = std.simd.i32x8.splat(box.z0.to_i32())
+    let vz1 = std.simd.i32x8.splat(box.z1.to_i32())
+    for g in 0..l.slab_count {
+        let s = l.slabs[g]
+        let xz = (std.simd.i32x8.from_array(s.x1) >= vx0)
+            & (std.simd.i32x8.from_array(s.x0) <= vx1)
+            & (std.simd.i32x8.from_array(s.z1) >= vz0)
+            & (std.simd.i32x8.from_array(s.z0) <= vz1)
+        if std.simd.boolx8.any(xz) {
+            let vy0 = std.simd.i32x8.splat(box.y0.to_i32())
+            let vy1 = std.simd.i32x8.splat(box.y1.to_i32())
+            let hit = xz & (std.simd.i32x8.from_array(s.y1) >= vy0) & (std.simd.i32x8.from_array(s.y0) <= vy1)
+            if std.simd.boolx8.any(hit) { return true }
+        }
+    }
+    for i in 384..l.parts.len() { if l.parts[i].box.meets(box) { return true } }
+    false
+}
+
+/// Fits a corridor of 2..=4 five-block sections, shrinking until nothing overlaps.
+@overflow(wrap)
+fn fit_corridor(l: Layout, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64, side: bloodseed.pieces.Side) -> Option<bloodseed.pieces.Box> {
+    let box = bloodseed.pieces.Box { x0: x, y0: y, z0: z, x1: x, y1: y + 2, z1: z }
+    let n = r.below(3) + 2
+    while n > 0 {
+        let len = (n * 5).to_i64()
+        match side {
+            .North => { box.x1 = x + 2; box.z0 = z - (len - 1) }
+            .South => { box.x1 = x + 2; box.z1 = z + (len - 1) }
+            .West => { box.x0 = x - (len - 1); box.z1 = z + 2 }
+            _ => { box.x1 = x + (len - 1); box.z1 = z + 2 }
+        }
+        if !collides(l, box) { return .Some(box) }
+        n -= 1
+    }
+    .None
+}
+
+/// Fits a 5 x 5 crossing, one or two storeys tall.
+@overflow(wrap)
+fn fit_crossing(l: Layout, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64, side: bloodseed.pieces.Side) -> Option<bloodseed.pieces.Box> {
+    let box = bloodseed.pieces.Box { x0: x, y0: y, z0: z, x1: x, y1: y + 2, z1: z }
+    if r.below(4) == 0 { box.y1 += 4 }
+    match side {
+        .North => { box.x0 = x - 1; box.x1 = x + 3; box.z0 = z - 4 }
+        .South => { box.x0 = x - 1; box.x1 = x + 3; box.z1 = z + 4 }
+        .West => { box.x0 = x - 4; box.z0 = z - 1; box.z1 = z + 3 }
+        _ => { box.x1 = x + 4; box.z0 = z - 1; box.z1 = z + 3 }
+    }
+    if collides(l, box) { .None } else { .Some(box) }
+}
+
+/// Fits a staircase dropping 5 blocks over 9 blocks of run.
+@overflow(wrap)
+fn fit_stairs(l: Layout, x: i64, y: i64, z: i64, side: bloodseed.pieces.Side) -> Option<bloodseed.pieces.Box> {
+    let box = bloodseed.pieces.Box { x0: x, y0: y - 5, z0: z, x1: x, y1: y + 2, z1: z }
+    match side {
+        .North => { box.x1 = x + 2; box.z0 = z - 8 }
+        .South => { box.x1 = x + 2; box.z1 = z + 8 }
+        .West => { box.x0 = x - 8; box.z1 = z + 2 }
+        _ => { box.x1 = x + 8; box.z1 = z + 2 }
+    }
+    if collides(l, box) { .None } else { .Some(box) }
+}
+
+/// Picks a random piece type, fits it, appends it and recurses depth-first for its children.
+@overflow(wrap)
+fn add_piece(mut l: Layout, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64, side: bloodseed.pieces.Side, depth: i32) -> Option<bloodseed.pieces.Box> {
+    if depth > 8 { return .None }
+    let start = l.parts[0].box
+    if x - start.x0 > 80 || start.x0 - x > 80 || z - start.z0 > 80 || start.z0 - z > 80 { return .None }
+    let next_depth = depth + 1
+    let roll = r.below(100)
+    let made: Option<Part> = if roll >= 80 {
+        match fit_crossing(l, mut r, x, y, z, side) {
+            .Some(box) => .Some(Part { kind: .Crossing, box, facing: .None, dir: side, depth: next_depth, sections: 0, rails: false, spider: false, two_floored: box.y1 - box.y0 + 1 > 3 })
+            .None => .None
+        }
+    } else if roll >= 70 {
+        match fit_stairs(l, x, y, z, side) {
+            .Some(box) => .Some(Part { kind: .Stairs, box, facing: .Some(side), dir: side, depth: next_depth, sections: 0, rails: false, spider: false, two_floored: false })
+            .None => .None
+        }
+    } else {
+        match fit_corridor(l, mut r, x, y, z, side) {
+            .Some(box) => {
+                let rails = r.below(3) == 0
+                let spider = !rails && r.below(23) == 0
+                let span = if side == .North || side == .South { box.z1 - box.z0 + 1 } else { box.x1 - box.x0 + 1 }
+                .Some(Part { kind: .Corridor, box, facing: .Some(side), dir: side, depth: next_depth, sections: (span / 5).to_i32(), rails, spider, two_floored: false })
+            }
+            .None => .None
+        }
+    }
+    let .Some(part) = made else { return .None }
+    let idx = l.push(part)
+    expand(mut l, mut r, idx)
+    .Some(part.box)
+}
+
+/// Branches child pieces out of `l.parts[idx]`.
+@overflow(wrap)
+fn expand(mut l: Layout, mut r: bloodseed.java_random.Random, idx: u64) {
+    let p = l.parts[idx]
+    let b = p.box
+    match p.kind {
+        .Room => {
+            let xspan = b.x1 - b.x0 + 1
+            let zspan = b.z1 - b.z0 + 1
+            let ylim = std.num.max(b.y1 - b.y0 - 3, 1).to_i32()
+            let k: i64 = 0
+            while k < xspan {
+                k += r.below(xspan.to_i32()).to_i64()
+                if k + 3 > xspan { break }
+                let y = b.y0 + r.below(ylim).to_i64() + 1
+                if add_piece(mut l, mut r, b.x0 + k, y, b.z0 - 1, .North, p.depth) is .Some(cb) {
+                    l.entrances[l.entrance_len.to_u64()] = bloodseed.pieces.Box { x0: cb.x0, y0: cb.y0, z0: b.z0, x1: cb.x1, y1: cb.y1, z1: b.z0 + 1 }
+                    l.entrance_len += 1
+                }
+                k += 4
+            }
+            k = 0
+            while k < xspan {
+                k += r.below(xspan.to_i32()).to_i64()
+                if k + 3 > xspan { break }
+                let y = b.y0 + r.below(ylim).to_i64() + 1
+                if add_piece(mut l, mut r, b.x0 + k, y, b.z1 + 1, .South, p.depth) is .Some(cb) {
+                    l.entrances[l.entrance_len.to_u64()] = bloodseed.pieces.Box { x0: cb.x0, y0: cb.y0, z0: b.z1 - 1, x1: cb.x1, y1: cb.y1, z1: b.z1 }
+                    l.entrance_len += 1
+                }
+                k += 4
+            }
+            k = 0
+            while k < zspan {
+                k += r.below(zspan.to_i32()).to_i64()
+                if k + 3 > zspan { break }
+                let y = b.y0 + r.below(ylim).to_i64() + 1
+                if add_piece(mut l, mut r, b.x0 - 1, y, b.z0 + k, .West, p.depth) is .Some(cb) {
+                    l.entrances[l.entrance_len.to_u64()] = bloodseed.pieces.Box { x0: b.x0, y0: cb.y0, z0: cb.z0, x1: b.x0 + 1, y1: cb.y1, z1: cb.z1 }
+                    l.entrance_len += 1
+                }
+                k += 4
+            }
+            k = 0
+            while k < zspan {
+                k += r.below(zspan.to_i32()).to_i64()
+                if k + 3 > zspan { break }
+                let y = b.y0 + r.below(ylim).to_i64() + 1
+                if add_piece(mut l, mut r, b.x1 + 1, y, b.z0 + k, .East, p.depth) is .Some(cb) {
+                    l.entrances[l.entrance_len.to_u64()] = bloodseed.pieces.Box { x0: b.x1 - 1, y0: cb.y0, z0: cb.z0, x1: b.x1, y1: cb.y1, z1: cb.z1 }
+                    l.entrance_len += 1
+                }
+                k += 4
+            }
+        }
+        .Corridor => {
+            let turn = r.below(4)
+            let side = p.dir
+            let ny = b.y0 - 1 + r.below(3).to_i64()
+            match side {
+                .North => {
+                    if turn <= 1 { let _ = add_piece(mut l, mut r, b.x0, ny, b.z0 - 1, .North, p.depth) }
+                    else if turn == 2 { let _ = add_piece(mut l, mut r, b.x0 - 1, ny, b.z0, .West, p.depth) }
+                    else { let _ = add_piece(mut l, mut r, b.x1 + 1, ny, b.z0, .East, p.depth) }
+                }
+                .South => {
+                    if turn <= 1 { let _ = add_piece(mut l, mut r, b.x0, ny, b.z1 + 1, .South, p.depth) }
+                    else if turn == 2 { let _ = add_piece(mut l, mut r, b.x0 - 1, ny, b.z1 - 3, .West, p.depth) }
+                    else { let _ = add_piece(mut l, mut r, b.x1 + 1, ny, b.z1 - 3, .East, p.depth) }
+                }
+                .West => {
+                    if turn <= 1 { let _ = add_piece(mut l, mut r, b.x0 - 1, ny, b.z0, .West, p.depth) }
+                    else if turn == 2 { let _ = add_piece(mut l, mut r, b.x0, ny, b.z0 - 1, .North, p.depth) }
+                    else { let _ = add_piece(mut l, mut r, b.x0, ny, b.z1 + 1, .South, p.depth) }
+                }
+                _ => {
+                    if turn <= 1 { let _ = add_piece(mut l, mut r, b.x1 + 1, ny, b.z0, .East, p.depth) }
+                    else if turn == 2 { let _ = add_piece(mut l, mut r, b.x1 - 3, ny, b.z0 - 1, .North, p.depth) }
+                    else { let _ = add_piece(mut l, mut r, b.x1 - 3, ny, b.z1 + 1, .South, p.depth) }
+                }
+            }
+            if p.depth < 8 {
+                if side == .North || side == .South {
+                    let z = b.z0 + 3
+                    while z + 3 <= b.z1 {
+                        let branch = r.below(5)
+                        if branch == 0 { let _ = add_piece(mut l, mut r, b.x0 - 1, b.y0, z, .West, p.depth + 1) }
+                        else if branch == 1 { let _ = add_piece(mut l, mut r, b.x1 + 1, b.y0, z, .East, p.depth + 1) }
+                        z += 5
+                    }
+                } else {
+                    let x = b.x0 + 3
+                    while x + 3 <= b.x1 {
+                        let branch = r.below(5)
+                        if branch == 0 { let _ = add_piece(mut l, mut r, x, b.y0, b.z0 - 1, .North, p.depth + 1) }
+                        else if branch == 1 { let _ = add_piece(mut l, mut r, x, b.y0, b.z1 + 1, .South, p.depth + 1) }
+                        x += 5
+                    }
+                }
+            }
+        }
+        .Crossing => {
+            match p.dir {
+                .North => {
+                    let _ = add_piece(mut l, mut r, b.x0 + 1, b.y0, b.z0 - 1, .North, p.depth)
+                    let _ = add_piece(mut l, mut r, b.x0 - 1, b.y0, b.z0 + 1, .West, p.depth)
+                    let _ = add_piece(mut l, mut r, b.x1 + 1, b.y0, b.z0 + 1, .East, p.depth)
+                }
+                .South => {
+                    let _ = add_piece(mut l, mut r, b.x0 + 1, b.y0, b.z1 + 1, .South, p.depth)
+                    let _ = add_piece(mut l, mut r, b.x0 - 1, b.y0, b.z0 + 1, .West, p.depth)
+                    let _ = add_piece(mut l, mut r, b.x1 + 1, b.y0, b.z0 + 1, .East, p.depth)
+                }
+                .West => {
+                    let _ = add_piece(mut l, mut r, b.x0 + 1, b.y0, b.z0 - 1, .North, p.depth)
+                    let _ = add_piece(mut l, mut r, b.x0 + 1, b.y0, b.z1 + 1, .South, p.depth)
+                    let _ = add_piece(mut l, mut r, b.x0 - 1, b.y0, b.z0 + 1, .West, p.depth)
+                }
+                _ => {
+                    let _ = add_piece(mut l, mut r, b.x0 + 1, b.y0, b.z0 - 1, .North, p.depth)
+                    let _ = add_piece(mut l, mut r, b.x0 + 1, b.y0, b.z1 + 1, .South, p.depth)
+                    let _ = add_piece(mut l, mut r, b.x1 + 1, b.y0, b.z0 + 1, .East, p.depth)
+                }
+            }
+            if p.two_floored {
+                if r.next(1) != 0 { let _ = add_piece(mut l, mut r, b.x0 + 1, b.y0 + 4, b.z0 - 1, .North, p.depth) }
+                if r.next(1) != 0 { let _ = add_piece(mut l, mut r, b.x0 - 1, b.y0 + 4, b.z0 + 1, .West, p.depth) }
+                if r.next(1) != 0 { let _ = add_piece(mut l, mut r, b.x1 + 1, b.y0 + 4, b.z0 + 1, .East, p.depth) }
+                if r.next(1) != 0 { let _ = add_piece(mut l, mut r, b.x0 + 1, b.y0 + 4, b.z1 + 1, .South, p.depth) }
+            }
+        }
+        .Stairs => {
+            match p.dir {
+                .North => { let _ = add_piece(mut l, mut r, b.x0, b.y0, b.z0 - 1, .North, p.depth) }
+                .South => { let _ = add_piece(mut l, mut r, b.x0, b.y0, b.z1 + 1, .South, p.depth) }
+                .West => { let _ = add_piece(mut l, mut r, b.x0 - 1, b.y0, b.z0, .West, p.depth) }
+                _ => { let _ = add_piece(mut l, mut r, b.x1 + 1, b.y0, b.z0, .East, p.depth) }
+            }
+        }
+    }
+}
+
+/// Lays out all pieces of the mineshaft starting in chunk (`x`, `z`). `biome` is the chunk's biome (badlands gives a mesa shaft).
+@overflow(wrap)
+pub fn make(b: bloodseed.structures.Builder, x: i64, z: i64, biome: u8) -> Mine {
+    let mesa = is_mesa_biome(biome)
+    let r = bloodseed.pieces.shape_random(b.seed(), x, z)
+    let (rx, rz) = (x * 16 + 2, z * 16 + 2)
+    let x1 = rx + 7 + r.below(6).to_i64()
+    let y1 = 54 + r.below(6).to_i64()
+    let z1 = rz + 7 + r.below(6).to_i64()
+    let room = Part {
+        kind: .Room, box: bloodseed.pieces.Box { x0: rx, y0: 50, z0: rz, x1, y1, z1 }
+        facing: .None, dir: .North, depth: 0, sections: 0, rails: false, spider: false, two_floored: false
+    }
+    let l = Layout {
+        parts: Vec.with_capacity(128)
+        slabs: [EMPTY_SLAB; 48]
+        slab_count: 0
+        entrances: [ZERO_BOX; 12]
+        entrance_len: 0
+    }
+    let _ = l.push(room)
+    expand(mut l, mut r, 0)
+    let bb = l.parts[0].box
+    for i in 1..l.parts.len() { bb = bb.with(l.parts[i].box) }
+    let yspan = bb.y1 - bb.y0 + 1
+    let dy = if mesa {
+        SEA - bb.y1 + yspan / 2 + 5
+    } else {
+        let max_top = SEA - 10
+        let top = yspan + 1
+        if top < max_top { top += r.below((max_top - top).to_i32()).to_i64() }
+        top - bb.y1
+    }
+    bb = bb.moved(0, dy, 0)
+    for i in 0..l.parts.len() { l.parts[i].box = l.parts[i].box.moved(0, dy, 0) }
+    for i in 0..l.entrance_len.to_u64() { l.entrances[i] = l.entrances[i].moved(0, dy, 0) }
+    Mine { mesa, bb, parts: l.parts, entrances: l.entrances, entrance_len: l.entrance_len }
+}
+
+/// The game's name of every piece and its box, in the game's order.
+pub fn Mine.pieces(m: Mine) -> Vec<(str, bloodseed.pieces.Box)> {
+    let out: Vec<(str, bloodseed.pieces.Box)> = Vec.with_capacity(m.parts.len())
+    for i in 0..m.parts.len() {
+        let p = m.parts[i]
+        let name = match p.kind { .Room => "msroom", .Corridor => "mscorridor", .Crossing => "mscrossing", .Stairs => "msstairs" }
+        out.push((name, p.box))
+    }
+    out
+}
+
+/// Advances `r` by `n` single-step draws without touching the scene.
+@inline
+fn skip_draws(mut r: bloodseed.java_random.Random, n: i64) {
+    if n <= 0 { return }
+    if n <= 6 { for _ in 0..n { let _ = r.next(24) } }
+    else { r.skip(n.to_u64()) }
+}
+
+/// Local coordinate range inside `f.clip`, for pieces with an orientation.
+@inline @overflow(wrap)
+fn local_clip(box: bloodseed.pieces.Box, facing: bloodseed.pieces.Side, clip: bloodseed.pieces.Box) -> (i64, i64, i64, i64, i64, i64) {
+    let (ly0, ly1) = (clip.y0 - box.y0, clip.y1 - box.y0)
+    match facing {
+        .North => (clip.x0 - box.x0, clip.x1 - box.x0, ly0, ly1, box.z1 - clip.z1, box.z1 - clip.z0)
+        .South => (clip.x0 - box.x0, clip.x1 - box.x0, ly0, ly1, clip.z0 - box.z0, clip.z1 - box.z0)
+        .West => (clip.z0 - box.z0, clip.z1 - box.z0, ly0, ly1, box.x1 - clip.x1, box.x1 - clip.x0)
+        _ => (clip.z0 - box.z0, clip.z1 - box.z0, ly0, ly1, clip.x0 - box.x0, clip.x1 - box.x0)
+    }
+}
+
+/// Fills a world-axis box clipped to `clip` with a single block state.
+@overflow(wrap)
+fn fill_world(mut s: bloodseed.scene.Scene, clip: bloodseed.pieces.Box, x0: i64, y0: i64, z0: i64, x1: i64, y1: i64, z1: i64, state: u16, only_solid: bool) {
+    let (cx0, cx1) = (std.num.max(x0, clip.x0) - s.cx * 16, std.num.min(x1, clip.x1) - s.cx * 16)
+    let (cy0, cy1) = (std.num.max(y0, clip.y0), std.num.min(y1, clip.y1))
+    let (cz0, cz1) = (std.num.max(z0, clip.z0) - s.cz * 16, std.num.min(z1, clip.z1) - s.cz * 16)
+    if cx0 > cx1 || cy0 > cy1 || cz0 > cz1 { return }
+    if only_solid {
+        for y in cy0..=cy1 { for x in cx0..=cx1 { for z in cz0..=cz1 {
+            if !is_air(s.get(x, y, z)) { s.set(x, y, z, state) }
+        } } }
+    } else {
+        for y in cy0..=cy1 { for x in cx0..=cx1 { for z in cz0..=cz1 { s.set(x, y, z, state) } } }
+    }
+}
+
+/// Origin and per-step deltas mapping oriented local (`x`, `z`) to scene-relative (`rx`, `rz`).
+@inline @overflow(wrap)
+fn local_axes(box: bloodseed.pieces.Box, facing: bloodseed.pieces.Side, ox: i64, oz: i64) -> (i64, i64, i64, i64, i64, i64) {
+    match facing {
+        .North => (box.x0 - ox, box.z1 - oz, 1, 0, 0, -1)
+        .South => (box.x0 - ox, box.z0 - oz, 1, 0, 0, 1)
+        .West => (box.x1 - ox, box.z0 - oz, 0, 1, -1, 0)
+        _ => (box.x0 - ox, box.z0 - oz, 0, 1, 1, 0)
+    }
+}
+
+/// Fills an oriented local box clipped to `clip` with a single block state (already turned).
+@overflow(wrap)
+fn fill_local(f: bloodseed.pieces.Frame, facing: bloodseed.pieces.Side, mut s: bloodseed.scene.Scene, x0: i64, y0: i64, z0: i64, x1: i64, y1: i64, z1: i64, state: u16) {
+    let (lx0, lx1, ly0, ly1, lz0, lz1) = local_clip(f.box, facing, f.clip)
+    let (ax0, ax1) = (std.num.max(x0, lx0), std.num.min(x1, lx1))
+    let (ay0, ay1) = (std.num.max(y0, ly0), std.num.min(y1, ly1))
+    let (az0, az1) = (std.num.max(z0, lz0), std.num.min(z1, lz1))
+    if ax0 > ax1 || ay0 > ay1 || az0 > az1 { return }
+    let st = f.turned(state)
+    let (bx, bz, dx_x, dx_z, dz_x, dz_z) = local_axes(f.box, facing, s.cx * 16, s.cz * 16)
+    for y in ay0..=ay1 {
+        let wy = f.box.y0 + y
+        for x in ax0..=ax1 {
+            let rx = bx + x * dx_x + az0 * dz_x
+            let rz = bz + x * dx_z + az0 * dz_z
+            for _ in az0..=az1 {
+                s.set(rx, wy, rz, st)
+                rx += dz_x; rz += dz_z
+            }
+        }
+    }
+}
+
+/// Like `Frame.fill_maybe` for a uniform unturned state, skipping runs outside `clip`.
+@overflow(wrap)
+fn fill_maybe_clipped(f: bloodseed.pieces.Frame, facing: bloodseed.pieces.Side, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, chance: f32, x0: i64, y0: i64, z0: i64, x1: i64, y1: i64, z1: i64, state: u16, covered: bool) {
+    let (lx0, lx1, ly0, ly1, lz0, lz1) = local_clip(f.box, facing, f.clip)
+    let (ax0, ax1) = (std.num.max(x0, lx0), std.num.min(x1, lx1))
+    let (ay0, ay1) = (std.num.max(y0, ly0), std.num.min(y1, ly1))
+    let (az0, az1) = (std.num.max(z0, lz0), std.num.min(z1, lz1))
+    let zlen = z1 - z0 + 1
+    let xlen = x1 - x0 + 1
+    if ax0 > ax1 || ay0 > ay1 || az0 > az1 {
+        skip_draws(mut r, (y1 - y0 + 1) * xlen * zlen)
+        return
+    }
+    let (bx, bz, dx_x, dx_z, dz_x, dz_z) = local_axes(f.box, facing, s.cx * 16, s.cz * 16)
+    if ay0 > y0 { skip_draws(mut r, (ay0 - y0) * xlen * zlen) }
+    for y in ay0..=ay1 {
+        let wy = f.box.y0 + y
+        if ax0 > x0 { skip_draws(mut r, (ax0 - x0) * zlen) }
+        for x in ax0..=ax1 {
+            if az0 > z0 { skip_draws(mut r, az0 - z0) }
+            let rx = bx + x * dx_x + az0 * dz_x
+            let rz = bz + x * dx_z + az0 * dz_z
+            for _ in az0..=az1 {
+                if r.float() <= chance && (!covered || (wy + 1 <= f.clip.y1 && wy + 1 < s.height(.OldFloor, rx, rz))) {
+                    s.set(rx, wy, rz, state)
+                }
+                rx += dz_x; rz += dz_z
+            }
+            if az1 < z1 { skip_draws(mut r, z1 - az1) }
+        }
+        if ax1 < x1 { skip_draws(mut r, (x1 - ax1) * zlen) }
+    }
+    if ay1 < y1 { skip_draws(mut r, (y1 - ay1) * xlen * zlen) }
+}
+
+/// Carves the upper half of an ellipsoid inside a world box, clipped to `clip`.
+@overflow(wrap)
+fn half_sphere(mut s: bloodseed.scene.Scene, clip: bloodseed.pieces.Box, x0: i64, y0: i64, z0: i64, x1: i64, y1: i64, z1: i64, state: u16) {
+    let (cx0, cx1) = (std.num.max(x0, clip.x0), std.num.min(x1, clip.x1))
+    let (cy0, cy1) = (std.num.max(y0, clip.y0), std.num.min(y1, clip.y1))
+    let (cz0, cz1) = (std.num.max(z0, clip.z0), std.num.min(z1, clip.z1))
+    if cx0 > cx1 || cy0 > cy1 || cz0 > cz1 { return }
+    let rx = (x1 - x0 + 1).to_f32()
+    let ry = (y1 - y0 + 1).to_f32()
+    let rz = (z1 - z0 + 1).to_f32()
+    let cx = x0.to_f32() + rx / 2.0f32
+    let cz = z0.to_f32() + rz / 2.0f32
+    let ox = s.cx * 16
+    let oz = s.cz * 16
+    for y in cy0..=cy1 {
+        let dy = (y - y0).to_f32() / ry
+        let dy2 = dy * dy
+        for x in cx0..=cx1 {
+            let dx = (x.to_f32() - cx) / (rx * 0.5f32)
+            let dxy2 = dx * dx + dy2
+            for z in cz0..=cz1 {
+                let dz = (z.to_f32() - cz) / (rz * 0.5f32)
+                if dxy2 + dz * dz <= 1.05f32 { s.set(x - ox, y, z - oz, state) }
+            }
+        }
+    }
+}
+
+/// Places a corridor timber frame with optional wall torches when solid blocks sit above the lintel.
+fn place_support(f: bloodseed.pieces.Frame, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, z: i64, planks: u16, fence_w: u16, fence_e: u16) {
+    for x in 0..=2i64 { if is_air(f.get(s, x, 3, z)) { return } }
+    f.put(mut s, fence_w, 0, 0, z)
+    f.put(mut s, fence_w, 0, 1, z)
+    f.put(mut s, fence_e, 2, 0, z)
+    f.put(mut s, fence_e, 2, 1, z)
+    if r.below(4) == 0 {
+        f.put(mut s, planks, 0, 2, z)
+        f.put(mut s, planks, 2, 2, z)
+    } else {
+        f.put(mut s, planks, 0, 2, z)
+        f.put(mut s, planks, 1, 2, z)
+        f.put(mut s, planks, 2, 2, z)
+        f.put_maybe(mut s, mut r, 0.05f32, TORCH_NORTH, 1, 2, z - 1)
+        f.put_maybe(mut s, mut r, 0.05f32, TORCH_SOUTH, 1, 2, z + 1)
+    }
+}
+
+/// Places a ceiling cobweb only under the old ground.
+@inline
+fn place_cobweb(f: bloodseed.pieces.Frame, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, chance: f32, x: i64, y: i64, z: i64) {
+    if f.covered(s, x, y, z) { f.put_maybe(mut s, mut r, chance, COBWEB, x, y, z) }
+}
+
+/// Places the rail under a chest minecart and consumes the loot seed draw.
+fn place_cart_chest(f: bloodseed.pieces.Frame, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) {
+    let (wx, wy, wz) = f.at(x, y, z)
+    if f.clip.has(wx, wy, wz) && is_air(bloodseed.pieces.block(s, wx, wy, wz)) && !is_air(bloodseed.pieces.block(s, wx, wy - 1, wz)) {
+        let rail = if r.next(1) != 0 { RAIL_NS } else { RAIL_EW }
+        f.put(mut s, rail, x, y, z)
+        let _ = r.long()
+    }
+}
+
+/// Places a vertical pillar of planks in a crossing when supported from above.
+fn place_pillar(mut s: bloodseed.scene.Scene, clip: bloodseed.pieces.Box, x: i64, y0: i64, z: i64, y1: i64, planks: u16) {
+    if !clip.has(x, y1 + 1, z) { return }
+    let (rx, rz) = (x - s.cx * 16, z - s.cz * 16)
+    if !is_air(s.get(rx, y1 + 1, rz)) {
+        let (cy0, cy1) = (std.num.max(y0, clip.y0), std.num.min(y1, clip.y1))
+        for y in cy0..=cy1 { s.set(rx, y, rz, planks) }
+    }
+}
+
+/// Whether any block on the shell one block outside `box` (clipped to `clip`) is liquid.
+@overflow(wrap)
+fn edges_liquid(box: bloodseed.pieces.Box, clip: bloodseed.pieces.Box, s: bloodseed.scene.Scene) -> bool {
+    let x0 = std.num.max(box.x0 - 1, clip.x0) - s.cx * 16
+    let y0 = std.num.max(box.y0 - 1, clip.y0)
+    let z0 = std.num.max(box.z0 - 1, clip.z0) - s.cz * 16
+    let x1 = std.num.min(box.x1 + 1, clip.x1) - s.cx * 16
+    let y1 = std.num.min(box.y1 + 1, clip.y1)
+    let z1 = std.num.min(box.z1 + 1, clip.z1) - s.cz * 16
+    for x in x0..=x1 { for z in z0..=z1 {
+        if s.is(x, y0, z, bloodseed.states.LIQUID) { return true }
+        if s.is(x, y1, z, bloodseed.states.LIQUID) { return true }
+    } }
+    for x in x0..=x1 { for y in y0..=y1 {
+        if s.is(x, y, z0, bloodseed.states.LIQUID) { return true }
+        if s.is(x, y, z1, bloodseed.states.LIQUID) { return true }
+    } }
+    for z in z0..=z1 { for y in y0..=y1 {
+        if s.is(x0, y, z, bloodseed.states.LIQUID) { return true }
+        if s.is(x1, y, z, bloodseed.states.LIQUID) { return true }
+    } }
+    false
+}
+
+/// Builds the part of the mineshaft that lies in the middle chunk of `s`.
+@overflow(wrap)
+pub fn Mine.build(m: Mine, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random) {
+    let clip = bloodseed.pieces.chunk_box(s.cx, s.cz)
+    if !m.bb.meets(clip) { return }
+    let planks = if m.mesa { DARK_OAK_PLANKS } else { OAK_PLANKS }
+    let fence_w = if m.mesa { DARK_OAK_FENCE_WEST } else { OAK_FENCE_WEST }
+    let fence_e = if m.mesa { DARK_OAK_FENCE_EAST } else { OAK_FENCE_EAST }
+    let ox = s.cx * 16
+    let oz = s.cz * 16
+    for i in 0..m.parts.len() {
+        let p = m.parts[i]
+        if !p.box.meets(clip) { continue }
+        if edges_liquid(p.box, clip, s) { continue }
+        let b = p.box
+        match p.kind {
+            .Room => {
+                fill_world(mut s, clip, b.x0, b.y0, b.z0, b.x1, b.y0, b.z1, DIRT, true)
+                fill_world(mut s, clip, b.x0, b.y0 + 1, b.z0, b.x1, std.num.min(b.y0 + 3, b.y1), b.z1, CAVE_AIR, false)
+                for k in 0..m.entrance_len.to_u64() {
+                    let e = m.entrances[k]
+                    if e.meets(clip) { fill_world(mut s, clip, e.x0, e.y1 - 2, e.z0, e.x1, e.y1, e.z1, CAVE_AIR, false) }
+                }
+                half_sphere(mut s, clip, b.x0, b.y0 + 4, b.z0, b.x1, b.y1, b.z1, CAVE_AIR)
+            }
+            .Corridor => {
+                let f = bloodseed.pieces.Frame { box: b, facing: p.facing, clip }
+                let max_z = (p.sections * 5 - 1).to_i64()
+                fill_local(f, p.dir, mut s, 0, 0, 0, 2, 1, max_z, CAVE_AIR)
+                fill_maybe_clipped(f, p.dir, mut s, mut r, 0.8f32, 0, 2, 0, 2, 2, max_z, CAVE_AIR, false)
+                if p.spider { fill_maybe_clipped(f, p.dir, mut s, mut r, 0.6f32, 0, 0, 0, 2, 1, max_z, COBWEB, true) }
+                let placed_spider = false
+                for sec in 0..p.sections {
+                    let z = (2 + sec * 5).to_i64()
+                    place_support(f, mut s, mut r, z, planks, fence_w, fence_e)
+                    place_cobweb(f, mut s, mut r, 0.1f32, 0, 2, z - 1)
+                    place_cobweb(f, mut s, mut r, 0.1f32, 2, 2, z - 1)
+                    place_cobweb(f, mut s, mut r, 0.1f32, 0, 2, z + 1)
+                    place_cobweb(f, mut s, mut r, 0.1f32, 2, 2, z + 1)
+                    place_cobweb(f, mut s, mut r, 0.05f32, 0, 2, z - 2)
+                    place_cobweb(f, mut s, mut r, 0.05f32, 2, 2, z - 2)
+                    place_cobweb(f, mut s, mut r, 0.05f32, 0, 2, z + 2)
+                    place_cobweb(f, mut s, mut r, 0.05f32, 2, 2, z + 2)
+                    if r.below(100) == 0 { place_cart_chest(f, mut s, mut r, 2, 0, z - 1) }
+                    if r.below(100) == 0 { place_cart_chest(f, mut s, mut r, 0, 0, z + 1) }
+                    if p.spider && !placed_spider {
+                        let sz = z - 1 + r.below(3).to_i64()
+                        let (wx, wy, wz) = f.at(1, 0, sz)
+                        if clip.has(wx, wy, wz) && f.covered(s, 1, 0, sz) {
+                            placed_spider = true
+                            s.set(wx - ox, wy, wz - oz, SPAWNER)
+                        }
+                    }
+                }
+                let (lx0, lx1, _, _, lz0, lz1) = local_clip(b, p.dir, clip)
+                let (ax0, ax1) = (std.num.max(0, lx0), std.num.min(2, lx1))
+                let (az0, az1) = (std.num.max(0, lz0), std.num.min(max_z, lz1))
+                if b.y0 - 1 >= clip.y0 && b.y0 - 1 <= clip.y1 && ax0 <= ax1 && az0 <= az1 {
+                    let wy = b.y0 - 1
+                    let (bx, bz, dx_x, dx_z, dz_x, dz_z) = local_axes(b, p.dir, ox, oz)
+                    for x in ax0..=ax1 {
+                        let rx = bx + x * dx_x + az0 * dz_x
+                        let rz = bz + x * dx_z + az0 * dz_z
+                        for _ in az0..=az1 {
+                            if is_air(s.get(rx, wy, rz)) && b.y0 <= clip.y1 && b.y0 < s.height(.OldFloor, rx, rz) {
+                                s.set(rx, wy, rz, planks)
+                            }
+                            rx += dz_x; rz += dz_z
+                        }
+                    }
+                    if p.rails && 1 >= ax0 && 1 <= ax1 {
+                        let rail = f.turned(RAIL_NS)
+                        let rx = bx + dx_x + az0 * dz_x
+                        let rz = bz + dx_z + az0 * dz_z
+                        for _ in az0..=az1 {
+                            let below = s.get(rx, wy, rz)
+                            if !is_air(below) && bloodseed.states.is(below, bloodseed.states.SOLID_RENDER) {
+                                let chance = if b.y0 + 1 <= clip.y1 && b.y0 + 1 < s.height(.OldFloor, rx, rz) { 0.7f32 } else { 0.9f32 }
+                                if r.float() < chance { s.set(rx, b.y0, rz, rail) }
+                            }
+                            rx += dz_x; rz += dz_z
+                        }
+                    }
+                }
+            }
+            .Crossing => {
+                if p.two_floored {
+                    fill_world(mut s, clip, b.x0 + 1, b.y0, b.z0, b.x1 - 1, b.y0 + 2, b.z1, CAVE_AIR, false)
+                    fill_world(mut s, clip, b.x0, b.y0, b.z0 + 1, b.x1, b.y0 + 2, b.z1 - 1, CAVE_AIR, false)
+                    fill_world(mut s, clip, b.x0 + 1, b.y1 - 2, b.z0, b.x1 - 1, b.y1, b.z1, CAVE_AIR, false)
+                    fill_world(mut s, clip, b.x0, b.y1 - 2, b.z0 + 1, b.x1, b.y1, b.z1 - 1, CAVE_AIR, false)
+                    fill_world(mut s, clip, b.x0 + 1, b.y0 + 3, b.z0 + 1, b.x1 - 1, b.y0 + 3, b.z1 - 1, CAVE_AIR, false)
+                } else {
+                    fill_world(mut s, clip, b.x0 + 1, b.y0, b.z0, b.x1 - 1, b.y1, b.z1, CAVE_AIR, false)
+                    fill_world(mut s, clip, b.x0, b.y0, b.z0 + 1, b.x1, b.y1, b.z1 - 1, CAVE_AIR, false)
+                }
+                place_pillar(mut s, clip, b.x0 + 1, b.y0, b.z0 + 1, b.y1, planks)
+                place_pillar(mut s, clip, b.x0 + 1, b.y0, b.z1 - 1, b.y1, planks)
+                place_pillar(mut s, clip, b.x1 - 1, b.y0, b.z0 + 1, b.y1, planks)
+                place_pillar(mut s, clip, b.x1 - 1, b.y0, b.z1 - 1, b.y1, planks)
+                if b.y0 - 1 >= clip.y0 && b.y0 - 1 <= clip.y1 {
+                    let (cx0, cx1) = (std.num.max(b.x0, clip.x0) - ox, std.num.min(b.x1, clip.x1) - ox)
+                    let (cz0, cz1) = (std.num.max(b.z0, clip.z0) - oz, std.num.min(b.z1, clip.z1) - oz)
+                    for x in cx0..=cx1 { for z in cz0..=cz1 {
+                        if is_air(s.get(x, b.y0 - 1, z)) && b.y0 <= clip.y1 && b.y0 < s.height(.OldFloor, x, z) {
+                            s.set(x, b.y0 - 1, z, planks)
+                        }
+                    } }
+                }
+            }
+            .Stairs => {
+                let f = bloodseed.pieces.Frame { box: b, facing: p.facing, clip }
+                fill_local(f, p.dir, mut s, 0, 5, 0, 2, 7, 1, CAVE_AIR)
+                fill_local(f, p.dir, mut s, 0, 0, 7, 2, 2, 8, CAVE_AIR)
+                for step in 0..5i64 {
+                    fill_local(f, p.dir, mut s, 0, 5 - step - (if step < 4 { 1i64 } else { 0i64 }), 2 + step, 2, 7 - step, 2 + step, CAVE_AIR)
+                }
+            }
+        }
+    }
+}

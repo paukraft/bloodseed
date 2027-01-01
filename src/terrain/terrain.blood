@@ -15,6 +15,9 @@ pub enum Stage {
     Carved
     /// The caves and ravines below the sea, which are full of water.
     Flooded
+    /// The same, and where 16 whole layers are empty it still says which air is a cave. The game hides that until something is
+    /// placed there: for `bloodseed.scene`.
+    Open
 }
 
 /// Makes chunks of one world.
@@ -43,8 +46,9 @@ pub fn World.fill(mut w: World, x: i64, z: i64, stage: Stage, mut c: bloodseed.c
     let corner = w.ground.grid.at(2, 2).to_u8()
     let tops: [u8; 256] = [0; 256]
     for i in 0..256u64 { tops[i] = bloodseed.climate.OF[w.biomes[i].to_u64()].top }
-    w.caves.carve(corner, tops, false, mut c)
-    if stage == .Flooded { w.caves.carve(corner, tops, true, mut c) }
+    w.caves.cut(corner, tops, false, mut c)
+    if stage >= .Flooded { w.caves.cut(corner, tops, true, mut c) }
+    if stage != .Open { bloodseed.caves.forget(mut c.blocks[0..65536]) }
 }
 
 pub fn World.seed(w: World) -> u64 { w.ground.seed }

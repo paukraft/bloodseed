@@ -125,7 +125,7 @@ fn Placer.plan(p: Placer, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_ra
         }
         .Flooded { chance } => {
             for w in 0..1024u64 {
-                let left = s.flooded[w]
+                let left = s.flooded(w)
                 while left != 0 {
                     let i = (w << 6 | std.u64.trailing_zeros(left)).to_i64()
                     left &= left - 1

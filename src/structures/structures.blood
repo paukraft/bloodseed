@@ -3,24 +3,35 @@ namespace bloodseed.structures
 
 /// What building needs besides the scene: how high the ground is in a world, and the game's jar for structures that follow a plan
 /// (villages, outposts, mansions, igloos, ships, ruins, portals). Without the jar those are `Nothing`.
-pub struct Builder { pub heights: bloodseed.heights.Heights, pub jar: Option<bloodseed.templates.Jar> }
+pub struct Builder { pub heights: bloodseed.heights.Heights, pub places: bloodseed.places.Places, pub jar: Option<bloodseed.templates.Jar> }
 
-pub fn Builder.new(seed: u64, move jar: Option<bloodseed.templates.Jar>) -> Builder fails { bloodseed.version.UnknownLayer } { Builder { heights: bloodseed.heights.Heights.new(seed)?, jar } }
+pub fn Builder.new(seed: u64, move jar: Option<bloodseed.templates.Jar>) -> Builder fails { bloodseed.version.UnknownLayer } { Builder { heights: bloodseed.heights.Heights.new(seed)?, places: bloodseed.places.Places.new(seed)?, jar } }
 
 pub fn Builder.seed(b: Builder) -> u64 { b.heights.world.seed() }
 
 /// Goes on with another world.
-pub fn Builder.enter(mut b: Builder, seed: u64) fails { bloodseed.version.UnknownLayer } { if seed != b.seed() { b.heights = bloodseed.heights.Heights.new(seed)? } }
+pub fn Builder.enter(mut b: Builder, seed: u64) fails { bloodseed.version.UnknownLayer } {
+    if seed == b.seed() { return }
+    b.heights = bloodseed.heights.Heights.new(seed)?
+    b.places = bloodseed.places.Places.new(seed)?
+}
 
 /// A structure with its shape. `bloodseed.places` says where they start.
 pub enum Structure {
     Nothing
+    Mine(bloodseed.mines.Mine)
+    Stronghold(bloodseed.strongholds.Stronghold)
+    Temple(bloodseed.temples.Temple)
+    Monument(bloodseed.monuments.Monument)
 }
 
 /// Lays out the structure that starts in chunk (`x`, `z`). `Nothing` for kinds that bloodseed cannot build yet.
 pub fn Builder.make(mut b: Builder, kind: bloodseed.places.Kind, x: i64, z: i64) -> Structure fails { bloodseed.templates.NotTheGame } {
-    let _ = (b.seed(), x, z)
     match kind {
+        .Mineshaft => .Mine(bloodseed.mines.make(b, x, z, b.places.biome(x, z)))
+        .Stronghold => .Stronghold(bloodseed.strongholds.make(b, x, z))
+        .DesertTemple | .JungleTemple | .SwampHut | .BuriedTreasure => .Temple(bloodseed.temples.make(b, kind, x, z))
+        .Monument => .Monument(bloodseed.monuments.make(b, x, z))
         _ => .Nothing
     }
 }
@@ -29,13 +40,37 @@ pub fn Builder.make(mut b: Builder, kind: bloodseed.places.Kind, x: i64, z: i64)
 pub fn Structure.pieces(s: Structure) -> Vec<(str, bloodseed.pieces.Box)> {
     match s {
         .Nothing => []
+        .Mine(m) => m.pieces()
+        .Stronghold(h) => h.pieces()
+        .Temple(t) => t.pieces()
+        .Monument(m) => m.pieces()
     }
 }
 
-/// Builds the part of the structure in the middle chunk of the scene.
-pub fn Builder.build(mut b: Builder, mut s: Structure, mut scene: bloodseed.scene.Scene) fails { bloodseed.templates.NotTheGame } {
-    let _ = (scene.cx, b.seed())
+/// What it wants from the ground around it. Only villages and outposts level the land.
+pub fn Structure.footing(s: Structure) -> Option<bloodseed.footing.Footing> {
+    match s {
+        _ => .None
+    }
+}
+
+/// The box around all pieces. Where the land is levelled it reaches further.
+pub fn Structure.reach(s: Structure) -> Option<bloodseed.pieces.Box> {
+    let out: Option<bloodseed.pieces.Box> = .None
+    for (_, b) in s.pieces() { out = .Some(if out is .Some(all) { all.with(b) } else { b }) }
+    let (.Some(b), .Some(_)) = (out, s.footing()) else { return out }
+    .Some(bloodseed.pieces.Box { x0: b.x0 - 12, y0: b.y0 - 12, z0: b.z0 - 12, x1: b.x1 + 12, y1: b.y1 + 12, z1: b.z1 + 12 })
+}
+
+/// Builds the part of the structure in the middle chunk of the scene. `r` comes from `bloodseed.pieces.block_random`, and when two
+/// structures of a kind reach into the chunk the second goes on with it.
+pub fn Builder.build(mut b: Builder, mut s: Structure, mut scene: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random) fails { bloodseed.templates.NotTheGame } {
+    let _ = b.seed()
     match s {
         .Nothing => ()
+        .Mine(m) => m.build(mut scene, mut r)
+        .Stronghold(h) => h.build(mut scene, mut r)
+        .Temple(t) => t.build(mut scene, mut r)
+        .Monument(m) => m.build(mut scene, mut r)
     }
 }

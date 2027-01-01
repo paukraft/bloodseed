@@ -25,22 +25,23 @@ const WEST: u64 = 4
 const EAST: u64 = 5
 
 const NONE: i8 = -1
-const PENTHOUSE_SLOT: u64 = 75
-const LEFT_WING_SLOT: u64 = 76
-const RIGHT_WING_SLOT: u64 = 77
-
-// Opening bitmask helper: bits 0..5 are openings, bit 6 marks whether an upper neighbour exists.
 const HAS_UP_CELL: u8 = 64
 
 @derive(Copy, Eq)
 enum RoomKind { Entry, Core, DoubleX, DoubleY, DoubleZ, DoubleXY, DoubleYZ, Simple, SimpleTop, Wing, Penthouse }
 
+/// Compact room entry with bounds stored relative to the monument's bounding box origin.
 @derive(Copy)
 struct Child {
     kind: RoomKind
-    box: bloodseed.pieces.Box
     design: u8
     index: u8
+    dx0: u8
+    dy0: u8
+    dz0: u8
+    dx1: u8
+    dy1: u8
+    dz1: u8
     open: [u8; 4]
 }
 
@@ -51,59 +52,140 @@ pub struct Monument {
     rooms: Vec<Child>
 }
 
-@inline
+@inline(always)
 fn room_index(x: i64, y: i64, z: i64) -> u64 { (y * 25 + z * 5 + x).to_u64() }
 
-@inline
+@inline(always)
 fn is_open(mask: u8, dir: u64) -> bool { (mask >> dir.to_u8()) & 1 != 0 }
 
-@inline
+@inline(always)
 fn has_up_cell(mask: u8) -> bool { mask & HAS_UP_CELL != 0 }
 
-@inline
-fn count_openings(mask: u8) -> u64 {
-    let (n, bits): (u64, u8) = (0, mask & 63)
-    while bits != 0 { n += (bits & 1).to_u64(); bits >>= 1 }
-    n
+@inline(always)
+fn count_openings(mask: u8) -> u64 { std.u8.popcount(mask & 63).to_u64() }
+
+// Precomputed compact room-grid topology for the 46 interior cells (0..45) plus 3 sentinel rooms (penthouse and wings).
+const SLOTS: [u8; 46] = build_slots()
+const SLOT_ID: [i8; 78] = build_slot_id()
+const NEIGHBOR: [[i8; 6]; 46] = build_neighbor()
+const INIT_ADJ: [u64; 46] = build_init_adj()
+const INIT_OPEN: [u8; 46] = build_init_open()
+const INIT_ORDER: [u8; 46] = build_init_order()
+
+fn build_slots() -> [u8; 46] {
+    let exists: [bool; 78] = [false; 78]
+    for gx in 0..5i64 { for gz in 0..4i64 { exists[room_index(gx, 0, gz)] = true } }
+    for gx in 0..5i64 { for gz in 0..4i64 { exists[room_index(gx, 1, gz)] = true } }
+    for gx in 1..4i64 { for gz in 0..2i64 { exists[room_index(gx, 2, gz)] = true } }
+    let slots: [u8; 46] = [0; 46]
+    let len: u64 = 0
+    for i in 0..75u64 { if exists[i] { slots[len] = i.to_u8(); len += 1 } }
+    slots
 }
 
-fn proper_box(a: (i64, i64, i64), b: (i64, i64, i64)) -> bloodseed.pieces.Box {
-    bloodseed.pieces.Box {
-        x0: std.num.min(a.0, b.0), y0: std.num.min(a.1, b.1), z0: std.num.min(a.2, b.2)
-        x1: std.num.max(a.0, b.0), y1: std.num.max(a.1, b.1), z1: std.num.max(a.2, b.2)
-    }
+fn build_slot_id() -> [i8; 78] {
+    let slots = build_slots()
+    let ids: [i8; 78] = [NONE; 78]
+    for u in 0..46u64 { ids[slots[u].to_u64()] = u.to_i8() }
+    ids
 }
 
-/// Bounding box for a room piece before the monument's (9, 0, 22) offset is added.
-fn room_box(facing: bloodseed.pieces.Side, index: u64, rx: i64, ry: i64, rz: i64) -> bloodseed.pieces.Box {
-    let (gx, gz, gy) = ((index % 5).to_i64(), (index / 5 % 5).to_i64(), (index / 25).to_i64())
-    let (sx, sz) = if facing == .North || facing == .South { (rx * 8, rz * 8) } else { (rz * 8, rx * 8) }
-    let base = bloodseed.pieces.Box { x0: 0, y0: 0, z0: 0, x1: sx - 1, y1: ry * 4 - 1, z1: sz - 1 }
-    match facing {
-        .North => base.moved(gx * 8, gy * 4, -(gz + rz) * 8 + 1)
-        .South => base.moved(gx * 8, gy * 4, gz * 8)
-        .West => base.moved(-(gz + rz) * 8 + 1, gy * 4, gx * 8)
-        _ => base.moved(gz * 8, gy * 4, gx * 8)
-    }
-}
-
-fn find_source(idx: u64, stamp: i32, source: u64, conn: [[i8; 6]; 78], open: [[bool; 6]; 78], mut scan: [i32; 78]) -> bool {
-    if idx == source { return true }
-    scan[idx] = stamp
-    for d in 0..6u64 {
-        let nb = conn[idx][d]
-        if nb >= 0 && open[idx][d] && scan[nb.to_u64()] != stamp {
-            if find_source(nb.to_u64(), stamp, source, conn, open, mut scan) { return true }
+fn build_neighbor() -> [[i8; 6]; 46] {
+    let slots = build_slots()
+    let ids = build_slot_id()
+    let nb: [[i8; 6]; 46] = [[NONE; 6]; 46]
+    let steps: [(i64, i64, i64); 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)]
+    for u in 0..46u64 {
+        let s = slots[u].to_i64()
+        let (gx, gz, gy) = (s % 5, s / 5 % 5, s / 25)
+        for d in 0..6u64 {
+            let (dx, dy, dz) = steps[d]
+            let (nx, ny, nz) = (gx + dx, gy + dy, gz + dz)
+            if nx < 0 || nx >= 5 || nz < 0 || nz >= 5 || ny < 0 || ny >= 3 { continue }
+            let v = ids[room_index(nx, ny, nz)]
+            if v < 0 { continue }
+            let dir = if nz == gz { d } else { d ^ 1 }
+            nb[u][dir] = v
         }
     }
-    false
+    nb
 }
 
-fn pack_cell(slot: u64, conn: [[i8; 6]; 78], open: [[bool; 6]; 78]) -> u8 {
-    let m: u8 = 0
-    for d in 0..6u64 { if open[slot][d] { m |= 1u8 << d.to_u8() } }
-    if conn[slot][UP] >= 0 { m |= HAS_UP_CELL }
-    m
+fn build_init_adj() -> [u64; 46] {
+    let nb = build_neighbor()
+    let adj: [u64; 46] = [0; 46]
+    for u in 0..46u64 {
+        let m: u64 = 0
+        for d in 0..6u64 { if nb[u][d] >= 0 { m |= 1u64 << nb[u][d].to_u64() } }
+        adj[u] = m
+    }
+    adj
+}
+
+fn build_init_open() -> [u8; 46] {
+    let nb = build_neighbor()
+    let ids = build_slot_id()
+    let open: [u8; 46] = [0; 46]
+    for u in 0..46u64 {
+        let m: u8 = 0
+        for d in 0..6u64 { if nb[u][d] >= 0 { m |= 1u8 << d.to_u8() } }
+        if nb[u][UP] >= 0 { m |= HAS_UP_CELL }
+        open[u] = m
+    }
+    // Sentinel doors to penthouse and wings stay open and cannot be closed.
+    open[ids[room_index(2, 2, 0)].to_u64()] |= (1u8 << UP.to_u8()) | HAS_UP_CELL
+    open[ids[room_index(0, 1, 0)].to_u64()] |= 1u8 << SOUTH.to_u8()
+    open[ids[room_index(4, 1, 0)].to_u64()] |= 1u8 << SOUTH.to_u8()
+    open
+}
+
+fn build_init_order() -> [u8; 46] {
+    let order: [u8; 46] = [0; 46]
+    for u in 0..46u64 { order[u] = u.to_u8() }
+    order
+}
+
+/// Computes a room's bounding box offset relative to the monument origin `(m.box.x0, m.box.y0, m.box.z0)`.
+fn make_child(
+    kind: RoomKind, facing: bloodseed.pieces.Side, mbox: bloodseed.pieces.Box,
+    ox: i64, oz: i64, index: u64, rx: i64, ry: i64, rz: i64, design: u8, open: [u8; 4]
+) -> Child {
+    let (gx, gz, gy) = ((index % 5).to_i64(), (index / 5 % 5).to_i64(), (index / 25).to_i64())
+    let (sx, sz) = if facing == .North || facing == .South { (rx * 8, rz * 8) } else { (rz * 8, rx * 8) }
+    let (x0, z0) = match facing {
+        .North => (ox + gx * 8, oz - (gz + rz) * 8 + 1)
+        .South => (ox + gx * 8, oz + gz * 8)
+        .West => (ox - (gz + rz) * 8 + 1, oz + gx * 8)
+        _ => (ox + gz * 8, oz + gx * 8)
+    }
+    let y0 = gy * 4
+    Child {
+        kind, design, index: index.to_u8()
+        dx0: (x0 - mbox.x0).to_u8(), dy0: y0.to_u8(), dz0: (z0 - mbox.z0).to_u8()
+        dx1: (x0 + sx - 1 - mbox.x0).to_u8(), dy1: (y0 + ry * 4 - 1).to_u8(), dz1: (z0 + sz - 1 - mbox.z0).to_u8()
+        open
+    }
+}
+
+fn fixed_child(kind: RoomKind, design: u8, mbox: bloodseed.pieces.Box, a: (i64, i64, i64), b: (i64, i64, i64)) -> Child {
+    Child {
+        kind, design, index: 0
+        dx0: (std.num.min(a.0, b.0) - mbox.x0).to_u8()
+        dy0: (std.num.min(a.1, b.1) - mbox.y0).to_u8()
+        dz0: (std.num.min(a.2, b.2) - mbox.z0).to_u8()
+        dx1: (std.num.max(a.0, b.0) - mbox.x0).to_u8()
+        dy1: (std.num.max(a.1, b.1) - mbox.y0).to_u8()
+        dz1: (std.num.max(a.2, b.2) - mbox.z0).to_u8()
+        open: [0; 4]
+    }
+}
+
+@inline(always)
+fn Child.world_box(c: Child, mbox: bloodseed.pieces.Box) -> bloodseed.pieces.Box {
+    bloodseed.pieces.Box {
+        x0: mbox.x0 + c.dx0.to_i64(), y0: mbox.y0 + c.dy0.to_i64(), z0: mbox.z0 + c.dz0.to_i64()
+        x1: mbox.x0 + c.dx1.to_i64(), y1: mbox.y0 + c.dy1.to_i64(), z1: mbox.z0 + c.dz1.to_i64()
+    }
 }
 
 /// Lays out an ocean monument starting in chunk (`x`, `z`).
@@ -114,69 +196,22 @@ pub fn make(b: bloodseed.structures.Builder, x: i64, z: i64) -> Monument {
     let (bx, bz) = (x * 16 - 29, z * 16 - 29)
     let box = bloodseed.pieces.Box { x0: bx, y0: 39, z0: bz, x1: bx + 57, y1: 61, z1: bz + 57 }
 
-    // Build the 5 x 3 x 5 room grid (slots 0..74) plus 3 sentinel rooms for penthouse and wings (75..77).
-    let exists: [bool; 78] = [false; 78]
-    for gx in 0..5i64 { for gz in 0..4i64 { exists[room_index(gx, 0, gz)] = true } }
-    for gx in 0..5i64 { for gz in 0..4i64 { exists[room_index(gx, 1, gz)] = true } }
-    for gx in 1..4i64 { for gz in 0..2i64 { exists[room_index(gx, 2, gz)] = true } }
-    exists[PENTHOUSE_SLOT] = true
-    exists[LEFT_WING_SLOT] = true
-    exists[RIGHT_WING_SLOT] = true
+    let adj = INIT_ADJ
+    let open = INIT_OPEN
+    let order = INIT_ORDER
 
-    let conn: [[i8; 6]; 78] = [[NONE; 6]; 78]
-    let open: [[bool; 6]; 78] = [[false; 6]; 78]
-    let claimed: [bool; 78] = [false; 78]
-    let sides = [bloodseed.pieces.Side.Down, .Up, .North, .South, .West, .East]
-
-    for gx in 0..5i64 { for gz in 0..5i64 { for gy in 0..3i64 {
-        let idx = room_index(gx, gy, gz)
-        if !exists[idx] { continue }
-        for d in 0..6u64 {
-            let (dx, dy, dz) = sides[d].step()
-            let (nx, ny, nz) = (gx + dx, gy + dy, gz + dz)
-            if nx < 0 || nx >= 5 || nz < 0 || nz >= 5 || ny < 0 || ny >= 3 { continue }
-            let nidx = room_index(nx, ny, nz)
-            if !exists[nidx] { continue }
-            let dir = if nz == gz { d } else { d ^ 1 }
-            conn[idx][dir] = nidx.to_i8()
-            conn[nidx][dir ^ 1] = idx.to_i8()
-        }
-    } } }
-
-    // Connect sentinel rooms for penthouse and wings; they stay claimed.
-    let top_conn = room_index(2, 2, 0)
-    let left_conn = room_index(0, 1, 0)
-    let right_conn = room_index(4, 1, 0)
-    conn[top_conn][UP] = PENTHOUSE_SLOT.to_i8(); conn[PENTHOUSE_SLOT][DOWN] = top_conn.to_i8()
-    conn[left_conn][SOUTH] = LEFT_WING_SLOT.to_i8(); conn[LEFT_WING_SLOT][NORTH] = left_conn.to_i8()
-    conn[right_conn][SOUTH] = RIGHT_WING_SLOT.to_i8(); conn[RIGHT_WING_SLOT][NORTH] = right_conn.to_i8()
-    claimed[PENTHOUSE_SLOT] = true
-    claimed[LEFT_WING_SLOT] = true
-    claimed[RIGHT_WING_SLOT] = true
-
-    // Reserve the 2 x 2 x 2 core room.
-    let source = room_index(2, 0, 0)
-    let core = room_index(r.below(4).to_i64(), 0, 2)
-    let ce = conn[core][EAST].to_u64()
-    let cn = conn[core][NORTH].to_u64()
-    let cen = conn[ce][NORTH].to_u64()
-    for cell in [core, ce, cn, cen, conn[core][UP].to_u64(), conn[ce][UP].to_u64(), conn[cn][UP].to_u64(), conn[cen][UP].to_u64()] {
-        claimed[cell] = true
-    }
-
-    // Open all connections and collect the 46 real rooms in ascending index order.
-    let order: [u8; 46] = [0; 46]
-    let len: u64 = 0
-    for i in 0..75u64 {
-        if !exists[i] { continue }
-        for d in 0..6u64 { open[i][d] = conn[i][d] >= 0 }
-        order[len] = i.to_u8()
-        len += 1
-    }
-    for d in 0..6u64 { open[PENTHOUSE_SLOT][d] = conn[PENTHOUSE_SLOT][d] >= 0 }
+    // Reserve the 2 x 2 x 2 core room in a 46-bit claimed mask.
+    let source = SLOT_ID[room_index(2, 0, 0)].to_u64()
+    let core = SLOT_ID[room_index(r.below(4).to_i64(), 0, 2)].to_u64()
+    let ce = NEIGHBOR[core][EAST].to_u64()
+    let cn = NEIGHBOR[core][NORTH].to_u64()
+    let cen = NEIGHBOR[ce][NORTH].to_u64()
+    let claimed: u64 = (1u64 << source) | (1u64 << core) | (1u64 << ce) | (1u64 << cn) | (1u64 << cen)
+        | (1u64 << NEIGHBOR[core][UP].to_u64()) | (1u64 << NEIGHBOR[ce][UP].to_u64())
+        | (1u64 << NEIGHBOR[cn][UP].to_u64()) | (1u64 << NEIGHBOR[cen][UP].to_u64())
 
     // Shuffle in Java Collections.shuffle order, then close up to 2 redundant openings per room.
-    let si = len
+    let si: u64 = 46
     while si > 1 {
         let j = r.below(si.to_i32()).to_u64()
         let tmp = order[si - 1]
@@ -185,90 +220,101 @@ pub fn make(b: bloodseed.structures.Builder, x: i64, z: i64) -> Monument {
         si -= 1
     }
 
-    let scan: [i32; 78] = [0; 78]
-    let stamp: i32 = 1
-    for k in 0..len {
-        let idx = order[k].to_u64()
+    for k in 0..46u64 {
+        let u = order[k].to_u64()
         let (removed, tries): (i32, i32) = (0, 0)
         while removed < 2 && tries < 5 {
             tries += 1
             let dir = r.below(6).to_u64()
-            if !open[idx][dir] { continue }
-            let opp = dir ^ 1
-            let other = conn[idx][dir].to_u64()
-            open[idx][dir] = false
-            open[other][opp] = false
-            let s1 = stamp; stamp += 1
-            let ok = find_source(idx, s1, source, conn, open, mut scan)
-            if ok {
-                let s2 = stamp; stamp += 1
-                ok = find_source(other, s2, source, conn, open, mut scan)
+            let bit = 1u8 << dir.to_u8()
+            if open[u] & bit == 0 { continue }
+            let vi = NEIGHBOR[u][dir]
+            if vi < 0 { continue }
+            let v = vi.to_u64()
+            let (ub, vb) = (1u64 << u, 1u64 << v)
+            let (au, av) = (adj[u] & ~vb, adj[v] & ~ub)
+            if au == 0 || av == 0 { continue }
+            // Since the 46-room graph stays connected, removing (u, v) leaves both connected to source iff u can still reach av.
+            let ok = false
+            let (visited, frontier) = (ub | au, au)
+            while frontier != 0 {
+                let next: u64 = 0
+                let f = frontier
+                while f != 0 {
+                    next |= adj[std.u64.trailing_zeros(f)]
+                    f &= f - 1
+                }
+                next &= ~visited
+                if next & av != 0 { ok = true; break }
+                visited |= next
+                frontier = next
             }
-            if ok { removed += 1 } else { open[idx][dir] = true; open[other][opp] = true }
+            if ok {
+                adj[u] = au
+                adj[v] = av
+                open[u] &= ~bit
+                open[v] &= ~(1u8 << (dir ^ 1).to_u8())
+                removed += 1
+            }
         }
     }
 
     // Fit rooms in the game's fixed priority order: entry, core, then double-XY, YZ, Z, X, Y, simple-top, simple.
-    let rooms = Vec.with_capacity<Child>(32)
-    claimed[source] = true
-    rooms.push(Child { kind: .Entry, box: room_box(facing, source, 1, 1, 1), design: 0, index: source.to_u8(), open: [pack_cell(source, conn, open), 0, 0, 0] })
-    rooms.push(Child { kind: .Core, box: room_box(facing, core, 2, 2, 2), design: 0, index: core.to_u8(), open: [0; 4] })
+    let f = bloodseed.pieces.Frame { box, facing: .Some(facing), clip: box }
+    let (ox, _, oz) = f.at(9, 0, 22)
+    let rooms = Vec.with_capacity<Child>(42)
+    rooms.push(make_child(.Entry, facing, box, ox, oz, SLOTS[source].to_u64(), 1, 1, 1, 0, [open[source], 0, 0, 0]))
+    rooms.push(make_child(.Core, facing, box, ox, oz, SLOTS[core].to_u64(), 2, 2, 2, 0, [0; 4]))
 
-    for k in 0..len {
-        let idx = order[k].to_u64()
-        if claimed[idx] { continue }
-        let e = conn[idx][EAST]
-        let n = conn[idx][NORTH]
-        let u = conn[idx][UP]
-        let c_e = open[idx][EAST] && e >= 0 && !claimed[e.to_u64()]
-        let c_n = open[idx][NORTH] && n >= 0 && !claimed[n.to_u64()]
-        let c_u = open[idx][UP] && u >= 0 && !claimed[u.to_u64()]
+    for k in 0..46u64 {
+        let u = order[k].to_u64()
+        let ub = 1u64 << u
+        if claimed & ub != 0 { continue }
+        let m = open[u]
+        let slot = SLOTS[u].to_u64()
+        let e = NEIGHBOR[u][EAST]
+        let n = NEIGHBOR[u][NORTH]
+        let up = NEIGHBOR[u][UP]
+        let c_e = is_open(m, EAST) && e >= 0 && (claimed & (1u64 << e.to_u64())) == 0
+        let c_n = is_open(m, NORTH) && n >= 0 && (claimed & (1u64 << n.to_u64())) == 0
+        let c_u = is_open(m, UP) && up >= 0 && (claimed & (1u64 << up.to_u64())) == 0
 
-        if c_e && c_u && open[e.to_u64()][UP] && conn[e.to_u64()][UP] >= 0 && !claimed[conn[e.to_u64()][UP].to_u64()] {
-            let eu = e.to_u64()
-            let uu = u.to_u64()
-            let euu = conn[eu][UP].to_u64()
-            claimed[idx] = true; claimed[eu] = true; claimed[uu] = true; claimed[euu] = true
-            rooms.push(Child { kind: .DoubleXY, box: room_box(facing, idx, 2, 2, 1), design: 0, index: idx.to_u8(), open: [pack_cell(idx, conn, open), pack_cell(eu, conn, open), pack_cell(uu, conn, open), pack_cell(euu, conn, open)] })
-        } else if c_n && c_u && open[n.to_u64()][UP] && conn[n.to_u64()][UP] >= 0 && !claimed[conn[n.to_u64()][UP].to_u64()] {
-            let nu = n.to_u64()
-            let uu = u.to_u64()
-            let nuu = conn[nu][UP].to_u64()
-            claimed[idx] = true; claimed[nu] = true; claimed[uu] = true; claimed[nuu] = true
-            rooms.push(Child { kind: .DoubleYZ, box: room_box(facing, idx, 1, 2, 2), design: 0, index: idx.to_u8(), open: [pack_cell(idx, conn, open), pack_cell(nu, conn, open), pack_cell(uu, conn, open), pack_cell(nuu, conn, open)] })
+        if c_e && c_u && is_open(open[e.to_u64()], UP) && NEIGHBOR[e.to_u64()][UP] >= 0 && (claimed & (1u64 << NEIGHBOR[e.to_u64()][UP].to_u64())) == 0 {
+            let (eu, uu) = (e.to_u64(), up.to_u64())
+            let euu = NEIGHBOR[eu][UP].to_u64()
+            claimed |= ub | (1u64 << eu) | (1u64 << uu) | (1u64 << euu)
+            rooms.push(make_child(.DoubleXY, facing, box, ox, oz, slot, 2, 2, 1, 0, [m, open[eu], open[uu], open[euu]]))
+        } else if c_n && c_u && is_open(open[n.to_u64()], UP) && NEIGHBOR[n.to_u64()][UP] >= 0 && (claimed & (1u64 << NEIGHBOR[n.to_u64()][UP].to_u64())) == 0 {
+            let (nu, uu) = (n.to_u64(), up.to_u64())
+            let nuu = NEIGHBOR[nu][UP].to_u64()
+            claimed |= ub | (1u64 << nu) | (1u64 << uu) | (1u64 << nuu)
+            rooms.push(make_child(.DoubleYZ, facing, box, ox, oz, slot, 1, 2, 2, 0, [m, open[nu], open[uu], open[nuu]]))
         } else if c_n {
             let nu = n.to_u64()
-            claimed[idx] = true; claimed[nu] = true
-            rooms.push(Child { kind: .DoubleZ, box: room_box(facing, idx, 1, 1, 2), design: 0, index: idx.to_u8(), open: [pack_cell(idx, conn, open), pack_cell(nu, conn, open), 0, 0] })
+            claimed |= ub | (1u64 << nu)
+            rooms.push(make_child(.DoubleZ, facing, box, ox, oz, slot, 1, 1, 2, 0, [m, open[nu], 0, 0]))
         } else if c_e {
             let eu = e.to_u64()
-            claimed[idx] = true; claimed[eu] = true
-            rooms.push(Child { kind: .DoubleX, box: room_box(facing, idx, 2, 1, 1), design: 0, index: idx.to_u8(), open: [pack_cell(idx, conn, open), pack_cell(eu, conn, open), 0, 0] })
+            claimed |= ub | (1u64 << eu)
+            rooms.push(make_child(.DoubleX, facing, box, ox, oz, slot, 2, 1, 1, 0, [m, open[eu], 0, 0]))
         } else if c_u {
-            let uu = u.to_u64()
-            claimed[idx] = true; claimed[uu] = true
-            rooms.push(Child { kind: .DoubleY, box: room_box(facing, idx, 1, 2, 1), design: 0, index: idx.to_u8(), open: [pack_cell(idx, conn, open), pack_cell(uu, conn, open), 0, 0] })
-        } else if !open[idx][WEST] && !open[idx][EAST] && !open[idx][NORTH] && !open[idx][SOUTH] && !open[idx][UP] {
-            claimed[idx] = true
-            rooms.push(Child { kind: .SimpleTop, box: room_box(facing, idx, 1, 1, 1), design: 0, index: idx.to_u8(), open: [pack_cell(idx, conn, open), 0, 0, 0] })
+            let uu = up.to_u64()
+            claimed |= ub | (1u64 << uu)
+            rooms.push(make_child(.DoubleY, facing, box, ox, oz, slot, 1, 2, 1, 0, [m, open[uu], 0, 0]))
+        } else if m & 62 == 0 {
+            claimed |= ub
+            rooms.push(make_child(.SimpleTop, facing, box, ox, oz, slot, 1, 1, 1, 0, [m, 0, 0, 0]))
         } else {
-            claimed[idx] = true
+            claimed |= ub
             let design = r.below(3).to_u8()
-            rooms.push(Child { kind: .Simple, box: room_box(facing, idx, 1, 1, 1), design, index: idx.to_u8(), open: [pack_cell(idx, conn, open), 0, 0, 0] })
+            rooms.push(make_child(.Simple, facing, box, ox, oz, slot, 1, 1, 1, design, [m, 0, 0, 0]))
         }
     }
 
-    // Offset all grid rooms into the monument building, then add left wing, right wing and penthouse.
-    let f = bloodseed.pieces.Frame { box, facing: .Some(facing), clip: box }
-    let (ox, _, oz) = f.at(9, 0, 22)
-    for i in 0..rooms.len() { rooms[i].box = rooms[i].box.moved(ox, box.y0, oz) }
     let wing_seed = r.int()
-    let left_box = proper_box(f.at(1, 1, 1), f.at(23, 8, 21))
-    let right_box = proper_box(f.at(34, 1, 1), f.at(56, 8, 21))
-    let pent_box = proper_box(f.at(22, 13, 22), f.at(35, 17, 35))
-    rooms.push(Child { kind: .Wing, box: left_box, design: (wing_seed & 1).to_u8(), index: 0, open: [0; 4] })
-    rooms.push(Child { kind: .Wing, box: right_box, design: ((wing_seed + 1) & 1).to_u8(), index: 0, open: [0; 4] })
-    rooms.push(Child { kind: .Penthouse, box: pent_box, design: 0, index: 0, open: [0; 4] })
+    rooms.push(fixed_child(.Wing, (wing_seed & 1).to_u8(), box, f.at(1, 1, 1), f.at(23, 8, 21)))
+    rooms.push(fixed_child(.Wing, ((wing_seed + 1) & 1).to_u8(), box, f.at(34, 1, 1), f.at(56, 8, 21)))
+    rooms.push(fixed_child(.Penthouse, 0, box, f.at(22, 13, 22), f.at(35, 17, 35)))
 
     Monument { box, facing, rooms }
 }
@@ -283,7 +329,6 @@ pub fn Monument.pieces(m: Monument) -> Vec<(str, bloodseed.pieces.Box)> { [("omb
 struct View {
     box: bloodseed.pieces.Box
     facing: bloodseed.pieces.Side
-    clip: bloodseed.pieces.Box
     lx0: i64
     lx1: i64
     ly0: i64
@@ -299,7 +344,8 @@ fn View.new(box: bloodseed.pieces.Box, facing: bloodseed.pieces.Side, clip: bloo
         .West => (clip.z0 - box.z0, clip.z1 - box.z0, box.x1 - clip.x1, box.x1 - clip.x0)
         _ => (clip.z0 - box.z0, clip.z1 - box.z0, clip.x0 - box.x0, clip.x1 - box.x0)
     }
-    View { box, facing, clip, lx0, lx1, ly0: clip.y0 - box.y0, ly1: clip.y1 - box.y0, lz0, lz1 }
+    let y1 = std.num.min(clip.y1, 255)
+    View { box, facing, lx0, lx1, ly0: clip.y0 - box.y0, ly1: y1 - box.y0, lz0, lz1 }
 }
 
 @inline(always)
@@ -313,6 +359,21 @@ fn View.at(v: View, x: i64, y: i64, z: i64) -> (i64, i64, i64) {
 }
 
 @inline(always)
+fn View.span(v: View, ox: i64, oz: i64, x0: i64, y0: i64, z0: i64, x1: i64, y1: i64, z1: i64) -> (i64, i64, i64, i64, i64, i64) {
+    let (ax0, ax1) = (std.num.max(x0, v.lx0), std.num.min(x1, v.lx1))
+    let (ay0, ay1) = (std.num.max(y0, v.ly0), std.num.min(y1, v.ly1))
+    let (az0, az1) = (std.num.max(z0, v.lz0), std.num.min(z1, v.lz1))
+    if ax0 > ax1 || ay0 > ay1 || az0 > az1 { return (1, 0, 1, 0, 1, 0) }
+    let (wy0, wy1) = (v.box.y0 + ay0, v.box.y0 + ay1)
+    match v.facing {
+        .North => (v.box.x0 + ax0 - ox, v.box.x0 + ax1 - ox, wy0, wy1, v.box.z1 - az1 - oz, v.box.z1 - az0 - oz)
+        .South => (v.box.x0 + ax0 - ox, v.box.x0 + ax1 - ox, wy0, wy1, v.box.z0 + az0 - oz, v.box.z0 + az1 - oz)
+        .West => (v.box.x1 - az1 - ox, v.box.x1 - az0 - ox, wy0, wy1, v.box.z0 + ax0 - oz, v.box.z0 + ax1 - oz)
+        _ => (v.box.x0 + az0 - ox, v.box.x0 + az1 - ox, wy0, wy1, v.box.z0 + ax0 - oz, v.box.z0 + ax1 - oz)
+    }
+}
+
+@inline(always)
 fn View.intersects(v: View, x0: i64, z0: i64, x1: i64, z1: i64) -> bool {
     x1 >= v.lx0 && x0 <= v.lx1 && z1 >= v.lz0 && z0 <= v.lz1
 }
@@ -321,18 +382,16 @@ fn View.intersects(v: View, x0: i64, z0: i64, x1: i64, z1: i64) -> bool {
 fn View.put(v: View, mut s: bloodseed.scene.Scene, state: u16, x: i64, y: i64, z: i64) {
     if x < v.lx0 || x > v.lx1 || z < v.lz0 || z > v.lz1 || y < v.ly0 || y > v.ly1 { return }
     let (a, b, c) = v.at(x, y, z)
-    bloodseed.pieces.set_block(mut s, a, b, c, state)
+    let (cx, cz) = (a - s.cx * 16, c - s.cz * 16)
+    if s.get(cx, b, cz) != state { s.set(cx, b, cz, state) }
 }
 
-@inline
+@overflow(wrap)
 fn View.fill(v: View, mut s: bloodseed.scene.Scene, x0: i64, y0: i64, z0: i64, x1: i64, y1: i64, z1: i64, state: u16) {
-    let (ax0, ax1) = (std.num.max(x0, v.lx0), std.num.min(x1, v.lx1))
-    let (ay0, ay1) = (std.num.max(y0, v.ly0), std.num.min(y1, v.ly1))
-    let (az0, az1) = (std.num.max(z0, v.lz0), std.num.min(z1, v.lz1))
-    if ax0 > ax1 || ay0 > ay1 || az0 > az1 { return }
-    for y in ay0..=ay1 { for x in ax0..=ax1 { for z in az0..=az1 {
-        let (a, b, c) = v.at(x, y, z)
-        bloodseed.pieces.set_block(mut s, a, b, c, state)
+    let (cx0, cx1, wy0, wy1, cz0, cz1) = v.span(s.cx * 16, s.cz * 16, x0, y0, z0, x1, y1, z1)
+    if cx0 > cx1 { return }
+    for y in wy0..=wy1 { for z in cz0..=cz1 { for x in cx0..=cx1 {
+        if s.get(x, y, z) != state { s.set(x, y, z, state) }
     } } }
 }
 
@@ -342,39 +401,26 @@ fn is_fill_keep(state: u16) -> bool {
 }
 
 /// Replaces non-water, non-ice blocks with water below sea level and air at or above sea level.
+@overflow(wrap)
 fn View.water_box(v: View, mut s: bloodseed.scene.Scene, x0: i64, y0: i64, z0: i64, x1: i64, y1: i64, z1: i64) {
-    let (ax0, ax1) = (std.num.max(x0, v.lx0), std.num.min(x1, v.lx1))
-    let (ay0, ay1) = (std.num.max(y0, v.ly0), std.num.min(y1, v.ly1))
-    let (az0, az1) = (std.num.max(z0, v.lz0), std.num.min(z1, v.lz1))
-    if ax0 > ax1 || ay0 > ay1 || az0 > az1 { return }
-    for y in ay0..=ay1 {
-        let place = if v.box.y0 + y >= SEA { AIR } else { WATER }
-        for x in ax0..=ax1 { for z in az0..=az1 {
-            let (a, b, c) = v.at(x, y, z)
-            if !is_fill_keep(bloodseed.pieces.block(s, a, b, c)) { bloodseed.pieces.set_block(mut s, a, b, c, place) }
+    let (cx0, cx1, wy0, wy1, cz0, cz1) = v.span(s.cx * 16, s.cz * 16, x0, y0, z0, x1, y1, z1)
+    if cx0 > cx1 { return }
+    for y in wy0..=wy1 {
+        let place = if y >= SEA { AIR } else { WATER }
+        for z in cz0..=cz1 { for x in cx0..=cx1 {
+            if !is_fill_keep(s.get(x, y, z)) { s.set(x, y, z, place) }
         } }
     }
 }
 
 /// Places `state` only where water source currently stands.
+@overflow(wrap)
 fn View.fill_on_water(v: View, mut s: bloodseed.scene.Scene, x0: i64, y0: i64, z0: i64, x1: i64, y1: i64, z1: i64, state: u16) {
-    let (ax0, ax1) = (std.num.max(x0, v.lx0), std.num.min(x1, v.lx1))
-    let (ay0, ay1) = (std.num.max(y0, v.ly0), std.num.min(y1, v.ly1))
-    let (az0, az1) = (std.num.max(z0, v.lz0), std.num.min(z1, v.lz1))
-    if ax0 > ax1 || ay0 > ay1 || az0 > az1 { return }
-    for y in ay0..=ay1 { for x in ax0..=ax1 { for z in az0..=az1 {
-        let (a, b, c) = v.at(x, y, z)
-        if bloodseed.pieces.block(s, a, b, c) == WATER { bloodseed.pieces.set_block(mut s, a, b, c, state) }
+    let (cx0, cx1, wy0, wy1, cz0, cz1) = v.span(s.cx * 16, s.cz * 16, x0, y0, z0, x1, y1, z1)
+    if cx0 > cx1 { return }
+    for y in wy0..=wy1 { for z in cz0..=cz1 { for x in cx0..=cx1 {
+        if s.get(x, y, z) == WATER { s.set(x, y, z, state) }
     } } }
-}
-
-fn View.stand(v: View, mut s: bloodseed.scene.Scene, state: u16, x: i64, y: i64, z: i64) {
-    if x < v.lx0 || x > v.lx1 || z < v.lz0 || z > v.lz1 || y < v.ly0 || y > v.ly1 { return }
-    let (a, b, c) = v.at(x, y, z)
-    while b > 1 && bloodseed.states.is(bloodseed.pieces.block(s, a, b, c), bloodseed.states.AIR | bloodseed.states.LIQUID) {
-        bloodseed.pieces.set_block(mut s, a, b, c, state)
-        b -= 1
-    }
 }
 
 fn View.default_floor(v: View, mut s: bloodseed.scene.Scene, x: i64, z: i64, has_opening_down: bool) {
@@ -393,10 +439,10 @@ fn View.default_floor(v: View, mut s: bloodseed.scene.Scene, x: i64, z: i64, has
 }
 
 /// Builds the part of the ocean monument that lies in the middle chunk of the scene.
-pub fn Monument.build(m: Monument, mut s: bloodseed.scene.Scene) {
+@overflow(wrap)
+pub fn Monument.build(m: Monument, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random) {
     let clip = bloodseed.pieces.chunk_box(s.cx, s.cz)
     if !m.box.meets(clip) { return }
-    let r = bloodseed.pieces.block_random(s.seed, s.cx, s.cz, 8, 4)
     let v = View.new(m.box, m.facing, clip)
 
     let water_top = std.num.max(SEA, 64) - m.box.y0
@@ -411,16 +457,24 @@ pub fn Monument.build(m: Monument, mut s: bloodseed.scene.Scene) {
     build_upper_wall(v, mut s)
 
     // Perimeter support legs reaching the seabed.
+    let (ox, oz) = (s.cx * 16, s.cz * 16)
     for px in 0..7i64 {
         let pz: i64 = 0
         while pz < 7 {
             if pz == 0 && px == 3 { pz = 6 }
             let (bx, bz) = (px * 9, pz * 9)
             if v.intersects(bx, bz, bx + 3, bz + 3) {
-                for dx in 0..4i64 { for dz in 0..4i64 {
-                    v.put(mut s, BRICKS, bx + dx, 0, bz + dz)
-                    v.stand(mut s, BRICKS, bx + dx, -1, bz + dz)
-                } }
+                let (cx0, cx1, wy, _, cz0, cz1) = v.span(ox, oz, bx, 0, bz, bx + 3, 0, bz + 3)
+                if cx0 <= cx1 {
+                    for cz in cz0..=cz1 { for cx in cx0..=cx1 {
+                        if s.get(cx, wy, cz) != BRICKS { s.set(cx, wy, cz, BRICKS) }
+                        let b = wy - 1
+                        while b > 1 && s.is(cx, b, cz, bloodseed.states.AIR | bloodseed.states.LIQUID) {
+                            s.set(cx, b, cz, BRICKS)
+                            b -= 1
+                        }
+                    } }
+                }
             }
             pz += if px == 0 || px == 6 { 1 } else { 6 }
         }
@@ -436,8 +490,9 @@ pub fn Monument.build(m: Monument, mut s: bloodseed.scene.Scene) {
 
     for i in 0..m.rooms.len() {
         let c = m.rooms[i]
-        if !c.box.meets(clip) { continue }
-        let cv = View.new(c.box, m.facing, clip)
+        let cbox = c.world_box(m.box)
+        if !cbox.meets(clip) { continue }
+        let cv = View.new(cbox, m.facing, clip)
         match c.kind {
             .Entry => build_entry(cv, mut s, c)
             .Core => build_core(cv, mut s)
@@ -457,7 +512,6 @@ pub fn Monument.build(m: Monument, mut s: bloodseed.scene.Scene) {
 fn build_wing_shell(v: View, mut s: bloodseed.scene.Scene, is_right: bool, ox: i64) {
     if !v.intersects(ox, 0, ox + 23, 20) { return }
     v.fill(mut s, ox, 0, 0, ox + 24, 0, 20, PRISMARINE)
-    v.water_box(mut s, ox, 1, 0, ox + 24, 10, 20)
     for i in 0..4i64 {
         v.fill(mut s, ox + i, i + 1, i, ox + i, i + 1, 20, BRICKS)
         v.fill(mut s, ox + i + 7, i + 5, i + 7, ox + i + 7, i + 5, 20, BRICKS)
@@ -490,7 +544,6 @@ fn build_wing_shell(v: View, mut s: bloodseed.scene.Scene, is_right: bool, ox: i
 
 fn build_entrance_archs(v: View, mut s: bloodseed.scene.Scene) {
     if !v.intersects(22, 5, 35, 17) { return }
-    v.water_box(mut s, 25, 0, 0, 32, 8, 20)
     for i in 0..4i64 {
         let z = 5 + i * 4
         v.fill(mut s, 24, 2, z, 24, 4, z, BRICKS)
@@ -551,7 +604,6 @@ fn build_entrance_wall(v: View, mut s: bloodseed.scene.Scene) {
 fn build_roof_piece(v: View, mut s: bloodseed.scene.Scene) {
     if !v.intersects(21, 21, 36, 36) { return }
     v.fill(mut s, 21, 0, 22, 36, 0, 36, PRISMARINE)
-    v.water_box(mut s, 21, 1, 22, 36, 23, 36)
     for i in 0..4i64 {
         v.fill(mut s, 21 + i, 13 + i, 21 + i, 36 - i, 13 + i, 21 + i, BRICKS)
         v.fill(mut s, 21 + i, 13 + i, 36 - i, 36 - i, 13 + i, 36 - i, BRICKS)
@@ -574,7 +626,6 @@ fn build_roof_piece(v: View, mut s: bloodseed.scene.Scene) {
 fn build_lower_wall(v: View, mut s: bloodseed.scene.Scene) {
     if v.intersects(0, 21, 6, 58) {
         v.fill(mut s, 0, 0, 21, 6, 0, 57, PRISMARINE)
-        v.water_box(mut s, 0, 1, 21, 6, 7, 57)
         v.fill(mut s, 4, 4, 21, 6, 4, 53, PRISMARINE)
         for i in 0..4i64 { v.fill(mut s, i, i + 1, 21, i, i + 1, 57 - i, BRICKS) }
         let z = 23i64
@@ -585,7 +636,6 @@ fn build_lower_wall(v: View, mut s: bloodseed.scene.Scene) {
     }
     if v.intersects(51, 21, 58, 58) {
         v.fill(mut s, 51, 0, 21, 57, 0, 57, PRISMARINE)
-        v.water_box(mut s, 51, 1, 21, 57, 7, 57)
         v.fill(mut s, 51, 4, 21, 53, 4, 53, PRISMARINE)
         for i in 0..4i64 { v.fill(mut s, 57 - i, i + 1, 21, 57 - i, i + 1, 57 - i, BRICKS) }
         let z = 23i64
@@ -596,7 +646,6 @@ fn build_lower_wall(v: View, mut s: bloodseed.scene.Scene) {
     }
     if v.intersects(0, 51, 57, 57) {
         v.fill(mut s, 7, 0, 51, 50, 0, 57, PRISMARINE)
-        v.water_box(mut s, 7, 1, 51, 50, 10, 57)
         for i in 0..4i64 { v.fill(mut s, i + 1, i + 1, 57 - i, 56 - i, i + 1, 57 - i, BRICKS) }
     }
 }
@@ -604,7 +653,6 @@ fn build_lower_wall(v: View, mut s: bloodseed.scene.Scene) {
 fn build_middle_wall(v: View, mut s: bloodseed.scene.Scene) {
     if v.intersects(7, 21, 13, 50) {
         v.fill(mut s, 7, 0, 21, 13, 0, 50, PRISMARINE)
-        v.water_box(mut s, 7, 1, 21, 13, 10, 50)
         v.fill(mut s, 11, 8, 21, 13, 8, 53, PRISMARINE)
         for i in 0..4i64 { v.fill(mut s, i + 7, i + 5, 21, i + 7, i + 5, 54, BRICKS) }
         let z = 21i64
@@ -612,7 +660,6 @@ fn build_middle_wall(v: View, mut s: bloodseed.scene.Scene) {
     }
     if v.intersects(44, 21, 50, 54) {
         v.fill(mut s, 44, 0, 21, 50, 0, 50, PRISMARINE)
-        v.water_box(mut s, 44, 1, 21, 50, 10, 50)
         v.fill(mut s, 44, 8, 21, 46, 8, 53, PRISMARINE)
         for i in 0..4i64 { v.fill(mut s, 50 - i, i + 5, 21, 50 - i, i + 5, 54, BRICKS) }
         let z = 21i64
@@ -620,7 +667,6 @@ fn build_middle_wall(v: View, mut s: bloodseed.scene.Scene) {
     }
     if v.intersects(8, 44, 49, 54) {
         v.fill(mut s, 14, 0, 44, 43, 0, 50, PRISMARINE)
-        v.water_box(mut s, 14, 1, 44, 43, 10, 50)
         let x = 12i64
         while x <= 45 {
             v.put(mut s, BRICKS, x, 9, 45)
@@ -643,7 +689,6 @@ fn build_middle_wall(v: View, mut s: bloodseed.scene.Scene) {
 fn build_upper_wall(v: View, mut s: bloodseed.scene.Scene) {
     if v.intersects(14, 21, 20, 43) {
         v.fill(mut s, 14, 0, 21, 20, 0, 43, PRISMARINE)
-        v.water_box(mut s, 14, 1, 22, 20, 14, 43)
         v.fill(mut s, 18, 12, 22, 20, 12, 39, PRISMARINE)
         v.fill(mut s, 18, 12, 21, 20, 12, 21, BRICKS)
         for i in 0..4i64 { v.fill(mut s, i + 14, i + 9, 21, i + 14, i + 9, 43 - i, BRICKS) }
@@ -652,7 +697,6 @@ fn build_upper_wall(v: View, mut s: bloodseed.scene.Scene) {
     }
     if v.intersects(37, 21, 43, 43) {
         v.fill(mut s, 37, 0, 21, 43, 0, 43, PRISMARINE)
-        v.water_box(mut s, 37, 1, 22, 43, 14, 43)
         v.fill(mut s, 37, 12, 22, 39, 12, 39, PRISMARINE)
         v.fill(mut s, 37, 12, 21, 39, 12, 21, BRICKS)
         for i in 0..4i64 { v.fill(mut s, 43 - i, i + 9, 21, 43 - i, i + 9, 43 - i, BRICKS) }
@@ -661,7 +705,6 @@ fn build_upper_wall(v: View, mut s: bloodseed.scene.Scene) {
     }
     if v.intersects(15, 37, 42, 43) {
         v.fill(mut s, 21, 0, 37, 36, 0, 43, PRISMARINE)
-        v.water_box(mut s, 21, 1, 37, 36, 14, 43)
         v.fill(mut s, 21, 12, 37, 36, 12, 39, PRISMARINE)
         for i in 0..4i64 { v.fill(mut s, 15 + i, i + 9, 43 - i, 42 - i, i + 9, 43 - i, BRICKS) }
         let x = 21i64
@@ -922,7 +965,6 @@ fn build_simple(v: View, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_ran
     if !has_up_cell(mask) { v.fill_on_water(mut s, 1, 4, 1, 6, 4, 6, PRISMARINE) }
     let has_pillar = c.design != 0 && r.next(1) != 0 && !is_open(mask, DOWN) && !is_open(mask, UP) && count_openings(mask) > 1
     if c.design == 0 {
-        // Four corner lamp cubbies.
         for (cx, cz, ex, ez, lx, lz) in [
             (0i64, 0i64, 0i64, 0i64, 1i64, 1i64)
             (5, 0, 7, 0, 6, 1)
@@ -949,7 +991,6 @@ fn build_simple(v: View, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_ran
             v.fill(mut s, 6, 3, 3, 7, 3, 4, BRICKS); v.fill(mut s, 7, 2, 3, 7, 2, 4, PRISMARINE); v.fill(mut s, 6, 1, 3, 7, 1, 4, BRICKS)
         }
     } else if c.design == 1 {
-        // Four inner pillars with lantern cores.
         for x in [2i64, 5] { for z in [2i64, 5] {
             v.fill(mut s, x, 1, z, x, 3, z, BRICKS)
             v.put(mut s, LAMP, x, 2, z)
@@ -964,7 +1005,6 @@ fn build_simple(v: View, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_ran
         if !is_open(mask, WEST) { v.fill(mut s, 0, 3, 1, 0, 3, 6, BRICKS); v.fill(mut s, 0, 2, 1, 0, 2, 6, PRISMARINE); v.fill(mut s, 0, 1, 1, 0, 1, 6, BRICKS) }
         if !is_open(mask, EAST) { v.fill(mut s, 7, 3, 1, 7, 3, 6, BRICKS); v.fill(mut s, 7, 2, 1, 7, 2, 6, PRISMARINE); v.fill(mut s, 7, 1, 1, 7, 1, 6, BRICKS) }
     } else if c.design == 2 {
-        // Dark prismarine banded room.
         simple_dark_walls(v, mut s)
         if is_open(mask, SOUTH) { v.water_box(mut s, 3, 1, 0, 4, 2, 0) }
         if is_open(mask, NORTH) { v.water_box(mut s, 3, 1, 7, 4, 2, 7) }

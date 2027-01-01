@@ -87,7 +87,9 @@ fn build(path: str, only: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails 
             counts[n].0 += 1
         } else {
             scene.prepare(mut builder.heights.world, std.num.parse_i64(f[4])?, std.num.parse_i64(f[5])?, mut chunk)
-            builder.build(mut thing, mut scene)?
+            let (step, k) = bloodseed.places.KINDS[n].turn()
+            let r = bloodseed.pieces.block_random(builder.seed(), scene.cx, scene.cz, k, step)
+            builder.build(mut thing, mut scene, mut r)?
             text = bloodseed.golden_features.changes(scene).0
             counts[n].2 += 1
         }
@@ -118,7 +120,9 @@ fn show(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError
     }
     let (scene, chunk) = (bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new())
     scene.prepare(mut builder.heights.world, std.num.parse_i64(a[5])?, std.num.parse_i64(a[6])?, mut chunk)
-    builder.build(mut thing, mut scene)?
+    let (step, k) = bloodseed.places.KINDS[n].turn()
+    let r = bloodseed.pieces.block_random(builder.seed(), scene.cx, scene.cz, k, step)
+    builder.build(mut thing, mut scene, mut r)?
     std.sys.Stdio.write_out(bloodseed.golden_features.changes(scene).0)?
 }
 

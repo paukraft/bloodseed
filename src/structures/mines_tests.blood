@@ -1,0 +1,74 @@
+namespace bloodseed.mines
+
+fn has_block(s: bloodseed.scene.Scene, state: u16) -> bool {
+    for y in 1..256i64 { for z in 0..16i64 { for x in 0..16i64 {
+        if s.get(x, y, z) == state { return true }
+    } } }
+    false
+}
+
+fn same_chunk(a: bloodseed.scene.Scene, b: bloodseed.scene.Scene) -> bool {
+    for y in 0..256i64 { for z in 0..16i64 { for x in 0..16i64 {
+        if a.get(x, y, z) != b.get(x, y, z) { return false }
+    } } }
+    true
+}
+
+test "normal and mesa mineshafts differ in height and timber" {
+    let seed = (-545270131356923770i64).to_u64()
+    let b = bloodseed.structures.Builder.new(seed, .None) catch { _ => { assert false; return } }
+    let normal = make(b, 1046, 314, 1)
+    let mesa = make(b, 1046, 314, 37)
+    let np = normal.pieces()
+    let mp = mesa.pieces()
+    assert np.len() > 1
+    assert np.len() == mp.len()
+    assert np[0].0 == "msroom"
+    assert mp[0].0 == "msroom"
+    assert normal.bb.y1 < SEA - 10
+    assert mesa.bb.y1 > normal.bb.y1
+    for (_, box) in mp { assert mesa.bb.meets(box) }
+
+    let (sa, sb, chunk) = (bloodseed.scene.Scene.new(), bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new())
+    sa.prepare(mut b.heights.world, 1046, 315, mut chunk)
+    sb.prepare(mut b.heights.world, 1046, 315, mut chunk)
+    let rn = bloodseed.pieces.block_random(seed, 1046, 315, 0, 3)
+    let rm = bloodseed.pieces.block_random(seed, 1046, 315, 0, 3)
+    normal.build(mut sa, mut rn)
+    mesa.build(mut sb, mut rm)
+    assert has_block(sb, DARK_OAK_PLANKS)
+    assert !has_block(sb, OAK_PLANKS)
+    assert !has_block(sa, DARK_OAK_PLANKS)
+}
+
+test "chunk build is order-independent and skips chunks outside the mine" {
+    let seed = (-4470352295945510684i64).to_u64()
+    let b = bloodseed.structures.Builder.new(seed, .None) catch { _ => { assert false; return } }
+    let m = make(b, -2946, 717, 1)
+    let (sa, sb, chunk) = (bloodseed.scene.Scene.new(), bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new())
+
+    // Build chunk A first, then chunk B on fresh ground.
+    sa.prepare(mut b.heights.world, -2947, 718, mut chunk)
+    let r1 = bloodseed.pieces.block_random(seed, -2947, 718, 0, 3)
+    m.build(mut sa, mut r1)
+    sa.prepare(mut b.heights.world, -2946, 717, mut chunk)
+    let ra = bloodseed.pieces.block_random(seed, -2946, 717, 0, 3)
+    m.build(mut sa, mut ra)
+
+    // Build chunk B directly without building chunk A first.
+    sb.prepare(mut b.heights.world, -2946, 717, mut chunk)
+    let rb = bloodseed.pieces.block_random(seed, -2946, 717, 0, 3)
+    m.build(mut sb, mut rb)
+
+    assert same_chunk(sa, sb)
+    assert ra.state == rb.state
+    assert sa.changes.len() > 0
+
+    // Outside the mine: no blocks changed and random state untouched.
+    sa.prepare(mut b.heights.world, -2900, 717, mut chunk)
+    let r_out = bloodseed.pieces.block_random(seed, -2900, 717, 0, 3)
+    let before = r_out.state
+    m.build(mut sa, mut r_out)
+    assert sa.changes.len() == 0
+    assert r_out.state == before
+}

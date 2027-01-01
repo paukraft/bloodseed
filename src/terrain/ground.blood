@@ -96,6 +96,9 @@ priv fn Ground.prepare(mut g: Ground, x: i64, z: i64, exact: u32) {
     g.last = .Some((x, z))
 }
 
+/// Makes the biomes of a rectangle of chunks at once. Chunks inside are faster then, until another rectangle is made.
+pub fn Ground.look_ahead(mut g: Ground, x: i64, z: i64, w: u64, h: u64) { g.biomes.fill(g.seed, x * 4 - 2, z * 4 - 2, w * 4 + 5, h * 4 + 5, mut g.biome_cache) }
+
 /// Fills `g.grid` with the biomes around a chunk. Beside the last chunk it makes many at once, in the direction of the walk.
 @overflow(wrap)
 priv fn Ground.prepare_biomes(mut g: Ground, x: i64, z: i64) {

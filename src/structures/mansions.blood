@@ -1,0 +1,1015 @@
+/// Woodland mansions: three-storey dark-forest estates built from grid floor plans and Mojang's building plans.
+namespace bloodseed.mansions
+
+const PLANS: [str; 72] = [
+    "woodland_mansion/entrance"
+    "woodland_mansion/wall_flat"
+    "woodland_mansion/wall_window"
+    "woodland_mansion/wall_corner"
+    "woodland_mansion/roof"
+    "woodland_mansion/roof_front"
+    "woodland_mansion/roof_corner"
+    "woodland_mansion/roof_inner_corner"
+    "woodland_mansion/small_wall"
+    "woodland_mansion/small_wall_corner"
+    "woodland_mansion/corridor_floor"
+    "woodland_mansion/carpet_north"
+    "woodland_mansion/carpet_east"
+    "woodland_mansion/carpet_south_1"
+    "woodland_mansion/carpet_south_2"
+    "woodland_mansion/carpet_west_1"
+    "woodland_mansion/carpet_west_2"
+    "woodland_mansion/indoors_wall_1"
+    "woodland_mansion/indoors_wall_2"
+    "woodland_mansion/indoors_door_1"
+    "woodland_mansion/indoors_door_2"
+    "woodland_mansion/1x1_a1", "woodland_mansion/1x1_a2", "woodland_mansion/1x1_a3", "woodland_mansion/1x1_a4", "woodland_mansion/1x1_a5"
+    "woodland_mansion/1x1_as1", "woodland_mansion/1x1_as2", "woodland_mansion/1x1_as3", "woodland_mansion/1x1_as4"
+    "woodland_mansion/1x2_a1", "woodland_mansion/1x2_a2", "woodland_mansion/1x2_a3", "woodland_mansion/1x2_a4", "woodland_mansion/1x2_a5"
+    "woodland_mansion/1x2_a6", "woodland_mansion/1x2_a7", "woodland_mansion/1x2_a8", "woodland_mansion/1x2_a9"
+    "woodland_mansion/1x2_b1", "woodland_mansion/1x2_b2", "woodland_mansion/1x2_b3", "woodland_mansion/1x2_b4", "woodland_mansion/1x2_b5"
+    "woodland_mansion/1x2_s1", "woodland_mansion/1x2_s2"
+    "woodland_mansion/2x2_a1", "woodland_mansion/2x2_a2", "woodland_mansion/2x2_a3", "woodland_mansion/2x2_a4"
+    "woodland_mansion/2x2_s1"
+    "woodland_mansion/1x1_b1", "woodland_mansion/1x1_b2", "woodland_mansion/1x1_b3", "woodland_mansion/1x1_b4"
+    "woodland_mansion/1x2_c1", "woodland_mansion/1x2_c2", "woodland_mansion/1x2_c3", "woodland_mansion/1x2_c4", "woodland_mansion/1x2_c_stairs"
+    "woodland_mansion/1x2_d1", "woodland_mansion/1x2_d2", "woodland_mansion/1x2_d3", "woodland_mansion/1x2_d4", "woodland_mansion/1x2_d5", "woodland_mansion/1x2_d_stairs"
+    "woodland_mansion/1x2_se1"
+    "woodland_mansion/2x2_b1", "woodland_mansion/2x2_b2", "woodland_mansion/2x2_b3", "woodland_mansion/2x2_b4", "woodland_mansion/2x2_b5"
+]
+
+const P_ENTRANCE: u8 = 0
+const P_WALL_FLAT: u8 = 1
+const P_WALL_WINDOW: u8 = 2
+const P_WALL_CORNER: u8 = 3
+const P_ROOF: u8 = 4
+const P_ROOF_FRONT: u8 = 5
+const P_ROOF_CORNER: u8 = 6
+const P_ROOF_INNER: u8 = 7
+const P_SMALL_WALL: u8 = 8
+const P_SMALL_CORNER: u8 = 9
+const P_CORRIDOR: u8 = 10
+const P_CARPET_N: u8 = 11
+const P_CARPET_E: u8 = 12
+const P_CARPET_S1: u8 = 13
+const P_CARPET_S2: u8 = 14
+const P_CARPET_W1: u8 = 15
+const P_CARPET_W2: u8 = 16
+const P_IN_WALL_1: u8 = 17
+const P_IN_WALL_2: u8 = 18
+const P_IN_DOOR_1: u8 = 19
+const P_IN_DOOR_2: u8 = 20
+
+const SIDE: i64 = 11
+const CORRIDOR: i32 = 1
+const ROOM: i32 = 2
+const STAIR: i32 = 3
+const OUTSIDE: i32 = 5
+
+const ID_MASK: i32 = 0xFFFF
+const SHAPE_MASK: i32 = 0xF0000
+const SHAPE_1X1: i32 = 0x10000
+const SHAPE_1X2: i32 = 0x20000
+const SHAPE_2X2: i32 = 0x40000
+const FLAG_ORIGIN: i32 = 0x100000
+const FLAG_ENTRANCE: i32 = 0x200000
+const FLAG_STAIRS: i32 = 0x400000
+const FLAG_LANDING: i32 = 0x800000
+
+const TURNS: [bloodseed.turns.Turn; 4] = [.None, .Right, .Half, .Left]
+const BY_2D: [bloodseed.pieces.Side; 4] = [.South, .West, .North, .East]
+
+const COBBLESTONE: u16 = bloodseed.states.of("cobblestone")
+const CHEST_FIRST: u16 = bloodseed.states.of("chest[facing=north,type=single,waterlogged=true]")
+const CHEST_LAST: u16 = bloodseed.states.of("chest[facing=east,type=right,waterlogged=false]")
+const CHEST_N: u16 = bloodseed.states.of("chest[facing=north,type=single,waterlogged=false]")
+const CHEST_S: u16 = bloodseed.states.of("chest[facing=south,type=single,waterlogged=false]")
+const CHEST_W: u16 = bloodseed.states.of("chest[facing=west,type=single,waterlogged=false]")
+const CHEST_E: u16 = bloodseed.states.of("chest[facing=east,type=single,waterlogged=false]")
+
+@inline(always)
+fn is_chest(state: u16) -> bool { state >= CHEST_FIRST && state <= CHEST_LAST }
+
+@inline(always)
+fn chest_facing(s: bloodseed.pieces.Side) -> u16 {
+    match s { .South => CHEST_S, .West => CHEST_W, .East => CHEST_E, _ => CHEST_N }
+}
+
+const STRUCTURE_BLOCK_FIRST: u16 = bloodseed.states.of("structure_block[mode=save]")
+const STRUCTURE_BLOCK_LAST: u16 = bloodseed.states.of("structure_block[mode=data]")
+
+@inline(always)
+fn is_structure_block(state: u16) -> bool { state >= STRUCTURE_BLOCK_FIRST && state <= STRUCTURE_BLOCK_LAST }
+
+/// One placed building plan of a mansion.
+@derive(Copy)
+pub struct Piece {
+    pub plan: u8
+    pub has_markers: bool
+    pub x: i64
+    pub y: i64
+    pub z: i64
+    pub turn: bloodseed.turns.Turn
+    pub mirror: bloodseed.turns.Mirror
+    pub box: bloodseed.pieces.Box
+}
+
+/// A laid-out woodland mansion. Empty when the ground around its origin sits too low.
+pub struct Mansion {
+    pub pieces: Vec<Piece>
+    pub box: bloodseed.pieces.Box
+}
+
+/// An 11 x 11 floor grid where out-of-bounds reads return `OUTSIDE`.
+struct Grid { cells: [i32; 121] }
+
+fn Grid.new() -> Grid { Grid { cells: [0; 121] } }
+
+@inline(always)
+fn Grid.get(g: Grid, x: i64, y: i64) -> i32 {
+    if x >= 0 && x < SIDE && y >= 0 && y < SIDE { g.cells[(y * SIDE + x).to_u64()] } else { OUTSIDE }
+}
+
+@inline(always)
+fn Grid.set(mut g: Grid, x: i64, y: i64, v: i32) {
+    if x >= 0 && x < SIDE && y >= 0 && y < SIDE { g.cells[(y * SIDE + x).to_u64()] = v }
+}
+
+fn Grid.fill(mut g: Grid, x0: i64, y0: i64, x1: i64, y1: i64, v: i32) {
+    for y in y0..=y1 { for x in x0..=x1 { g.set(x, y, v) } }
+}
+
+@inline(always)
+fn Grid.set_if(mut g: Grid, x: i64, y: i64, expected: i32, v: i32) {
+    if g.get(x, y) == expected { g.set(x, y, v) }
+}
+
+@inline(always)
+fn Grid.edges_to(g: Grid, x: i64, y: i64, v: i32) -> bool {
+    g.get(x - 1, y) == v || g.get(x + 1, y) == v || g.get(x, y + 1) == v || g.get(x, y - 1) == v
+}
+
+@inline(always)
+fn is_house(g: Grid, x: i64, y: i64) -> bool {
+    let v = g.get(x, y)
+    v == 1 || v == 2 || v == 3 || v == 4
+}
+
+@inline(always)
+fn is_room_id(g: Grid, x: i64, y: i64, id: i32) -> bool { (g.get(x, y) & ID_MASK) == id }
+
+@inline(always)
+fn left_side(s: bloodseed.pieces.Side) -> bloodseed.pieces.Side {
+    match s { .North => .West, .West => .South, .South => .East, .East => .North, _ => s }
+}
+
+@inline(always)
+fn turn_side(t: bloodseed.turns.Turn, s: bloodseed.pieces.Side) -> bloodseed.pieces.Side {
+    match t { .None => s, .Right => s.right(), .Half => s.opposite(), .Left => left_side(s) }
+}
+
+@inline(always)
+fn add_turn(a: bloodseed.turns.Turn, b: bloodseed.turns.Turn) -> bloodseed.turns.Turn {
+    let ia: u64 = match a { .None => 0, .Right => 1, .Half => 2, .Left => 3 }
+    let ib: u64 = match b { .None => 0, .Right => 1, .Half => 2, .Left => 3 }
+    TURNS[(ia + ib) & 3]
+}
+
+@inline(always)
+fn rotate_xz(x: i64, z: i64, t: bloodseed.turns.Turn) -> (i64, i64) {
+    match t { .None => (x, z), .Right => (-z, x), .Half => (-x, -z), .Left => (z, -x) }
+}
+
+@inline(always)
+fn move_dir(p: (i64, i64, i64), rot: bloodseed.turns.Turn, s: bloodseed.pieces.Side, n: i64) -> (i64, i64, i64) {
+    let (dx, dy, dz) = turn_side(rot, s).step()
+    (p.0 + dx * n, p.1 + dy * n, p.2 + dz * n)
+}
+
+/// Bounding box of a plan of size `sz` placed at `(x, y, z)` with `turn` and `mirror` around pivot `(0, 0, 0)`.
+fn piece_box(x: i64, y: i64, z: i64, sz: (i64, i64, i64), turn: bloodseed.turns.Turn, mirror: bloodseed.turns.Mirror) -> bloodseed.pieces.Box {
+    let (mx, mz) = (sz.0 - 1, sz.2 - 1)
+    match mirror {
+        .FrontBack => mx = -mx
+        .LeftRight => mz = -mz
+        .None => ()
+    }
+    let (rx, rz) = rotate_xz(mx, mz, turn)
+    bloodseed.pieces.Box {
+        x0: x + std.num.min(0i64, rx), y0: y, z0: z + std.num.min(0i64, rz)
+        x1: x + std.num.max(0i64, rx), y1: y + sz.1 - 1, z1: z + std.num.max(0i64, rz)
+    }
+}
+
+/// Carves a winding corridor on `g` and surrounds it with room cells.
+fn carve_corridor(mut g: Grid, mut r: bloodseed.java_random.Random, x: i64, y: i64, dir: bloodseed.pieces.Side, depth: i64) {
+    if depth <= 0 { return }
+    let (dx, _, dy) = dir.step()
+    g.set(x, y, CORRIDOR)
+    g.set_if(x + dx, y + dy, 0, CORRIDOR)
+    for _ in 0..8u64 {
+        let next = BY_2D[r.below(4).to_u64()]
+        if next == dir.opposite() { continue }
+        if next == .East && r.next(1) != 0 { continue }
+        let (nx, ny) = (x + dx, y + dy)
+        let (ddx, _, ddy) = next.step()
+        if g.get(nx + ddx, ny + ddy) == 0 && g.get(nx + ddx * 2, ny + ddy * 2) == 0 {
+            carve_corridor(mut g, mut r, nx + ddx, ny + ddy, next, depth - 1)
+            break
+        }
+    }
+    let (cx, _, cy) = dir.right().step()
+    let (lx, _, ly) = left_side(dir).step()
+    g.set_if(x + cx, y + cy, 0, ROOM)
+    g.set_if(x + lx, y + ly, 0, ROOM)
+    g.set_if(x + dx + cx, y + dy + cy, 0, ROOM)
+    g.set_if(x + dx + lx, y + dy + ly, 0, ROOM)
+    g.set_if(x + dx * 2, y + dy * 2, 0, ROOM)
+    g.set_if(x + cx * 2, y + cy * 2, 0, ROOM)
+    g.set_if(x + lx * 2, y + ly * 2, 0, ROOM)
+}
+
+/// Fills concave empty pockets along the perimeter with room cells.
+fn clean_edges(mut g: Grid) -> bool {
+    let changed = false
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            if g.get(x, y) != 0 { continue }
+            let ortho: i32 = (if is_house(g, x + 1, y) { 1 } else { 0 })
+                + (if is_house(g, x - 1, y) { 1 } else { 0 })
+                + (if is_house(g, x, y + 1) { 1 } else { 0 })
+                + (if is_house(g, x, y - 1) { 1 } else { 0 })
+            if ortho >= 3 {
+                g.set(x, y, ROOM)
+                changed = true
+            } else if ortho == 2 {
+                let diag: i32 = (if is_house(g, x + 1, y + 1) { 1 } else { 0 })
+                    + (if is_house(g, x - 1, y + 1) { 1 } else { 0 })
+                    + (if is_house(g, x + 1, y - 1) { 1 } else { 0 })
+                    + (if is_house(g, x - 1, y - 1) { 1 } else { 0 })
+                if diag <= 1 {
+                    g.set(x, y, ROOM)
+                    changed = true
+                }
+            }
+        }
+    }
+    changed
+}
+
+/// Groups room cells on `floor` into 2x2, 1x2 and 1x1 rooms on `rooms`, choosing one origin cell per room.
+fn identify_rooms(floor: Grid, mut rooms: Grid, mut r: bloodseed.java_random.Random) {
+    let cells: [(i64, i64); 121] = [(0, 0); 121]
+    let count: u64 = 0
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            if floor.get(x, y) == ROOM {
+                cells[count] = (x, y)
+                count += 1
+            }
+        }
+    }
+    // Java Collections.shuffle
+    let i = count
+    while i > 1 {
+        let j = r.below(i.to_i32()).to_u64()
+        let tmp = cells[i - 1]
+        cells[i - 1] = cells[j]
+        cells[j] = tmp
+        i -= 1
+    }
+    let id: i32 = 10
+    for k in 0..count {
+        let (x, y) = cells[k]
+        if rooms.get(x, y) != 0 { continue }
+        let (x0, x1, y0, y1) = (x, x, y, y)
+        let shape = SHAPE_1X1
+        if rooms.get(x + 1, y) == 0 && rooms.get(x, y + 1) == 0 && rooms.get(x + 1, y + 1) == 0
+            && floor.get(x + 1, y) == ROOM && floor.get(x, y + 1) == ROOM && floor.get(x + 1, y + 1) == ROOM {
+            x1 += 1; y1 += 1; shape = SHAPE_2X2
+        } else if rooms.get(x - 1, y) == 0 && rooms.get(x, y + 1) == 0 && rooms.get(x - 1, y + 1) == 0
+            && floor.get(x - 1, y) == ROOM && floor.get(x, y + 1) == ROOM && floor.get(x - 1, y + 1) == ROOM {
+            x0 -= 1; y1 += 1; shape = SHAPE_2X2
+        } else if rooms.get(x - 1, y) == 0 && rooms.get(x, y - 1) == 0 && rooms.get(x - 1, y - 1) == 0
+            && floor.get(x - 1, y) == ROOM && floor.get(x, y - 1) == ROOM && floor.get(x - 1, y - 1) == ROOM {
+            x0 -= 1; y0 -= 1; shape = SHAPE_2X2
+        } else if rooms.get(x + 1, y) == 0 && floor.get(x + 1, y) == ROOM {
+            x1 += 1; shape = SHAPE_1X2
+        } else if rooms.get(x, y + 1) == 0 && floor.get(x, y + 1) == ROOM {
+            y1 += 1; shape = SHAPE_1X2
+        } else if rooms.get(x - 1, y) == 0 && floor.get(x - 1, y) == ROOM {
+            x0 -= 1; shape = SHAPE_1X2
+        } else if rooms.get(x, y - 1) == 0 && floor.get(x, y - 1) == ROOM {
+            y0 -= 1; shape = SHAPE_1X2
+        }
+        let ox = if r.next(1) != 0 { x0 } else { x1 }
+        let oy = if r.next(1) != 0 { y0 } else { y1 }
+        let entr = FLAG_ENTRANCE
+        if !floor.edges_to(ox, oy, CORRIDOR) {
+            ox = if ox == x0 { x1 } else { x0 }
+            oy = if oy == y0 { y1 } else { y0 }
+            if !floor.edges_to(ox, oy, CORRIDOR) {
+                oy = if oy == y0 { y1 } else { y0 }
+                if !floor.edges_to(ox, oy, CORRIDOR) {
+                    ox = if ox == x0 { x1 } else { x0 }
+                    oy = if oy == y0 { y1 } else { y0 }
+                    if !floor.edges_to(ox, oy, CORRIDOR) {
+                        entr = 0
+                        ox = x0
+                        oy = y0
+                    }
+                }
+            }
+        }
+        for ry in y0..=y1 {
+            for rx in x0..=x1 {
+                if rx == ox && ry == oy {
+                    rooms.set(rx, ry, FLAG_ORIGIN | entr | shape | id)
+                } else {
+                    rooms.set(rx, ry, shape | id)
+                }
+            }
+        }
+        id += 1
+    }
+}
+
+/// Direction from `(x, y)` to the partner cell of a 1x2 room on `rooms`.
+fn partner_dir(rooms: Grid, x: i64, y: i64, id: i32) -> Option<bloodseed.pieces.Side> {
+    for d in bloodseed.pieces.FLAT {
+        let (dx, _, dy) = d.step()
+        if is_room_id(rooms, x + dx, y + dy, id) { return .Some(d) }
+    }
+    .None
+}
+
+/// Builds the three floor plans (base, third floor, and room maps for floors 0..3).
+struct FloorPlan {
+    base: Grid
+    third: Grid
+    rooms: [Grid; 3]
+    ex: i64
+    ey: i64
+}
+
+fn make_plan(mut r: bloodseed.java_random.Random) -> FloorPlan {
+    let (ex, ey): (i64, i64) = (7, 4)
+    let base = Grid.new()
+    base.fill(ex, ey, ex + 1, ey + 1, STAIR)
+    base.fill(ex - 1, ey, ex - 1, ey + 1, ROOM)
+    base.fill(ex + 2, ey - 2, ex + 3, ey + 3, OUTSIDE)
+    base.fill(ex + 1, ey - 2, ex + 1, ey - 1, CORRIDOR)
+    base.fill(ex + 1, ey + 2, ex + 1, ey + 3, CORRIDOR)
+    base.set(ex - 1, ey - 1, CORRIDOR)
+    base.set(ex - 1, ey + 2, CORRIDOR)
+    base.fill(0, 0, SIDE, 1, OUTSIDE)
+    base.fill(0, 9, SIDE, SIDE, OUTSIDE)
+
+    carve_corridor(mut base, mut r, ex, ey - 2, .West, 6)
+    carve_corridor(mut base, mut r, ex, ey + 3, .West, 6)
+    carve_corridor(mut base, mut r, ex - 2, ey - 1, .West, 3)
+    carve_corridor(mut base, mut r, ex - 2, ey + 2, .West, 3)
+    while clean_edges(mut base) {}
+
+    let r0 = Grid.new()
+    let r1 = Grid.new()
+    let r2 = Grid.new()
+    identify_rooms(base, mut r0, mut r)
+    identify_rooms(base, mut r1, mut r)
+    r0.fill(ex + 1, ey, ex + 1, ey + 1, FLAG_LANDING)
+    r1.fill(ex + 1, ey, ex + 1, ey + 1, FLAG_LANDING)
+
+    let third = Grid.new()
+    setup_third(base, mut third, mut r1, mut r2, mut r)
+    identify_rooms(third, mut r2, mut r)
+    FloorPlan { base, third, rooms: [r0, r1, r2], ex, ey }
+}
+
+/// Picks a second-floor 1x2 room as the stairwell to the third floor and carves the attic corridors.
+fn setup_third(base: Grid, mut third: Grid, mut second: Grid, mut r2: Grid, mut r: bloodseed.java_random.Random) {
+    let cands: [(i64, i64); 121] = [(0, 0); 121]
+    let n: u64 = 0
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let v = second.get(x, y)
+            if (v & SHAPE_MASK) == SHAPE_1X2 && (v & FLAG_ENTRANCE) == FLAG_ENTRANCE {
+                cands[n] = (x, y)
+                n += 1
+            }
+        }
+    }
+    if n == 0 {
+        third.fill(0, 0, SIDE, SIDE, OUTSIDE)
+        return
+    }
+    let (px, py) = cands[r.below(n.to_i32()).to_u64()]
+    let orig = second.get(px, py)
+    second.set(px, py, orig | FLAG_STAIRS)
+    let .Some(d) = partner_dir(second, px, py, orig & ID_MASK) else {
+        third.fill(0, 0, SIDE, SIDE, OUTSIDE)
+        second.set(px, py, orig)
+        return
+    }
+    let (ddx, _, ddy) = d.step()
+    let (sx, sy) = (px + ddx, py + ddy)
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            if !is_house(base, x, y) {
+                third.set(x, y, OUTSIDE)
+            } else if x == px && y == py {
+                third.set(x, y, STAIR)
+            } else if x == sx && y == sy {
+                third.set(x, y, STAIR)
+                r2.set(x, y, FLAG_LANDING)
+            }
+        }
+    }
+    let dirs: [bloodseed.pieces.Side; 4] = [.North; 4]
+    let dn: u64 = 0
+    for dir in bloodseed.pieces.FLAT {
+        let (ax, _, ay) = dir.step()
+        if third.get(sx + ax, sy + ay) == 0 {
+            dirs[dn] = dir
+            dn += 1
+        }
+    }
+    if dn == 0 {
+        third.fill(0, 0, SIDE, SIDE, OUTSIDE)
+        second.set(px, py, orig)
+        return
+    }
+    let chosen = dirs[r.below(dn.to_i32()).to_u64()]
+    let (cx, _, cy) = chosen.step()
+    carve_corridor(mut third, mut r, sx + cx, sy + cy, chosen, 4)
+    while clean_edges(mut third) {}
+}
+
+/// Cursor walking the exterior perimeter of a floor.
+@derive(Copy)
+struct Cursor { rot: bloodseed.turns.Turn, pos: (i64, i64, i64), wall: u8 }
+
+/// Holds template sizes lazily read from the jar and appends pieces.
+struct Placer {
+    pieces: Vec<Piece>
+    sizes: [(i64, i64, i64); 72]
+    markers: [bool; 72]
+    start_x: i64
+    start_y: i64
+}
+
+fn plan_has_markers(t: bloodseed.templates.Template) -> bool {
+    if t.looks.len() == 0 { return false }
+    let blocks = t.looks[0]
+    let i = blocks.len()
+    while i > 0 {
+        i -= 1
+        if blocks[i].data.is_none() { break }
+        if is_structure_block(blocks[i].state) { return true }
+    }
+    false
+}
+
+fn Placer.add(mut p: Placer, mut jar: bloodseed.templates.Jar, plan: u8, at: (i64, i64, i64), turn: bloodseed.turns.Turn, mirror: bloodseed.turns.Mirror) fails { bloodseed.templates.NotTheGame } {
+    let idx = plan.to_u64()
+    if p.sizes[idx].1 == 0 {
+        let t = jar.plan(PLANS[idx])?
+        p.sizes[idx] = t.size
+        p.markers[idx] = plan_has_markers(t)
+    }
+    let box = piece_box(at.0, at.1, at.2, p.sizes[idx], turn, mirror)
+    p.pieces.push(Piece { plan, has_markers: p.markers[idx], x: at.0, y: at.1, z: at.2, turn, mirror, box })
+}
+
+fn Placer.add_plain(mut p: Placer, mut jar: bloodseed.templates.Jar, plan: u8, at: (i64, i64, i64), turn: bloodseed.turns.Turn) fails { bloodseed.templates.NotTheGame } {
+    p.add(mut jar, plan, at, turn, .None)?
+}
+
+fn Placer.wall_step(mut p: Placer, mut jar: bloodseed.templates.Jar, mut c: Cursor) fails { bloodseed.templates.NotTheGame } {
+    p.add_plain(mut jar, c.wall, move_dir(c.pos, c.rot, .East, 7), c.rot)?
+    c.pos = move_dir(c.pos, c.rot, .South, 8)
+}
+
+fn Placer.wall_turn(mut p: Placer, mut jar: bloodseed.templates.Jar, mut c: Cursor) fails { bloodseed.templates.NotTheGame } {
+    c.pos = move_dir(c.pos, c.rot, .South, -1)
+    p.add_plain(mut jar, P_WALL_CORNER, c.pos, c.rot)?
+    c.pos = move_dir(c.pos, c.rot, .South, -7)
+    c.pos = move_dir(c.pos, c.rot, .West, -6)
+    c.rot = add_turn(c.rot, .Right)
+}
+
+fn wall_inner_turn(mut c: Cursor) {
+    c.pos = move_dir(c.pos, c.rot, .South, 6)
+    c.pos = move_dir(c.pos, c.rot, .East, 8)
+    c.rot = add_turn(c.rot, .Left)
+}
+
+fn Placer.outer_walls(mut p: Placer, mut jar: bloodseed.templates.Jar, mut c: Cursor, g: Grid, start_dir: bloodseed.pieces.Side, sx: i64, sy: i64, ex: i64, ey: i64) fails { bloodseed.templates.NotTheGame } {
+    let (x, y, dir) = (sx, sy, start_dir)
+    loop {
+        let (dx, _, dy) = dir.step()
+        let (lx, _, ly) = left_side(dir).step()
+        if !is_house(g, x + dx, y + dy) {
+            p.wall_turn(mut jar, mut c)?
+            dir = dir.right()
+            if x != ex || y != ey || start_dir != dir { p.wall_step(mut jar, mut c)? }
+        } else if is_house(g, x + dx + lx, y + dy + ly) {
+            wall_inner_turn(mut c)
+            x += dx; y += dy
+            dir = left_side(dir)
+        } else {
+            x += dx; y += dy
+            if x != ex || y != ey || start_dir != dir { p.wall_step(mut jar, mut c)? }
+        }
+        if x == ex && y == ey && start_dir == dir { break }
+    }
+}
+
+fn Placer.cell_pos(p: Placer, origin: (i64, i64, i64), rot: bloodseed.turns.Turn, gx: i64, gy: i64) -> (i64, i64, i64) {
+    let a = move_dir(origin, rot, .South, 8 + (gy - p.start_y) * 8)
+    move_dir(a, rot, .East, (gx - p.start_x) * 8)
+}
+
+fn Placer.roof(mut p: Placer, mut jar: bloodseed.templates.Jar, origin: (i64, i64, i64), rot: bloodseed.turns.Turn, lower: Grid, has_upper_grid: bool, upper: Grid) fails { bloodseed.templates.NotTheGame } {
+    for gy in 0..SIDE {
+        for gx in 0..SIDE {
+            if !is_house(lower, gx, gy) || (has_upper_grid && is_house(upper, gx, gy)) { continue }
+            let at = p.cell_pos(origin, rot, gx, gy)
+            p.add_plain(mut jar, P_ROOF, (at.0, at.1 + 3, at.2), rot)?
+            if !is_house(lower, gx + 1, gy) {
+                p.add_plain(mut jar, P_ROOF_FRONT, move_dir(at, rot, .East, 6), rot)?
+            }
+            if !is_house(lower, gx - 1, gy) {
+                p.add_plain(mut jar, P_ROOF_FRONT, move_dir(at, rot, .South, 7), add_turn(rot, .Half))?
+            }
+            if !is_house(lower, gx, gy - 1) {
+                p.add_plain(mut jar, P_ROOF_FRONT, move_dir(at, rot, .West, 1), add_turn(rot, .Left))?
+            }
+            if !is_house(lower, gx, gy + 1) {
+                let q = move_dir(move_dir(at, rot, .East, 6), rot, .South, 6)
+                p.add_plain(mut jar, P_ROOF_FRONT, q, add_turn(rot, .Right))?
+            }
+        }
+    }
+    if has_upper_grid {
+        for gy in 0..SIDE {
+            for gx in 0..SIDE {
+                if !is_house(lower, gx, gy) || !is_house(upper, gx, gy) { continue }
+                let at = p.cell_pos(origin, rot, gx, gy)
+                if !is_house(lower, gx + 1, gy) {
+                    p.add_plain(mut jar, P_SMALL_WALL, move_dir(at, rot, .East, 7), rot)?
+                }
+                if !is_house(lower, gx - 1, gy) {
+                    let q = move_dir(move_dir(at, rot, .West, 1), rot, .South, 6)
+                    p.add_plain(mut jar, P_SMALL_WALL, q, add_turn(rot, .Half))?
+                }
+                if !is_house(lower, gx, gy - 1) {
+                    p.add_plain(mut jar, P_SMALL_WALL, move_dir(at, rot, .North, 1), add_turn(rot, .Left))?
+                }
+                if !is_house(lower, gx, gy + 1) {
+                    let q = move_dir(move_dir(at, rot, .East, 6), rot, .South, 7)
+                    p.add_plain(mut jar, P_SMALL_WALL, q, add_turn(rot, .Right))?
+                }
+                if !is_house(lower, gx + 1, gy) {
+                    if !is_house(lower, gx, gy - 1) {
+                        let q = move_dir(move_dir(at, rot, .East, 7), rot, .North, 2)
+                        p.add_plain(mut jar, P_SMALL_CORNER, q, rot)?
+                    }
+                    if !is_house(lower, gx, gy + 1) {
+                        let q = move_dir(move_dir(at, rot, .East, 8), rot, .South, 7)
+                        p.add_plain(mut jar, P_SMALL_CORNER, q, add_turn(rot, .Right))?
+                    }
+                }
+                if !is_house(lower, gx - 1, gy) {
+                    if !is_house(lower, gx, gy - 1) {
+                        let q = move_dir(move_dir(at, rot, .West, 2), rot, .North, 1)
+                        p.add_plain(mut jar, P_SMALL_CORNER, q, add_turn(rot, .Left))?
+                    }
+                    if !is_house(lower, gx, gy + 1) {
+                        let q = move_dir(move_dir(at, rot, .West, 1), rot, .South, 8)
+                        p.add_plain(mut jar, P_SMALL_CORNER, q, add_turn(rot, .Half))?
+                    }
+                }
+            }
+        }
+    }
+    for gy in 0..SIDE {
+        for gx in 0..SIDE {
+            if !is_house(lower, gx, gy) || (has_upper_grid && is_house(upper, gx, gy)) { continue }
+            let at = p.cell_pos(origin, rot, gx, gy)
+            if !is_house(lower, gx + 1, gy) {
+                let e6 = move_dir(at, rot, .East, 6)
+                if !is_house(lower, gx, gy + 1) {
+                    p.add_plain(mut jar, P_ROOF_CORNER, move_dir(e6, rot, .South, 6), rot)?
+                } else if is_house(lower, gx + 1, gy + 1) {
+                    p.add_plain(mut jar, P_ROOF_INNER, move_dir(e6, rot, .South, 5), rot)?
+                }
+                if !is_house(lower, gx, gy - 1) {
+                    p.add_plain(mut jar, P_ROOF_CORNER, e6, add_turn(rot, .Left))?
+                } else if is_house(lower, gx + 1, gy - 1) {
+                    let q = move_dir(move_dir(at, rot, .East, 9), rot, .North, 2)
+                    p.add_plain(mut jar, P_ROOF_INNER, q, add_turn(rot, .Right))?
+                }
+            }
+            if !is_house(lower, gx - 1, gy) {
+                if !is_house(lower, gx, gy + 1) {
+                    p.add_plain(mut jar, P_ROOF_CORNER, move_dir(at, rot, .South, 6), add_turn(rot, .Right))?
+                } else if is_house(lower, gx - 1, gy + 1) {
+                    let q = move_dir(move_dir(at, rot, .South, 8), rot, .West, 3)
+                    p.add_plain(mut jar, P_ROOF_INNER, q, add_turn(rot, .Left))?
+                }
+                if !is_house(lower, gx, gy - 1) {
+                    p.add_plain(mut jar, P_ROOF_CORNER, at, add_turn(rot, .Half))?
+                } else if is_house(lower, gx - 1, gy - 1) {
+                    p.add_plain(mut jar, P_ROOF_INNER, move_dir(at, rot, .South, 1), add_turn(rot, .Half))?
+                }
+            }
+        }
+    }
+}
+
+fn pick_1x1(floor: u64, mut r: bloodseed.java_random.Random) -> u8 {
+    if floor == 0 { 21 + r.below(5).to_u8() } else { 51 + r.below(4).to_u8() }
+}
+
+fn pick_1x1_secret(mut r: bloodseed.java_random.Random) -> u8 { 26 + r.below(4).to_u8() }
+
+fn pick_1x2_side(floor: u64, stairs: bool, mut r: bloodseed.java_random.Random) -> u8 {
+    if floor == 0 { 30 + r.below(9).to_u8() } else if stairs { 59 } else { 55 + r.below(4).to_u8() }
+}
+
+fn pick_1x2_front(floor: u64, stairs: bool, mut r: bloodseed.java_random.Random) -> u8 {
+    if floor == 0 { 39 + r.below(5).to_u8() } else if stairs { 65 } else { 60 + r.below(5).to_u8() }
+}
+
+fn pick_1x2_secret(floor: u64, mut r: bloodseed.java_random.Random) -> u8 {
+    if floor == 0 { 44 + r.below(2).to_u8() } else { let _ = r.below(1); 66 }
+}
+
+fn pick_2x2(floor: u64, mut r: bloodseed.java_random.Random) -> u8 {
+    if floor == 0 { 46 + r.below(4).to_u8() } else { 67 + r.below(5).to_u8() }
+}
+
+fn Placer.room_1x1(mut p: Placer, mut jar: bloodseed.templates.Jar, mut r: bloodseed.java_random.Random, at: (i64, i64, i64), rot: bloodseed.turns.Turn, dir: Option<bloodseed.pieces.Side>, floor: u64) fails { bloodseed.templates.NotTheGame } {
+    let rr = bloodseed.turns.Turn.None
+    let plan = pick_1x1(floor, mut r)
+    match dir {
+        .Some(.East) => ()
+        .Some(.North) => rr = .Left
+        .Some(.West) => rr = .Half
+        .Some(.South) => rr = .Right
+        _ => plan = pick_1x1_secret(mut r)
+    }
+    let (ox, oz): (i64, i64) = match rr { .None => (1, 0), .Right => (7, 0), .Half => (7, 6), .Left => (1, 6) }
+    let final_rot = add_turn(rr, rot)
+    let (rx, rz) = rotate_xz(ox, oz, rot)
+    p.add_plain(mut jar, plan, (at.0 + rx, at.1, at.2 + rz), final_rot)?
+}
+
+fn Placer.room_1x2(mut p: Placer, mut jar: bloodseed.templates.Jar, mut r: bloodseed.java_random.Random, at: (i64, i64, i64), rot: bloodseed.turns.Turn, conn: bloodseed.pieces.Side, entr: bloodseed.pieces.Side, floor: u64, stairs: bool) fails { bloodseed.templates.NotTheGame } {
+    match (entr, conn) {
+        (.East, .South) => p.add_plain(mut jar, pick_1x2_side(floor, stairs, mut r), move_dir(at, rot, .East, 1), rot)?
+        (.East, .North) => {
+            let q = move_dir(move_dir(at, rot, .East, 1), rot, .South, 6)
+            p.add(mut jar, pick_1x2_side(floor, stairs, mut r), q, rot, .LeftRight)?
+        }
+        (.West, .North) => {
+            let q = move_dir(move_dir(at, rot, .East, 7), rot, .South, 6)
+            p.add_plain(mut jar, pick_1x2_side(floor, stairs, mut r), q, add_turn(rot, .Half))?
+        }
+        (.West, .South) => p.add(mut jar, pick_1x2_side(floor, stairs, mut r), move_dir(at, rot, .East, 7), rot, .FrontBack)?
+        (.South, .East) => p.add(mut jar, pick_1x2_side(floor, stairs, mut r), move_dir(at, rot, .East, 1), add_turn(rot, .Right), .LeftRight)?
+        (.South, .West) => p.add_plain(mut jar, pick_1x2_side(floor, stairs, mut r), move_dir(at, rot, .East, 7), add_turn(rot, .Right))?
+        (.North, .West) => {
+            let q = move_dir(move_dir(at, rot, .East, 7), rot, .South, 6)
+            p.add(mut jar, pick_1x2_side(floor, stairs, mut r), q, add_turn(rot, .Right), .FrontBack)?
+        }
+        (.North, .East) => {
+            let q = move_dir(move_dir(at, rot, .East, 1), rot, .South, 6)
+            p.add_plain(mut jar, pick_1x2_side(floor, stairs, mut r), q, add_turn(rot, .Left))?
+        }
+        (.South, .North) => {
+            let q = move_dir(move_dir(at, rot, .East, 1), rot, .North, 8)
+            p.add_plain(mut jar, pick_1x2_front(floor, stairs, mut r), q, rot)?
+        }
+        (.North, .South) => {
+            let q = move_dir(move_dir(at, rot, .East, 7), rot, .South, 14)
+            p.add_plain(mut jar, pick_1x2_front(floor, stairs, mut r), q, add_turn(rot, .Half))?
+        }
+        (.West, .East) => p.add_plain(mut jar, pick_1x2_front(floor, stairs, mut r), move_dir(at, rot, .East, 15), add_turn(rot, .Right))?
+        (.East, .West) => {
+            let q = move_dir(move_dir(at, rot, .West, 7), rot, .South, 6)
+            p.add_plain(mut jar, pick_1x2_front(floor, stairs, mut r), q, add_turn(rot, .Left))?
+        }
+        (.Up, .East) => p.add_plain(mut jar, pick_1x2_secret(floor, mut r), move_dir(at, rot, .East, 15), add_turn(rot, .Right))?
+        (.Up, .South) => p.add_plain(mut jar, pick_1x2_secret(floor, mut r), move_dir(at, rot, .East, 1), rot)?
+        _ => ()
+    }
+}
+
+fn Placer.room_2x2(mut p: Placer, mut jar: bloodseed.templates.Jar, mut r: bloodseed.java_random.Random, at: (i64, i64, i64), rot: bloodseed.turns.Turn, conn: bloodseed.pieces.Side, entr: bloodseed.pieces.Side, floor: u64) fails { bloodseed.templates.NotTheGame } {
+    let (east, south, rr, mir): (i64, i64, bloodseed.turns.Turn, bloodseed.turns.Mirror) = match (entr, conn) {
+        (.East, .South) => (-7, 0, rot, .None)
+        (.East, .North) => (-7, 6, rot, .LeftRight)
+        (.North, .East) => (1, 14, add_turn(rot, .Left), .None)
+        (.North, .West) => (7, 14, add_turn(rot, .Left), .LeftRight)
+        (.South, .West) => (7, -8, add_turn(rot, .Right), .None)
+        (.South, .East) => (1, -8, add_turn(rot, .Right), .LeftRight)
+        (.West, .North) => (15, 6, add_turn(rot, .Half), .None)
+        (.West, .South) => (15, 0, rot, .FrontBack)
+        _ => (0, 0, rot, .None)
+    }
+    let q = move_dir(move_dir(at, rot, .East, east), rot, .South, south)
+    p.add(mut jar, pick_2x2(floor, mut r), q, rr, mir)?
+}
+
+fn place_all(mut jar: bloodseed.templates.Jar, origin: (i64, i64, i64), rot: bloodseed.turns.Turn, mut r: bloodseed.java_random.Random) -> Mansion fails { bloodseed.templates.NotTheGame } {
+    let fp = make_plan(mut r)
+    let placer = Placer { pieces: Vec.with_capacity(768), sizes: [(0, 0, 0); 72], markers: [false; 72], start_x: fp.ex + 1, start_y: fp.ey + 1 }
+
+    // Entrance and first two storeys' outer walls.
+    let c1 = Cursor { rot, pos: origin, wall: P_WALL_FLAT }
+    placer.add_plain(mut jar, P_ENTRANCE, move_dir(c1.pos, c1.rot, .West, 9), c1.rot)?
+    c1.pos = move_dir(c1.pos, c1.rot, .South, 16)
+    let c2 = Cursor { rot: c1.rot, pos: (c1.pos.0, c1.pos.1 + 8, c1.pos.2), wall: P_WALL_WINDOW }
+
+    let (ex, ey) = (fp.ex + 1, fp.ey)
+    placer.outer_walls(mut jar, mut c1, fp.base, .South, placer.start_x, placer.start_y, ex, ey)?
+    placer.outer_walls(mut jar, mut c2, fp.base, .South, placer.start_x, placer.start_y, ex, ey)?
+
+    // Third-floor outer walls, starting from the north-easternmost attic cell.
+    let c3 = Cursor { rot: c1.rot, pos: (c1.pos.0, c1.pos.1 + 19, c1.pos.2), wall: P_WALL_WINDOW }
+    let done = false
+    for gy in 0..SIDE {
+        if done { break }
+        let gx = SIDE - 1
+        while gx >= 0 && !done {
+            if is_house(fp.third, gx, gy) {
+                c3.pos = move_dir(c3.pos, rot, .South, 8 + (gy - placer.start_y) * 8)
+                c3.pos = move_dir(c3.pos, rot, .East, (gx - placer.start_x) * 8)
+                placer.wall_step(mut jar, mut c3)?
+                placer.outer_walls(mut jar, mut c3, fp.third, .South, gx, gy, gx, gy)?
+                done = true
+            }
+            gx -= 1
+        }
+    }
+
+    // Second- and third-floor roofs.
+    placer.roof(mut jar, (origin.0, origin.1 + 16, origin.2), rot, fp.base, true, fp.third)?
+    placer.roof(mut jar, (origin.0, origin.1 + 27, origin.2), rot, fp.third, false, fp.third)?
+
+    // Corridors, carpets, interior partitions and rooms for each storey.
+    for floor in 0..3u64 {
+        let fpos = (origin.0, origin.1 + 8 * floor.to_i64() + (if floor == 2 { 3 } else { 0 }), origin.2)
+        let rooms = fp.rooms[floor]
+        let layout = if floor == 2 { fp.third } else { fp.base }
+        let carpet_s = if floor == 0 { P_CARPET_S1 } else { P_CARPET_S2 }
+        let carpet_w = if floor == 0 { P_CARPET_W1 } else { P_CARPET_W2 }
+
+        for gy in 0..SIDE {
+            for gx in 0..SIDE {
+                if layout.get(gx, gy) != CORRIDOR { continue }
+                let at = placer.cell_pos(fpos, rot, gx, gy)
+                placer.add_plain(mut jar, P_CORRIDOR, at, rot)?
+                if layout.get(gx, gy - 1) == CORRIDOR || (rooms.get(gx, gy - 1) & FLAG_LANDING) == FLAG_LANDING {
+                    let q = move_dir(at, rot, .East, 1)
+                    placer.add_plain(mut jar, P_CARPET_N, (q.0, q.1 + 1, q.2), rot)?
+                }
+                if layout.get(gx + 1, gy) == CORRIDOR || (rooms.get(gx + 1, gy) & FLAG_LANDING) == FLAG_LANDING {
+                    let q = move_dir(move_dir(at, rot, .South, 1), rot, .East, 5)
+                    placer.add_plain(mut jar, P_CARPET_E, (q.0, q.1 + 1, q.2), rot)?
+                }
+                if layout.get(gx, gy + 1) == CORRIDOR || (rooms.get(gx, gy + 1) & FLAG_LANDING) == FLAG_LANDING {
+                    let q = move_dir(move_dir(at, rot, .South, 5), rot, .West, 1)
+                    placer.add_plain(mut jar, carpet_s, q, rot)?
+                }
+                if layout.get(gx - 1, gy) == CORRIDOR || (rooms.get(gx - 1, gy) & FLAG_LANDING) == FLAG_LANDING {
+                    let q = move_dir(move_dir(at, rot, .West, 1), rot, .North, 1)
+                    placer.add_plain(mut jar, carpet_w, q, rot)?
+                }
+            }
+        }
+
+        let in_wall = if floor == 0 { P_IN_WALL_1 } else { P_IN_WALL_2 }
+        let in_door = if floor == 0 { P_IN_DOOR_1 } else { P_IN_DOOR_2 }
+        let open: [bloodseed.pieces.Side; 4] = [.North; 4]
+
+        for gy in 0..SIDE {
+            for gx in 0..SIDE {
+                let stair_cell = floor == 2 && layout.get(gx, gy) == STAIR
+                if layout.get(gx, gy) != ROOM && !stair_cell { continue }
+                let v = rooms.get(gx, gy)
+                let shape = v & SHAPE_MASK
+                let rid = v & ID_MASK
+                let landing = stair_cell && (v & FLAG_LANDING) == FLAG_LANDING
+
+                let on: u64 = 0
+                if (v & FLAG_ENTRANCE) == FLAG_ENTRANCE {
+                    for d in bloodseed.pieces.FLAT {
+                        let (dx, _, dy) = d.step()
+                        if layout.get(gx + dx, gy + dy) == CORRIDOR {
+                            open[on] = d
+                            on += 1
+                        }
+                    }
+                }
+                let door: Option<bloodseed.pieces.Side> = if on > 0 {
+                    .Some(open[r.below(on.to_i32()).to_u64()])
+                } else if (v & FLAG_ORIGIN) == FLAG_ORIGIN {
+                    .Some(.Up)
+                } else {
+                    .None
+                }
+
+                let rp = move_dir(move_dir(fpos, rot, .South, 8 + (gy - placer.start_y) * 8), rot, .East, -1 + (gx - placer.start_x) * 8)
+
+                if is_house(layout, gx - 1, gy) && !is_room_id(rooms, gx - 1, gy, rid) {
+                    placer.add_plain(mut jar, if door == .Some(.West) { in_door } else { in_wall }, rp, rot)?
+                }
+                if layout.get(gx + 1, gy) == CORRIDOR && !landing {
+                    let q = move_dir(rp, rot, .East, 8)
+                    placer.add_plain(mut jar, if door == .Some(.East) { in_door } else { in_wall }, q, rot)?
+                }
+                if is_house(layout, gx, gy + 1) && !is_room_id(rooms, gx, gy + 1, rid) {
+                    let q = move_dir(move_dir(rp, rot, .South, 7), rot, .East, 7)
+                    placer.add_plain(mut jar, if door == .Some(.South) { in_door } else { in_wall }, q, add_turn(rot, .Right))?
+                }
+                if layout.get(gx, gy - 1) == CORRIDOR && !landing {
+                    let q = move_dir(move_dir(rp, rot, .North, 1), rot, .East, 7)
+                    placer.add_plain(mut jar, if door == .Some(.North) { in_door } else { in_wall }, q, add_turn(rot, .Right))?
+                }
+
+                if shape == SHAPE_1X1 {
+                    placer.room_1x1(mut jar, mut r, rp, rot, door, floor)?
+                } else if shape == SHAPE_1X2 {
+                    if door is .Some(dd) {
+                        if partner_dir(rooms, gx, gy, rid) is .Some(conn) {
+                            placer.room_1x2(mut jar, mut r, rp, rot, conn, dd, floor, (v & FLAG_STAIRS) == FLAG_STAIRS)?
+                        }
+                    }
+                } else if shape == SHAPE_2X2 {
+                    if door is .Some(dd) {
+                        if dd == .Up {
+                            placer.add(mut jar, 50, move_dir(rp, rot, .East, 1), rot, .None)?
+                        } else {
+                            let side = dd.right()
+                            let (sx, _, sy) = side.step()
+                            if !is_room_id(rooms, gx + sx, gy + sy, rid) { side = side.opposite() }
+                            placer.room_2x2(mut jar, mut r, rp, rot, side, dd, floor)?
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let box = placer.pieces[0].box
+    for i in 1..placer.pieces.len() { box = box.with(placer.pieces[i].box) }
+    Mansion { pieces: placer.pieces, box }
+}
+
+/// Lays out the woodland mansion starting at chunk `(x, z)`. Returns an empty mansion if the ground is too low or no jar is loaded.
+pub fn make(mut b: bloodseed.structures.Builder, x: i64, z: i64) -> Mansion fails { bloodseed.templates.NotTheGame } {
+    let empty = Mansion { pieces: [], box: bloodseed.pieces.Box { x0: 0, y0: 0, z0: 0, x1: 0, y1: 0, z1: 0 } }
+    let r = bloodseed.pieces.shape_random(b.seed(), x, z)
+    let rot = TURNS[r.below(4).to_u64()]
+    let (dx, dz): (i64, i64) = match rot { .None => (5, 5), .Right => (-5, 5), .Half => (-5, -5), .Left => (5, -5) }
+    let (bx, bz) = (x * 16 + 7, z * 16 + 7)
+    let h1 = b.heights.raw_height(bx, bz, .Surface) - 1
+    let h2 = b.heights.raw_height(bx, bz + dz, .Surface) - 1
+    let h3 = b.heights.raw_height(bx + dx, bz, .Surface) - 1
+    let h4 = b.heights.raw_height(bx + dx, bz + dz, .Surface) - 1
+    let low = std.num.min(std.num.min(h1, h2), std.num.min(h3, h4))
+    if low < 60 { return empty }
+    let .Some(jar) = b.jar.take() else { return empty }
+    let out = try {
+        place_all(mut jar, (x * 16 + 8, low + 1, z * 16 + 8), rot, mut r)?
+    } catch {
+        e => { b.jar = .Some(move jar); fail e }
+    }
+    b.jar = .Some(move jar)
+    out
+}
+
+/// The name the game gives each piece and its box, in the game's order.
+pub fn Mansion.pieces(m: Mansion) -> Vec<(str, bloodseed.pieces.Box)> {
+    [("wmp", p.box) for p in m.pieces]
+}
+
+/// Applies data-mode structure-block markers in `t` inside `clip` without cloning tags.
+fn apply_markers(t: bloodseed.templates.Template, p: Piece, set: bloodseed.stamp.Settings, clip: bloodseed.pieces.Box, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random) {
+    if t.looks.len() == 0 { return }
+    let blocks = t.looks[0]
+    let start = blocks.len()
+    while start > 0 && blocks[start - 1].data.is_some() { start -= 1 }
+    for i in start..blocks.len() {
+        let b = blocks[i]
+        if !is_structure_block(b.state) { continue }
+        let (mx, my, mz) = bloodseed.stamp.world_pos((p.x, p.y, p.z), set, (b.x, b.y, b.z))
+        if !clip.has(mx, my, mz) { continue }
+        let .Some(tag) = b.data else { continue }
+        let .Fields(all) = tag else { continue }
+        let is_data = false
+        let kind: u8 = 0 // 1=ChestW, 2=ChestE, 3=ChestS, 4=ChestN, 5=ChestOther, 6=Mob
+        for (n, v) in all {
+            if n == "mode" {
+                if v is .Text(txt) && txt == "DATA" { is_data = true }
+            } else if n == "metadata" {
+                if v is .Text(meta) {
+                    if meta.starts_with("Chest") {
+                        kind = match meta { "ChestWest" => 1, "ChestEast" => 2, "ChestSouth" => 3, "ChestNorth" => 4, _ => 5 }
+                    } else if meta == "Mage" || meta == "Warrior" {
+                        kind = 6
+                    }
+                }
+            }
+        }
+        if !is_data || kind == 0 { continue }
+        if kind == 6 {
+            bloodseed.pieces.set_block(mut s, mx, my, mz, bloodseed.scene.AIR)
+        } else if !is_chest(bloodseed.pieces.block(s, mx, my, mz)) {
+            let side: bloodseed.pieces.Side = match kind {
+                1 => turn_side(p.turn, .West)
+                2 => turn_side(p.turn, .East)
+                3 => turn_side(p.turn, .South)
+                4 => turn_side(p.turn, .North)
+                _ => .North
+            }
+            bloodseed.pieces.set_block(mut s, mx, my, mz, chest_facing(side))
+            let _ = r.long()
+        }
+    }
+}
+
+/// Builds the part of the mansion inside the middle chunk of `s`.
+pub fn Mansion.build(m: Mansion, mut s: bloodseed.scene.Scene, mut b: bloodseed.structures.Builder, mut r: bloodseed.java_random.Random) fails { bloodseed.templates.NotTheGame } {
+    if m.pieces.len() == 0 { return }
+    let clip = bloodseed.pieces.chunk_box(s.cx, s.cz)
+    if !m.box.meets(clip) { return }
+    let .Some(jar) = b.jar.take() else { return }
+    try {
+        m.build_with(mut s, mut jar, clip, mut r)?
+    } catch {
+        e => { b.jar = .Some(move jar); fail e }
+    }
+    b.jar = .Some(move jar)
+}
+
+fn Mansion.build_with(m: Mansion, mut s: bloodseed.scene.Scene, mut jar: bloodseed.templates.Jar, clip: bloodseed.pieces.Box, mut r: bloodseed.java_random.Random) fails { bloodseed.templates.NotTheGame } {
+    let (cx0, _, cz0) = m.pieces[0].box.centre()
+    let origin = (cx0, m.pieces[0].box.y0, cz0)
+    let min_y = m.box.y0
+    let zero_box = bloodseed.pieces.Box { x0: 0, y0: 0, z0: 0, x1: 0, y1: 0, z1: 0 }
+    let base_boxes: [bloodseed.pieces.Box; 64] = [zero_box; 64]
+    let base_n: u64 = 0
+    let base_overflow = false
+    let set = bloodseed.stamp.Settings {
+        clip: .Some(clip)
+        ignore_entities: true
+        processors: [bloodseed.stamp.Processor.ignore_structure_block()]
+    }
+
+    for p in m.pieces {
+        if !p.box.meets(clip) { continue }
+        if p.box.y0 <= min_y && min_y <= p.box.y1 {
+            if base_n < 64 { base_boxes[base_n] = p.box; base_n += 1 } else { base_overflow = true }
+        }
+        let plan = jar.plan(PLANS[p.plan.to_u64()])?
+        set.mirror = p.mirror
+        set.turn = p.turn
+        if bloodseed.stamp.place(plan, mut s, (p.x, p.y, p.z), origin, mut set, mut r) && p.has_markers {
+            apply_markers(plan, p, set, clip, mut s, mut r)
+        }
+    }
+
+    if base_n == 0 { return }
+    fill_foundation(m, mut s, clip, min_y, base_boxes, base_n, base_overflow)
+}
+
+/// Fills air and liquid beneath the mansion's base layer down to solid ground with cobblestone.
+fn fill_foundation(m: Mansion, mut s: bloodseed.scene.Scene, clip: bloodseed.pieces.Box, min_y: i64, base_boxes: [bloodseed.pieces.Box; 64], base_n: u64, base_overflow: bool) {
+    let bx0 = std.num.max(clip.x0, m.box.x0)
+    let bx1 = std.num.min(clip.x1, m.box.x1)
+    let bz0 = std.num.max(clip.z0, m.box.z0)
+    let bz1 = std.num.min(clip.z1, m.box.z1)
+    for x in bx0..=bx1 {
+        for z in bz0..=bz1 {
+            if bloodseed.states.is(bloodseed.pieces.block(s, x, min_y, z), bloodseed.states.AIR) { continue }
+            let inside = false
+            for i in 0..base_n {
+                if base_boxes[i].has(x, min_y, z) { inside = true; break }
+            }
+            if !inside && base_overflow {
+                for p in m.pieces {
+                    if p.box.has(x, min_y, z) { inside = true; break }
+                }
+            }
+            if !inside { continue }
+            let y = min_y - 1
+            while y > 1 && bloodseed.states.is(bloodseed.pieces.block(s, x, y, z), bloodseed.states.AIR | bloodseed.states.LIQUID) {
+                bloodseed.pieces.set_block(mut s, x, y, z, COBBLESTONE)
+                y -= 1
+            }
+        }
+    }
+}
