@@ -191,6 +191,7 @@ fn outpost(seed: u64, x: i64, z: i64) -> bool {
 }
 
 /// All starts in a rectangle of chunks, kind by kind.
+@overflow(wrap)
 pub fn Places.within(mut p: Places, k: Kind, x0: i64, z0: i64, x1: i64, z1: i64) -> Vec<(i64, i64)> {
     let out: Vec<(i64, i64)> = []
     if k == .Stronghold {
@@ -203,6 +204,39 @@ pub fn Places.within(mut p: Places, k: Kind, x0: i64, z0: i64, x1: i64, z1: i64)
         if hi_r < 0 { return out }
         p.strongholds_to_ring(hi_r)
         for (x, z) in p.strongholds { if x >= x0 && x <= x1 && z >= z0 && z <= z1 { out.push((x, z)) } }
+        return out
+    }
+    if k == .Mineshaft {
+        // Hoist `chunk_random` multipliers once and screen the first 26-bit draw (`<= 268436` for `double() < 0.004`).
+        let r0 = bloodseed.java_random.Random.new(p.seed)
+        let (a, b) = (r0.long(), r0.long())
+        let mask: u64 = (1 << 48) - 1
+        let lcg_a: u64 = 0x5deece66d
+        let s_xor = p.seed ^ lcg_a
+        for z in z0..=z1 {
+            let zb = z.to_u64() * b ^ s_xor
+            for x in x0..=x1 {
+                let s1 = (((x.to_u64() * a ^ zb) & mask) * lcg_a + 11) & mask
+                if (s1 >> 22) <= 268436 {
+                    let r = bloodseed.java_random.Random { state: (x.to_u64() * a ^ zb) & mask }
+                    if r.double() < 0.004 { out.push((x, z)) }
+                }
+            }
+        }
+        return out
+    }
+    if k == .BuriedTreasure {
+        let mask: u64 = (1 << 48) - 1
+        let lcg_a: u64 = 0x5deece66d
+        let base = p.seed + 10387320
+        for z in z0..=z1 {
+            let zb = (z * 132897987541).to_u64() + base
+            for x in x0..=x1 {
+                let s0 = (((x * 341873128712).to_u64() + zb) ^ lcg_a) & mask
+                let s1 = (s0 * lcg_a + 11) & mask
+                if (s1 >> 24) < 167773 && has(BEACHES, p.biome(x, z).to_u64()) { out.push((x, z)) }
+            }
+        }
         return out
     }
     let side = if k.square() is .Some(q) { q.side.to_i64() } else { 1 }

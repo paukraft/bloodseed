@@ -10,9 +10,9 @@ pub fn changes(s: bloodseed.scene.Scene) -> (str, u64) {
     let (out, n): (str, u64) = ("", 0)
     for i in places {
         let k = i.to_u64()
-        let now = s.window()[k]
-        if (first.get(i) ?? 0) == now { continue }
         let (x, y, z) = bloodseed.scene.place(k)
+        let now = s.get(x, y, z)
+        if (first.get(i) ?? 0) == now { continue }
         out.push("$x $y $z ${bloodseed.states.name(now)}\n")
         n += 1
     }

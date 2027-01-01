@@ -24,10 +24,12 @@ fn make_yb(base: f64) -> [[f64; 32]; 16] {
     out
 }
 
-/// Compact biome depth, scale, and 5x5 distance weight tables.
+/// Compact biome depth, scale, 5x5 distance weights, and exact uniform-5x5 smoothed `(lift, steep)` tables.
 const BIOME_DEPTH: [f32; 256] = make_biome(false)
 const BIOME_SCALE: [f32; 256] = make_biome(true)
 const NEAR: [[f32; 5]; 5] = weights()
+const UNIFORM_LIFT: [f64; 256] = make_uniform_biome(false)
+const UNIFORM_STEEP: [f64; 256] = make_uniform_biome(true)
 
 fn make_biome(scale: bool) -> [f32; 256] {
     let out: [f32; 256] = [0.0; 256]
@@ -41,6 +43,20 @@ fn weights() -> [[f32; 5]; 5] {
         let (x, z) = (i.to_f32() - 2.0, j.to_f32() - 2.0)
         out[j][i] = 10.0 / std.f64.sqrt((x * x + z * z + 0.2).to_f64()).to_f32()
     } }
+    out
+}
+
+fn make_uniform_biome(want_steep: bool) -> [f64; 256] {
+    let out: [f64; 256] = [0.0; 256]
+    for id in 0..256u64 {
+        let (cd, cs) = (BIOME_DEPTH[id], BIOME_SCALE[id])
+        let (scale, depth, all): (f32, f32, f32) = (0.0, 0.0, 0.0)
+        for a in 0..5u64 { for b in 0..5u64 {
+            let w = 1.0f32 * NEAR[b][a] / (cd + 2.0)
+            scale += cs * w; depth += cd * w; all += w
+        } }
+        out[id] = if want_steep { 96.0 / (scale / all * 0.9 + 0.1).to_f64() } else { (depth / all * 0.5 - 0.125).to_f64() * 0.265625 }
+    }
     out
 }
 
@@ -88,25 +104,110 @@ fn FastOctave.init(mut fo: FastOctave, mut r: bloodseed.java_random.Random, yb: 
     fo.uniform = uniform
 }
 
+/// Max columns along one axis in a batched rectangle (up to 8x8 chunks = 33x33 columns).
+pub const MAX_DIM: u64 = 33
+pub const MAX_COLS: u64 = MAX_DIM * MAX_DIM
+
+/// Fine octaves `0..COARSE_END` run forward; octaves `COARSE_END..16` run coarse-to-fine with pruning.
+const COARSE_END: u64 = 8
+const COARSE_N: u64 = 16 - COARSE_END
+
+/// Reusable buffers for single-chunk or batched-rectangle density evaluation.
+/// Coarse octaves are stored grouped per `(col, grp)` so only active surface groups touch L2 cache.
+pub struct Scratch {
+    low_cur: Vec<[simd<f64, 4>; 8]>
+    high_cur: Vec<[simd<f64, 4>; 8]>
+    low_saved: Vec<[simd<f64, 4>; 8]>
+    high_saved: Vec<[simd<f64, 4>; 8]>
+    main_parts: Vec<[simd<f64, 4>; 8]>
+    main_sum: Vec<[simd<f64, 4>; 8]>
+    falloff: Vec<[simd<f64, 4>; 8]>
+    tv: Vec<[simd<f64, 4>; 8]>
+    low_acc: Vec<[simd<f64, 4>; 8]>
+    high_acc: Vec<[simd<f64, 4>; 8]>
+    bid: Vec<u8>
+    bdepth: Vec<f32>
+    bscale: Vec<f32>
+    row_unif: Vec<u8>
+    lift: Vec<f64>
+    steep: Vec<f64>
+    rough: Vec<f64>
+    pos_mask: Vec<u32>
+    neg_mask: Vec<u32>
+    need_y: Vec<u32>
+    active: Vec<u8>
+    cached: Vec<u8>
+    need_low: Vec<u8>
+    need_high: Vec<u8>
+    ml: Vec<u8>
+    mh: Vec<u8>
+    slots: Vec<u16>
+    is_edge: Vec<u8>
+    /// Pre-wrapped octave-major coordinate arrays (`oct * MAX_DIM + k`) avoiding 16 KiB stack frames and copies.
+    mx: Vec<f64>
+    mz: Vec<f64>
+    ax: Vec<f64>
+    cz: Vec<f64>
+    /// Per-column exact level masks populated by `Ground.prepare_rect_exact` for village/outpost footings.
+    pub exact_col: Vec<u32>
+}
+
+pub fn Scratch.new() -> Scratch {
+    let z = [std.simd.f64x4.splat(0.0); 8]
+    Scratch {
+        low_cur: Vec.filled(MAX_COLS, z), high_cur: Vec.filled(MAX_COLS, z)
+        low_saved: Vec.filled(MAX_COLS * 8, z), high_saved: Vec.filled(MAX_COLS * 8, z)
+        main_parts: Vec.filled(8 * MAX_DIM, z), main_sum: Vec.filled(MAX_DIM, z)
+        falloff: Vec.filled(MAX_COLS, z), tv: Vec.filled(MAX_COLS, z)
+        low_acc: Vec.filled(MAX_COLS, z), high_acc: Vec.filled(MAX_COLS, z)
+        bid: Vec.filled(1369, 0u8), bdepth: Vec.filled(1369, 0.0f32), bscale: Vec.filled(1369, 0.0f32), row_unif: Vec.filled(1369, 0u8)
+        lift: Vec.filled(MAX_COLS, 0.0), steep: Vec.filled(MAX_COLS, 0.0), rough: Vec.filled(MAX_COLS, 0.0)
+        pos_mask: Vec.filled(MAX_COLS, 0u32), neg_mask: Vec.filled(MAX_COLS, 0u32), need_y: Vec.filled(MAX_COLS, 0u32)
+        active: Vec.filled(MAX_COLS, 0u8), cached: Vec.filled(MAX_COLS, 0u8)
+        need_low: Vec.filled(MAX_COLS, 0u8), need_high: Vec.filled(MAX_COLS, 0u8)
+        ml: Vec.filled(MAX_COLS, 0u8), mh: Vec.filled(MAX_COLS, 0u8)
+        slots: Vec.filled(MAX_COLS, 0u16), is_edge: Vec.filled(MAX_COLS, 0u8)
+        mx: Vec.filled(8 * MAX_DIM, 0.0), mz: Vec.filled(8 * MAX_DIM, 0.0)
+        ax: Vec.filled(16 * MAX_DIM, 0.0), cz: Vec.filled(16 * MAX_DIM, 0.0)
+        exact_col: Vec.filled(MAX_COLS, 0u32)
+    }
+}
+
+/// Direct-mapped cache of boundary density columns (exact raw noise before falloff). `cur == 0` disables caching.
+pub struct ColCache { x: Vec<i64>, z: Vec<i64>, gen: Vec<u32>, mask: Vec<u8>, vals: Vec<f64>, pub cur: u32 }
+
+const CACHE_SIZE: u64 = 1024
+
+pub fn ColCache.new(active: bool) -> ColCache {
+    if !active { return ColCache { x: [], z: [], gen: [], mask: [], vals: [], cur: 0 } }
+    ColCache { x: Vec.filled(CACHE_SIZE, 0), z: Vec.filled(CACHE_SIZE, 0), gen: Vec.filled(CACHE_SIZE, 0), mask: Vec.filled(CACHE_SIZE, 0), vals: Vec.filled(CACHE_SIZE * 32, 0.0), cur: 1 }
+}
+
+pub fn ColCache.reset(mut c: ColCache) {
+    if c.cur == 0 { return }
+    c.cur += 1
+    if c.cur == 0 { c.cur = 1; std.slice.fill(mut c.gen, 0) }
+}
+
 /// The noise of one world.
 pub struct Density {
     /// 40 precomputed octaves: `0..16` low, `16..32` high, `32..40` main.
     priv octs: Vec<FastOctave>
-    /// Provable per-level bounds: `[0..192]` for early exit in `main` (`k = 1..6`), `[192..224]` for `|noise|` per level (`y = 0..32`).
+    /// Provable per-level bounds: `[0..192]` for `main` (`k = 1..6`), `[192..704]` for `low` remaining sums (`k = 1..16`), `[704..1216]` for `high` remaining sums (`k = 1..16`).
     priv bounds: Vec<f64>
     pub surface: bloodseed.noise.Octaves
     depth: bloodseed.noise.Octaves
 }
 
 @inline(always)
-fn flat_bound(o: FastOctave, y: u64) -> simd<f64, 4> {
+fn flat_bound(o: FastOctave, y: u64) -> simd<f64, 4> requires y <= 28 {
     let (one, c106, c060) = (std.simd.f64x4.splat(1.0), std.simd.f64x4.splat(1.06), std.simd.f64x4.splat(0.60))
     let (dy, v) = (std.simd.f64x4.load_slice(o.dy, y), std.simd.f64x4.load_slice(o.v, y))
     (one - v) * std.simd.f64x4.max(c106, dy + c060) + v * std.simd.f64x4.max(c106, (one - dy) + c060)
 }
 
 @overflow(wrap)
-fn compute_bounds_into(octs: [FastOctave], mut out: [f64]) requires octs.len() >= 40 && out.len() >= 224 {
+fn compute_bounds_into(octs: [FastOctave], mut out: [f64]) requires octs.len() >= 40 requires out.len() >= 1216 {
     let acc: [simd<f64, 4>; 8] = [std.simd.f64x4.splat(10.001); 8]
     let unflat = std.simd.f64x4.splat(1.10)
     for k in 0..6u64 {
@@ -117,16 +218,17 @@ fn compute_bounds_into(octs: [FastOctave], mut out: [f64]) requires octs.len() >
             std.simd.f64x4.store_slice(acc[grp], mut out, k * 32 + y)
         }
     }
-    let (unflat_10, inv512, slack) = (std.simd.f64x4.splat(1023.0 * 1.10), std.simd.f64x4.splat(1.0 / 512.0), std.simd.f64x4.splat(0.01))
-    for grp in 0..8u64 {
-        let y = grp * 4
-        let (blo, bhi) = (unflat_10, unflat_10)
-        for k in 10..16u64 {
-            let inv_n = std.simd.f64x4.splat(INV_SCALES[k])
-            blo = blo + flat_bound(octs[k], y) * inv_n
-            bhi = bhi + flat_bound(octs[16 + k], y) * inv_n
+    let (inv512, slack) = (std.simd.f64x4.splat(1.0 / 512.0), std.simd.f64x4.splat(0.01))
+    let (blo, bhi): ([simd<f64, 4>; 8], [simd<f64, 4>; 8]) = ([std.simd.f64x4.splat(0.0); 8], [std.simd.f64x4.splat(0.0); 8])
+    for k in 0..16u64 {
+        let inv_n = std.simd.f64x4.splat(INV_SCALES[k])
+        for grp in 0..8u64 {
+            let y = grp * 4
+            blo[grp] = blo[grp] + (if k < 10 { unflat } else { flat_bound(octs[k], y) }) * inv_n
+            bhi[grp] = bhi[grp] + (if k < 10 { unflat } else { flat_bound(octs[16 + k], y) }) * inv_n
+            std.simd.f64x4.store_slice(blo[grp] * inv512 + slack, mut out, 192 + k * 32 + y)
+            std.simd.f64x4.store_slice(bhi[grp] * inv512 + slack, mut out, 704 + k * 32 + y)
         }
-        std.simd.f64x4.store_slice(std.simd.f64x4.max(blo, bhi) * inv512 + slack, mut out, 192 + y)
     }
 }
 
@@ -138,7 +240,7 @@ pub fn Density.new(seed: u64) -> Density {
     for k in 0..16u64 { octs[k].init(mut r, LOW_YB[k], ACROSS * SCALES[k]) }
     for k in 0..16u64 { octs[16 + k].init(mut r, LOW_YB[k], ACROSS * SCALES[k]) }
     for k in 0..8u64 { octs[32 + k].init(mut r, MAIN_YB[k], UP_MAIN * SCALES[k]) }
-    let bounds: Vec<f64> = Vec.filled(224, 0.0)
+    let bounds: Vec<f64> = Vec.filled(1216, 0.0)
     compute_bounds_into(octs, mut bounds)
     let surface = bloodseed.noise.Octaves.new(mut r, 4)
     r.state = (r.state * SKIP_2620.0 + SKIP_2620.1) & bloodseed.noise.LCG_MASK
@@ -158,17 +260,31 @@ pub fn Density.enter(mut d: Density, seed: u64) {
     d.depth.reset(mut r)
 }
 
-/// Precomputed `z` fractions, fades, and lattice indices for the 5 `z`-columns of one octave.
+/// Precomputed `z` fractions, fades, and lattice indices for up to `MAX_DIM` `z`-columns of one octave.
 @derive(Copy)
-priv struct ZRow { dz: [f64; 5], dz1: [f64; 5], w: [f64; 5], kz: [u64; 5] }
+priv struct ZRow { dz: [f64; 33], dz1: [f64; 33], w: [f64; 33], kz: [u64; 33] }
 
-fn ZRow.empty() -> ZRow { ZRow { dz: [0.0; 5], dz1: [0.0; 5], w: [0.0; 5], kz: [0; 5] } }
+fn ZRow.empty() -> ZRow { ZRow { dz: [0.0; 33], dz1: [0.0; 33], w: [0.0; 33], kz: [0; 33] } }
 
 @inline(always) @overflow(wrap)
-fn ZRow.make(zs: [f64; 5], oz: f64) -> ZRow {
+fn ZRow.make(cz: [f64], oct: u64, nz: u64, oz: f64) -> ZRow requires oct < 16 requires nz <= MAX_DIM requires cz.len() >= 16 * MAX_DIM {
     let r = ZRow.empty()
-    for cj in 0..5u64 {
-        let fz = zs[cj] + oz
+    let base = oct * MAX_DIM
+    for cj in 0..nz {
+        let fz = cz[base + cj] + oz
+        let iz = std.f64.floor(fz)
+        let dz = fz - iz
+        r.dz[cj] = dz; r.dz1[cj] = dz - 1.0; r.w[cj] = bloodseed.noise.fade(dz); r.kz[cj] = bloodseed.noise.mod256(iz)
+    }
+    r
+}
+
+@inline(always) @overflow(wrap)
+fn ZRow.make8(mz: [f64], oct: u64, nz: u64, oz: f64) -> ZRow requires oct < 8 requires nz <= MAX_DIM requires mz.len() >= 8 * MAX_DIM {
+    let r = ZRow.empty()
+    let base = oct * MAX_DIM
+    for cj in 0..nz {
+        let fz = mz[base + cj] + oz
         let iz = std.f64.floor(fz)
         let dz = fz - iz
         r.dz[cj] = dz; r.dz1[cj] = dz - 1.0; r.w[cj] = bloodseed.noise.fade(dz); r.kz[cj] = bloodseed.noise.mod256(iz)
@@ -190,70 +306,97 @@ fn fill_tz(mut t: [f64; 32], x: f64, z: f64, x_zero: f64) {
 }
 
 @inline(always) @overflow(wrap)
-fn load_slope4(tbl: [f64; 32], hk: [u8], pp: [u8], j: [u8; 32], y: u64, joff: u64, zoff: u64, dy_lo: simd<f64, 2>, dy_hi: simd<f64, 2>) -> simd<f64, 4> requires hk.len() >= 257 requires pp.len() >= 257 requires y <= 28 requires joff <= 1 requires zoff <= 1 {
-    let (r0, r1) = (std.simd.f64x2.load_slice(tbl, hk[pp[j[y].to_u64() + joff].to_u64() + zoff].to_u64() & 30), std.simd.f64x2.load_slice(tbl, hk[pp[j[y + 1].to_u64() + joff].to_u64() + zoff].to_u64() & 30))
-    let (r2, r3) = (std.simd.f64x2.load_slice(tbl, hk[pp[j[y + 2].to_u64() + joff].to_u64() + zoff].to_u64() & 30), std.simd.f64x2.load_slice(tbl, hk[pp[j[y + 3].to_u64() + joff].to_u64() + zoff].to_u64() & 30))
+fn load_slope4_p(tbl: [f64; 32], hk: [u8], p: [u8; 32], y: u64, dy_lo: simd<f64, 2>, dy_hi: simd<f64, 2>) -> simd<f64, 4> requires hk.len() >= 256 requires y <= 28 {
+    let (r0, r1) = (std.simd.f64x2.load_slice(tbl, hk[p[y].to_u64()].to_u64() & 30), std.simd.f64x2.load_slice(tbl, hk[p[y + 1].to_u64()].to_u64() & 30))
+    let (r2, r3) = (std.simd.f64x2.load_slice(tbl, hk[p[y + 2].to_u64()].to_u64() & 30), std.simd.f64x2.load_slice(tbl, hk[p[y + 3].to_u64()].to_u64() & 30))
     let s01 = std.simd.f64x2.from_array([r0.lane(0), r1.lane(0)]) + std.simd.f64x2.from_array([r0.lane(1), r1.lane(1)]) * dy_lo
     let s23 = std.simd.f64x2.from_array([r2.lane(0), r3.lane(0)]) + std.simd.f64x2.from_array([r2.lane(1), r3.lane(1)]) * dy_hi
     std.simd.f64x4.from_array([s01.lane(0), s01.lane(1), s23.lane(0), s23.lane(1)])
 }
 
-/// Evaluates one 4-level group (`y = 4g..4g+3`) using the four precomputed `x/z` slope tables in `tbls`.
+/// Evaluates one 4-level group (`y = 4g..4g+3`) using precomputed row permutation indices `p00..p11` and `x/z` slope tables.
 @inline(always) @overflow(wrap)
-fn fine_group(o: FastOctave, tbls: [[f64; 32]; 4], pp0: [u8], pp1: [u8], hk: [u8], u: simd<f64, 4>, w: simd<f64, 4>, inv_nv: simd<f64, 4>, y: u64) -> simd<f64, 4> requires pp0.len() >= 257 requires pp1.len() >= 257 requires hk.len() >= 257 requires y <= 28 {
+fn fine_group(
+    o: FastOctave, tbls: [[f64; 32]; 4], p00: [u8; 32], p01: [u8; 32], p10: [u8; 32], p11: [u8; 32],
+    hk0: [u8], hk1: [u8], u: simd<f64, 4>, w: simd<f64, 4>, inv_nv: simd<f64, 4>, y: u64
+) -> simd<f64, 4> requires hk0.len() >= 256 requires hk1.len() >= 256 requires y <= 28 {
     let one2 = std.simd.f64x2.splat(1.0)
     let (dy_lo, dy_hi) = (std.simd.f64x2.load_slice(o.dy, y), std.simd.f64x2.load_slice(o.dy, y + 2))
     let (dy1_lo, dy1_hi) = (dy_lo - one2, dy_hi - one2)
     let v = std.simd.f64x4.load_slice(o.v, y)
-    let x00 = bloodseed.noise.mix4(u, load_slope4(tbls[0], hk, pp0, o.j, y, 0, 0, dy_lo, dy_hi), load_slope4(tbls[1], hk, pp1, o.j, y, 0, 0, dy_lo, dy_hi))
-    let x10 = bloodseed.noise.mix4(u, load_slope4(tbls[0], hk, pp0, o.j, y, 1, 0, dy1_lo, dy1_hi), load_slope4(tbls[1], hk, pp1, o.j, y, 1, 0, dy1_lo, dy1_hi))
-    let x01 = bloodseed.noise.mix4(u, load_slope4(tbls[2], hk, pp0, o.j, y, 0, 1, dy_lo, dy_hi), load_slope4(tbls[3], hk, pp1, o.j, y, 0, 1, dy_lo, dy_hi))
-    let x11 = bloodseed.noise.mix4(u, load_slope4(tbls[2], hk, pp0, o.j, y, 1, 1, dy1_lo, dy1_hi), load_slope4(tbls[3], hk, pp1, o.j, y, 1, 1, dy1_lo, dy1_hi))
+    let x00 = bloodseed.noise.mix4(u, load_slope4_p(tbls[0], hk0, p00, y, dy_lo, dy_hi), load_slope4_p(tbls[1], hk0, p10, y, dy_lo, dy_hi))
+    let x10 = bloodseed.noise.mix4(u, load_slope4_p(tbls[0], hk0, p01, y, dy1_lo, dy1_hi), load_slope4_p(tbls[1], hk0, p11, y, dy1_lo, dy1_hi))
+    let x01 = bloodseed.noise.mix4(u, load_slope4_p(tbls[2], hk1, p00, y, dy_lo, dy_hi), load_slope4_p(tbls[3], hk1, p10, y, dy_lo, dy_hi))
+    let x11 = bloodseed.noise.mix4(u, load_slope4_p(tbls[2], hk1, p01, y, dy1_lo, dy1_hi), load_slope4_p(tbls[3], hk1, p11, y, dy1_lo, dy1_hi))
     bloodseed.noise.mix4(w, bloodseed.noise.mix4(v, x00, x10), bloodseed.noise.mix4(v, x01, x11)) * inv_nv
 }
 
-/// Evaluates uniform-`j` groups of one column in a coarse octave, caching the 8 corner slopes across repeated `j`.
+/// Evaluates uniform-`j` groups across a whole `z`-row, hoisting `o.dy`/`o.v`, `pp0`/`pp1`, and `kz`-cached corner slopes.
 @inline(never) @overflow(wrap)
-fn eval_col_uniform(
-    o: FastOctave, pp0: [u8], pp1: [u8], hk: [u8],
-    dx: f64, dx1: f64, dz: f64, dz1: f64, u: simd<f64, 4>, w: simd<f64, 4>, inv_nv: simd<f64, 4>,
-    uni_mask: u64, add: bool, mut out: [simd<f64, 4>; 8]
-) requires pp0.len() >= 257 requires pp1.len() >= 257 requires hk.len() >= 257 {
+fn eval_uniform_row(
+    o: FastOctave, pp0: [u8], pp1: [u8], dx: f64, dx1: f64, u: simd<f64, 4>,
+    zr: ZRow, nz: u64, inv_nv: simd<f64, 4>, uni_row: u64, masks: [u8], add: bool,
+    mut out: [[simd<f64, 4>; 8]]
+) requires pp0.len() >= 257 requires pp1.len() >= 257 requires nz <= MAX_DIM requires masks.len() >= nz requires out.len() >= nz {
     let (one, zero) = (std.simd.f64x4.splat(1.0), std.simd.f64x4.splat(0.0))
-    let c: [simd<f64, 4>; 16] = [zero; 16]
-    let cached_j: u64 = 999
-    let uni = uni_mask
+    let uni = uni_row
     while uni != 0 {
         let g = uni.trailing_zeros()
         uni &= uni - 1
+        let gbit = (1u64 << g).to_u8()
         let y = g * 4
         let j = o.j[y].to_u64()
-        if j != cached_j {
-            cached_j = j
-            let base: [u64; 4] = [pp0[j].to_u64(), pp1[j].to_u64(), pp0[j + 1].to_u64(), pp1[j + 1].to_u64()]
-            for i in 0..8u64 {
-                let h = (hk[base[i & 3] + (i >> 2)].to_u64() >> 1) & 15
-                let (x, z) = (if i & 1 == 0 { dx } else { dx1 }, if i < 4 { dz } else { dz1 })
-                c[i] = std.simd.f64x4.splat(bloodseed.noise.SLOPES_X[h] * x + bloodseed.noise.SLOPES_Z[h] * z)
-                c[8 + i] = std.simd.f64x4.splat(bloodseed.noise.SLOPES_Y[h])
-            }
-        }
+        let (b0, b1, b2, b3) = (pp0[j].to_u64(), pp1[j].to_u64(), pp0[j + 1].to_u64(), pp1[j + 1].to_u64())
         let dy = std.simd.f64x4.load_slice(o.dy, y)
         let (dy1, v) = (dy - one, std.simd.f64x4.load_slice(o.v, y))
-        let low = bloodseed.noise.mix4(v, bloodseed.noise.mix4(u, c[0] + c[8] * dy, c[1] + c[9] * dy), bloodseed.noise.mix4(u, c[2] + c[10] * dy1, c[3] + c[11] * dy1))
-        let high = bloodseed.noise.mix4(v, bloodseed.noise.mix4(u, c[4] + c[12] * dy, c[5] + c[13] * dy), bloodseed.noise.mix4(u, c[6] + c[14] * dy1, c[7] + c[15] * dy1))
-        let term = bloodseed.noise.mix4(w, low, high) * inv_nv
-        out[g] = if add { out[g] + term } else { term }
+        let cur_kz: u64 = 999
+        let (vsx0, vsx1, vsz0, vsz1) = (zero, zero, zero, zero)
+        let (sy0, sy1, sy2, sy3, sy4, sy5, sy6, sy7) = (zero, zero, zero, zero, zero, zero, zero, zero)
+        for cj in 0..nz {
+            if (masks[cj] & gbit) == 0 { continue }
+            let kz = zr.kz[cj] & 255
+            if kz != cur_kz {
+                cur_kz = kz
+                let h0 = (o.h[kz + b0].to_u64() >> 1) & 15; let h1 = (o.h[kz + b1].to_u64() >> 1) & 15
+                let h2 = (o.h[kz + b2].to_u64() >> 1) & 15; let h3 = (o.h[kz + b3].to_u64() >> 1) & 15
+                let h4 = (o.h[kz + b0 + 1].to_u64() >> 1) & 15; let h5 = (o.h[kz + b1 + 1].to_u64() >> 1) & 15
+                let h6 = (o.h[kz + b2 + 1].to_u64() >> 1) & 15; let h7 = (o.h[kz + b3 + 1].to_u64() >> 1) & 15
+                vsx0 = std.simd.f64x4.from_array([bloodseed.noise.SLOPES_X[h0] * dx, bloodseed.noise.SLOPES_X[h1] * dx1, bloodseed.noise.SLOPES_X[h2] * dx, bloodseed.noise.SLOPES_X[h3] * dx1])
+                vsx1 = std.simd.f64x4.from_array([bloodseed.noise.SLOPES_X[h4] * dx, bloodseed.noise.SLOPES_X[h5] * dx1, bloodseed.noise.SLOPES_X[h6] * dx, bloodseed.noise.SLOPES_X[h7] * dx1])
+                vsz0 = std.simd.f64x4.from_array([bloodseed.noise.SLOPES_Z[h0], bloodseed.noise.SLOPES_Z[h1], bloodseed.noise.SLOPES_Z[h2], bloodseed.noise.SLOPES_Z[h3]])
+                vsz1 = std.simd.f64x4.from_array([bloodseed.noise.SLOPES_Z[h4], bloodseed.noise.SLOPES_Z[h5], bloodseed.noise.SLOPES_Z[h6], bloodseed.noise.SLOPES_Z[h7]])
+                sy0 = std.simd.f64x4.splat(bloodseed.noise.SLOPES_Y[h0]) * dy
+                sy1 = std.simd.f64x4.splat(bloodseed.noise.SLOPES_Y[h1]) * dy
+                sy2 = std.simd.f64x4.splat(bloodseed.noise.SLOPES_Y[h2]) * dy1
+                sy3 = std.simd.f64x4.splat(bloodseed.noise.SLOPES_Y[h3]) * dy1
+                sy4 = std.simd.f64x4.splat(bloodseed.noise.SLOPES_Y[h4]) * dy
+                sy5 = std.simd.f64x4.splat(bloodseed.noise.SLOPES_Y[h5]) * dy
+                sy6 = std.simd.f64x4.splat(bloodseed.noise.SLOPES_Y[h6]) * dy1
+                sy7 = std.simd.f64x4.splat(bloodseed.noise.SLOPES_Y[h7]) * dy1
+            }
+            let c0 = vsx0 + vsz0 * std.simd.f64x4.splat(zr.dz[cj])
+            let c1 = vsx1 + vsz1 * std.simd.f64x4.splat(zr.dz1[cj])
+            let w = std.simd.f64x4.splat(zr.w[cj])
+            let low = bloodseed.noise.mix4(v,
+                bloodseed.noise.mix4(u, std.simd.f64x4.splat(c0.lane(0)) + sy0, std.simd.f64x4.splat(c0.lane(1)) + sy1),
+                bloodseed.noise.mix4(u, std.simd.f64x4.splat(c0.lane(2)) + sy2, std.simd.f64x4.splat(c0.lane(3)) + sy3))
+            let high = bloodseed.noise.mix4(v,
+                bloodseed.noise.mix4(u, std.simd.f64x4.splat(c1.lane(0)) + sy4, std.simd.f64x4.splat(c1.lane(1)) + sy5),
+                bloodseed.noise.mix4(u, std.simd.f64x4.splat(c1.lane(2)) + sy6, std.simd.f64x4.splat(c1.lane(3)) + sy7))
+            let term = bloodseed.noise.mix4(w, low, high) * inv_nv
+            out[cj][g] = if add { out[cj][g] + term } else { term }
+        }
     }
 }
 
-/// Evaluates one octave across the 5 `z`-columns of one `x`-row, accumulating when `add` is true and storing otherwise.
+/// Evaluates one octave across `nz` `z`-columns of one `x`-row, accumulating when `add` is true and storing otherwise.
 @inline(always) @overflow(wrap)
 fn eval_octave_row(
-    o: FastOctave, x_coord: f64, zr: ZRow, inv_nv: simd<f64, 4>, masks: [u8], add: bool,
+    o: FastOctave, x_coord: f64, zr: ZRow, nz: u64, inv_nv: simd<f64, 4>, masks: [u8], add: bool,
     mut tbls: [[f64; 32]; 4], mut out: [[simd<f64, 4>; 8]]
-) requires masks.len() >= 5 requires out.len() >= 5 {
-    let row_mask = masks[0] | masks[1] | masks[2] | masks[3] | masks[4]
+) requires masks.len() >= nz requires out.len() >= nz requires nz <= MAX_DIM {
+    let row_mask: u8 = 0
+    for cj in 0..nz { row_mask |= masks[cj] }
     if row_mask == 0 { return }
     let u_mask = o.uniform
     let fx = x_coord + o.x
@@ -263,74 +406,294 @@ fn eval_octave_row(
     let ii = bloodseed.noise.mod256(ix)
     let (pi0, pi1) = (o.p[ii].to_u64(), o.p[ii + 1].to_u64())
     let (pp0, pp1) = (o.p[pi0..pi0 + 257], o.p[pi1..pi1 + 257])
-    if (row_mask & ~u_mask) != 0 {
+    let uni_row = (row_mask & u_mask).to_u64()
+    if uni_row != 0 { eval_uniform_row(o, pp0, pp1, dx, dx1, u, zr, nz, inv_nv, uni_row, masks, add, mut out) }
+    let nonuni_row = (row_mask & ~u_mask).to_u64()
+    if nonuni_row != 0 {
         fill_tx(mut tbls[0], dx, 0.0); fill_tx(mut tbls[1], dx1, 0.0); fill_tx(mut tbls[2], dx, -0.0); fill_tx(mut tbls[3], dx1, -0.0)
-    }
-    for cj in 0..5u64 {
-        let m = masks[cj]
-        if m == 0 { continue }
-        let (dz, dz1, w, kz) = (zr.dz[cj], zr.dz1[cj], std.simd.f64x4.splat(zr.w[cj]), zr.kz[cj])
-        let hk = o.h[kz..kz + 257]
-        let uni = (m & u_mask).to_u64()
-        if uni != 0 { eval_col_uniform(o, pp0, pp1, hk, dx, dx1, dz, dz1, u, w, inv_nv, uni, add, mut out[cj]) }
-        let rem = (m & ~u_mask).to_u64()
-        if rem != 0 {
+        let (p00, p01, p10, p11): ([u8; 32], [u8; 32], [u8; 32], [u8; 32]) = ([0; 32], [0; 32], [0; 32], [0; 32])
+        let nu = nonuni_row
+        while nu != 0 {
+            let g = nu.trailing_zeros()
+            nu &= nu - 1
+            let y = g * 4
+            for l in 0..4u64 {
+                let j = o.j[y + l].to_u64()
+                p00[y + l] = pp0[j]; p01[y + l] = pp0[j + 1]
+                p10[y + l] = pp1[j]; p11[y + l] = pp1[j + 1]
+            }
+        }
+        for cj in 0..nz {
+            let rem = (masks[cj] & ~u_mask).to_u64()
+            if rem == 0 { continue }
+            let (dz, dz1, w, kz) = (zr.dz[cj], zr.dz1[cj], std.simd.f64x4.splat(zr.w[cj]), zr.kz[cj] & 255)
+            let (hk0, hk1) = (o.h[kz..kz + 256], o.h[kz + 1..kz + 257])
             fill_tz(mut tbls[0], dx, dz, 0.0); fill_tz(mut tbls[1], dx1, dz, -0.0); fill_tz(mut tbls[2], dx, dz1, 0.0); fill_tz(mut tbls[3], dx1, dz1, -0.0)
             while rem != 0 {
                 let g = rem.trailing_zeros()
                 rem &= rem - 1
-                let term = fine_group(o, tbls, pp0, pp1, hk, u, w, inv_nv, g * 4)
+                let term = fine_group(o, tbls, p00, p01, p10, p11, hk0, hk1, u, w, inv_nv, g * 4)
                 out[cj][g] = if add { out[cj][g] + term } else { term }
             }
         }
     }
 }
 
-/// Evaluates all 16 octaves of `low` or `high` across all 25 columns of a chunk, octave-outer.
+/// Evaluates octaves `0..count` of `low` or `high` across all `nx * nz` columns, octave-outer.
 @inline(never) @overflow(wrap)
-fn eval_chunk_octs(
-    octs: [FastOctave], ax: [[f64; 16]; 5], cz: [[f64; 16]; 5], masks: [u8; 25], mut acc: [[simd<f64, 4>; 8]; 25]
-) requires octs.len() >= 16 {
+fn eval_rect_octs_range(
+    octs: [FastOctave], count: u64, nx: u64, nz: u64, ax: [f64], cz: [f64],
+    masks: [u8], mut acc: [[simd<f64, 4>; 8]]
+) requires octs.len() >= count requires count <= 16 requires nx <= MAX_DIM requires nz <= MAX_DIM requires ax.len() >= 16 * MAX_DIM requires cz.len() >= 16 * MAX_DIM requires masks.len() >= nx * nz requires acc.len() >= nx * nz {
     let tbls: [[f64; 32]; 4] = [T_INIT; 4]
-    for oct in 0..16u64 {
-        let zr = ZRow.make([cz[0][oct], cz[1][oct], cz[2][oct], cz[3][oct], cz[4][oct]], octs[oct].z)
+    for oct in 0..count {
+        let zr = ZRow.make(cz, oct, nz, octs[oct].z)
         let inv_nv = std.simd.f64x4.splat(INV_SCALES[oct])
-        for ci in 0..5u64 {
-            let row = ci * 5
-            eval_octave_row(octs[oct], ax[ci][oct], zr, inv_nv, masks[row..row + 5], true, mut tbls, mut acc[row..row + 5])
+        let abase = oct * MAX_DIM
+        for ci in 0..nx {
+            let row = ci * nz
+            eval_octave_row(octs[oct], ax[abase + ci], zr, nz, inv_nv, masks[row..row + nz], true, mut tbls, mut acc[row..row + nz])
         }
     }
 }
 
-/// Evaluates `main` noise coarse-to-fine for all 25 columns on `init_active`, writing `tv`, `need_low`, and `need_high`.
+/// Evaluates one octave `oct` across all `nx * nz` columns into `dst[0..nx*nz]` (overwriting active groups).
 @inline(never) @overflow(wrap)
-fn eval_main_chunk(
-    octs: [FastOctave], thresh: [f64], mx: [[f64; 8]; 5], mz: [[f64; 8]; 5], init_active: [u8; 25],
-    mut tv: [[simd<f64, 4>; 8]; 25], mut need_low: [u8; 25], mut need_high: [u8; 25]
-) -> (u8, u8) requires octs.len() >= 8 requires thresh.len() >= 192 {
+fn eval_one_oct_rect(
+    o: FastOctave, oct: u64, nx: u64, nz: u64, ax: [f64], cz: [f64], masks: [u8],
+    mut dst: [[simd<f64, 4>; 8]]
+) requires oct < 16 requires nx <= MAX_DIM requires nz <= MAX_DIM requires ax.len() >= 16 * MAX_DIM requires cz.len() >= 16 * MAX_DIM requires masks.len() >= nx * nz requires dst.len() >= nx * nz {
+    let tbls: [[f64; 32]; 4] = [T_INIT; 4]
+    let zr = ZRow.make(cz, oct, nz, o.z)
+    let inv_nv = std.simd.f64x4.splat(INV_SCALES[oct])
+    let abase = oct * MAX_DIM
+    for ci in 0..nx {
+        let row = ci * nz
+        eval_octave_row(o, ax[abase + ci], zr, nz, inv_nv, masks[row..row + nz], false, mut tbls, mut dst[row..row + nz])
+    }
+}
+
+/// Updates running coarse partial sums, stores active groups contiguously per `(col, grp)` into `low_saved`/`high_saved`, and updates provable masks.
+@inline(never) @overflow(wrap)
+fn prune_coarse_step(
+    ncols: u64, oct_j: u64, first_oct: bool, b_lo: [f64], b_hi: [f64],
+    active: [u8], ml: [u8], mh: [u8],
+    low_cur: [[simd<f64, 4>; 8]], high_cur: [[simd<f64, 4>; 8]],
+    tv: [[simd<f64, 4>; 8]], falloff: [[simd<f64, 4>; 8]],
+    mut low_acc: [[simd<f64, 4>; 8]], mut high_acc: [[simd<f64, 4>; 8]],
+    mut low_saved: [[simd<f64, 4>; 8]], mut high_saved: [[simd<f64, 4>; 8]],
+    mut pos_mask: [u32], mut neg_mask: [u32]
+) requires oct_j < COARSE_N requires b_lo.len() >= 32 requires b_hi.len() >= 32 requires active.len() >= ncols requires ml.len() >= ncols requires mh.len() >= ncols requires low_cur.len() >= ncols requires high_cur.len() >= ncols requires tv.len() >= ncols requires falloff.len() >= ncols requires low_acc.len() >= ncols requires high_acc.len() >= ncols requires low_saved.len() >= ncols * 8 requires high_saved.len() >= ncols * 8 requires pos_mask.len() >= ncols requires neg_mask.len() >= ncols {
+    let (zero, one, inv512) = (std.simd.f64x4.splat(0.0), std.simd.f64x4.splat(1.0), std.simd.f64x4.splat(1.0 / 512.0))
+    let top_extra = std.simd.f64x4.from_array([0.0, 0.0, 4.99, 19.99])
+    for col in 0..ncols {
+        let (m_act, m_lo, m_hi) = (active[col].to_u64(), ml[col], mh[col])
+        if m_act == 0 { continue }
+        let (pm, nm, c8) = (pos_mask[col], neg_mask[col], col * 8)
+        while m_act != 0 {
+            let grp = m_act.trailing_zeros()
+            m_act &= m_act - 1
+            let gbit = (1u64 << grp).to_u8()
+            let y = grp * 4
+            let la_ps = zero
+            if (m_lo & gbit) != 0 {
+                let p = low_cur[col][grp]
+                low_saved[c8 + grp][oct_j] = p
+                let s = if first_oct { p } else { low_acc[col][grp] + p }
+                low_acc[col][grp] = s
+                la_ps = s * inv512
+            }
+            let hb_ps = zero
+            if (m_hi & gbit) != 0 {
+                let p = high_cur[col][grp]
+                high_saved[c8 + grp][oct_j] = p
+                let s = if first_oct { p } else { high_acc[col][grp] + p }
+                high_acc[col][grp] = s
+                hb_ps = s * inv512
+            }
+            let t = tv[col][grp]
+            let est = std.simd.f64x4.select(t < zero, la_ps, std.simd.f64x4.select(t > one, hb_ps, la_ps + t * (hb_ps - la_ps))) + falloff[col][grp]
+            let (rl, rh) = (std.simd.f64x4.load_slice(b_lo, y), std.simd.f64x4.load_slice(b_hi, y))
+            let err = std.simd.f64x4.select(t < zero, rl, std.simd.f64x4.select(t > one, rh, std.simd.f64x4.max(rl, rh)))
+            let extra = if grp < 7 { zero } else { top_extra }
+            pm |= (est > err).bitmask() << y.to_u32()
+            nm |= (est < extra - err).bitmask() << y.to_u32()
+        }
+        pos_mask[col] = pm & 0x1fff_ffffu32; neg_mask[col] = nm
+    }
+}
+
+/// Adds saved coarse octaves `COARSE_END..16` in exact Java order from contiguous 256-byte per-group blocks onto `acc[0..ncols]`.
+@inline(never) @overflow(wrap)
+fn add_coarse_parts(ncols: u64, masks: [u8], saved: [[simd<f64, 4>; 8]], mut acc: [[simd<f64, 4>; 8]]) requires masks.len() >= ncols requires acc.len() >= ncols requires saved.len() >= ncols * 8 {
+    for col in 0..ncols {
+        let (m, c8) = (masks[col].to_u64(), col * 8)
+        while m != 0 {
+            let grp = m.trailing_zeros()
+            m &= m - 1
+            let sv = saved[c8 + grp]
+            acc[col][grp] = (((((((acc[col][grp] + sv[0]) + sv[1]) + sv[2]) + sv[3]) + sv[4]) + sv[5]) + sv[6]) + sv[7]
+        }
+    }
+}
+
+/// Zeroes only surviving groups in `low_acc`/`high_acc` before running fine octaves `0..COARSE_END`.
+@inline(never) @overflow(wrap)
+fn zero_active_acc(ncols: u64, ml: [u8], mh: [u8], mut low_acc: [[simd<f64, 4>; 8]], mut high_acc: [[simd<f64, 4>; 8]]) requires ml.len() >= ncols requires mh.len() >= ncols requires low_acc.len() >= ncols requires high_acc.len() >= ncols {
+    let zero = std.simd.f64x4.splat(0.0)
+    for col in 0..ncols {
+        let (m_lo, m_hi) = (ml[col].to_u64(), mh[col].to_u64())
+        while m_lo != 0 { let g = m_lo.trailing_zeros(); m_lo &= m_lo - 1; low_acc[col][g] = zero }
+        while m_hi != 0 { let g = m_hi.trailing_zeros(); m_hi &= m_hi - 1; high_acc[col][g] = zero }
+    }
+}
+
+/// Intersects `need_low`/`need_high` with surviving `active` groups, returning `(any_low, any_high)`.
+@inline(never) @overflow(wrap)
+fn mask_need(ncols: u64, active: [u8], need_low: [u8], need_high: [u8], mut ml: [u8], mut mh: [u8]) -> (u8, u8) requires active.len() >= ncols requires need_low.len() >= ncols requires need_high.len() >= ncols requires ml.len() >= ncols requires mh.len() >= ncols {
+    let (any_low, any_high): (u8, u8) = (0, 0)
+    for col in 0..ncols {
+        let a = active[col]
+        let nl = need_low[col] & a
+        let nh = need_high[col] & a
+        ml[col] = nl; mh[col] = nh
+        any_low |= nl; any_high |= nh
+    }
+    (any_low, any_high)
+}
+
+/// Writes final column densities (or settled `+/-10.0` signs) into `out[0..ncols * LEVELS]`, updating `cache` for exact boundary groups.
+@inline(never) @overflow(wrap)
+fn write_rect_out(
+    x: i64, z: i64, nx: u64, nz: u64, use_cache: bool, cur_gen: u32,
+    active: [u8], cached: [u8], pos_mask: [u32], slots: [u16], is_edge: [u8],
+    low_acc: [[simd<f64, 4>; 8]], high_acc: [[simd<f64, 4>; 8]],
+    tv: [[simd<f64, 4>; 8]], falloff: [[simd<f64, 4>; 8]],
+    mut cx_arr: [i64], mut cz_arr: [i64], mut cgen: [u32], mut cmask: [u8], mut cvals: [f64],
+    mut out: [f64]
+) requires nx <= MAX_DIM requires nz <= MAX_DIM requires active.len() >= nx * nz requires cached.len() >= nx * nz requires pos_mask.len() >= nx * nz requires slots.len() >= nx * nz requires is_edge.len() >= nx * nz requires low_acc.len() >= nx * nz requires high_acc.len() >= nx * nz requires tv.len() >= nx * nz requires falloff.len() >= nx * nz requires out.len() >= nx * nz * LEVELS {
+    let (zero, one, inv512) = (std.simd.f64x4.splat(0.0), std.simd.f64x4.splat(1.0), std.simd.f64x4.splat(1.0 / 512.0))
+    let can_cache = use_cache && cgen.len() >= CACHE_SIZE && cx_arr.len() >= CACHE_SIZE && cz_arr.len() >= CACHE_SIZE && cmask.len() >= CACHE_SIZE && cvals.len() >= CACHE_SIZE * 32
+    let ncols = nx * nz
+    for ci in 0..nx {
+        let gx = x + ci.to_i64()
+        let row = ci * nz
+        for cj in 0..nz {
+            let col = row + cj
+            if col >= ncols { break }
+            let base = col * LEVELS
+            if base + LEVELS > out.len() { break }
+            let (ev, ch, pm) = (active[col], cached[col], pos_mask[col])
+            let edge = can_cache && is_edge[col] != 0
+            let s = (slots[col].to_u64()) & (CACHE_SIZE - 1)
+            if edge && ev != 0 {
+                let gz = z + cj.to_i64()
+                if cgen[s] == cur_gen && cx_arr[s] == gx && cz_arr[s] == gz {
+                    cmask[s] |= ev
+                } else {
+                    cx_arr[s] = gx; cz_arr[s] = gz; cgen[s] = cur_gen; cmask[s] = ev
+                }
+            }
+            for grp in 0..8u64 {
+                let bit = (1u64 << grp).to_u8()
+                let val = if (ev & bit) != 0 {
+                    let (la, hb, t) = (low_acc[col][grp] * inv512, high_acc[col][grp] * inv512, tv[col][grp])
+                    let n = std.simd.f64x4.select(t < zero, la, std.simd.f64x4.select(t > one, hb, la + t * (hb - la)))
+                    if edge { std.simd.f64x4.store_slice(n, mut cvals, s * 32 + grp * 4) }
+                    n + falloff[col][grp]
+                } else if can_cache && (ch & bit) != 0 {
+                    std.simd.f64x4.load_slice(cvals, s * 32 + grp * 4) + falloff[col][grp]
+                } else {
+                    let bits = (pm >> (grp * 4).to_u32()) & 15u32
+                    std.simd.f64x4.from_array([
+                        if (bits & 1) != 0 { 10.0 } else { -10.0 },
+                        if (bits & 2) != 0 { 10.0 } else { -10.0 },
+                        if (bits & 4) != 0 { 10.0 } else { -10.0 },
+                        if (bits & 8) != 0 { 10.0 } else { -10.0 },
+                    ])
+                }
+                std.simd.f64x4.store_slice(val, mut out, base + grp * 4)
+            }
+            if (((ev | ch) >> 7) & 1) != 0 {
+                for y in 29..32u64 { out[base + y] = bloodseed.noise.mix_inside(-10.0, out[base + y], (32.0 - y.to_f64()) / 3.0) }
+            }
+            out[base + 32] = -10.0
+        }
+    }
+}
+
+/// Marks active 4-level groups for all `nx * nz` columns from per-column provable positive and negative masks.
+/// A 4x8x4 cell is settled iff all 8 corners are provably positive or all 8 are provably negative.
+@inline(never) @overflow(wrap)
+fn settle_cells_rect(
+    nx: u64, nz: u64, pos_mask: [u32], neg_mask: [u32], has_exact: bool, exact_col: [u32], cached: [u8],
+    mut need_y: [u32], mut active: [u8]
+) -> u8 requires nx >= 2 requires nz >= 2 requires pos_mask.len() >= nx * nz requires neg_mask.len() >= nx * nz requires (!has_exact || exact_col.len() >= nx * nz) requires cached.len() >= nx * nz requires need_y.len() >= nx * nz requires active.len() >= nx * nz {
+    let ncols = nx * nz
+    if has_exact {
+        for col in 0..ncols { need_y[col] = exact_col[col] }
+    } else {
+        for col in 0..ncols { need_y[col] = 0u32 }
+    }
+    for ci in 0..nx - 1 {
+        let r0 = ci * nz
+        let r1 = r0 + nz
+        if r1 + nz > ncols { break }
+        for cj in 0..nz - 1 {
+            let (c00, c01, c10, c11) = (r0 + cj, r0 + cj + 1, r1 + cj, r1 + cj + 1)
+            let p4 = pos_mask[c00] & pos_mask[c01] & pos_mask[c10] & pos_mask[c11]
+            let n4 = neg_mask[c00] & neg_mask[c01] & neg_mask[c10] & neg_mask[c11]
+            let cn = ~((p4 & (p4 >> 1)) | (n4 & ((n4 >> 1) | 0x8000_0000u32)))
+            let cy = cn | (cn << 1)
+            need_y[c00] |= cy; need_y[c01] |= cy; need_y[c10] |= cy; need_y[c11] |= cy
+        }
+    }
+    let any_active: u8 = 0
+    for col in 0..ncols {
+        let (ny, m): (u32, u8) = (need_y[col], 0)
+        for grp in 0..8u64 { if ((ny >> (grp * 4).to_u32()) & 15u32) != 0 { m |= (1u64 << grp).to_u8() } }
+        let ev = m & ~cached[col]
+        active[col] = ev; any_active |= ev
+    }
+    any_active
+}
+
+/// Evaluates `main` noise coarse-to-fine for all `nx * nz` columns on `init_active`, writing `tv`, `need_low`, and `need_high`.
+@inline(never) @overflow(wrap)
+fn eval_main_rect(
+    octs: [FastOctave], thresh: [f64], nx: u64, nz: u64, mx: [f64], mz: [f64], init_active: [u8],
+    mut parts: [[simd<f64, 4>; 8]], mut msum: [[simd<f64, 4>; 8]], mut tv: [[simd<f64, 4>; 8]], mut need_low: [u8], mut need_high: [u8]
+) -> (u8, u8) requires octs.len() >= 8 requires thresh.len() >= 192 requires nx <= MAX_DIM requires nz <= MAX_DIM requires mx.len() >= 8 * MAX_DIM requires mz.len() >= 8 * MAX_DIM requires init_active.len() >= nx * nz requires parts.len() >= 8 * MAX_DIM requires msum.len() >= MAX_DIM requires tv.len() >= nx * nz requires need_low.len() >= nx * nz requires need_high.len() >= nx * nz {
     let (zero, one, neg1, two) = (std.simd.f64x4.splat(0.0), std.simd.f64x4.splat(1.0), std.simd.f64x4.splat(-1.0), std.simd.f64x4.splat(2.0))
     let (ten, half) = (std.simd.f64x4.splat(10.0), std.simd.f64x4.splat(0.5))
     let tbls: [[f64; 32]; 4] = [T_INIT; 4]
     let mz_z: [ZRow; 8] = [ZRow.empty(); 8]
-    for k in 0..8u64 { mz_z[k] = ZRow.make([mz[0][k], mz[1][k], mz[2][k], mz[3][k], mz[4][k]], octs[k].z) }
+    for k in 0..8u64 { mz_z[k] = ZRow.make8(mz, k, nz, octs[k].z) }
 
     let (any_low, any_high): (u8, u8) = (0, 0)
-    let msum: [[simd<f64, 4>; 8]; 5] = [[zero; 8]; 5]
-    let parts: [[[simd<f64, 4>; 8]; 5]; 8] = [[[zero; 8]; 5]; 8]
-    for ci in 0..5u64 {
-        let row = ci * 5
-        let active: [u8; 5] = [init_active[row], init_active[row + 1], init_active[row + 2], init_active[row + 3], init_active[row + 4]]
+    let active: [u8; 33] = [0; 33]
+    for ci in 0..nx {
+        let row = ci * nz
+        let row_any: u8 = 0
+        for cj in 0..nz { let a = init_active[row + cj]; active[cj] = a; row_any |= a }
+        if row_any == 0 {
+            for cj in 0..nz { need_low[row + cj] = 0; need_high[row + cj] = 0 }
+            continue
+        }
         let k: u64 = 8
         while k > 0 {
-            if (active[0] | active[1] | active[2] | active[3] | active[4]) == 0 { break }
+            let rem_any: u8 = 0
+            for cj in 0..nz { rem_any |= active[cj] }
+            if rem_any == 0 { break }
             k -= 1
-            eval_octave_row(octs[k], mx[ci][k], mz_z[k], std.simd.f64x4.splat(INV_SCALES[k]), active, false, mut tbls, mut parts[k])
-            for cj in 0..5u64 {
+            let p_off = k * MAX_DIM
+            eval_octave_row(octs[k], mx[p_off + ci], mz_z[k], nz, std.simd.f64x4.splat(INV_SCALES[k]), active[0..nz], false, mut tbls, mut parts[p_off..p_off + nz])
+            for cj in 0..nz {
                 let (act, m) = (active[cj], active[cj].to_u64())
                 while m != 0 {
                     let g = m.trailing_zeros()
                     m &= m - 1
-                    let s = if k == 7 { parts[k][cj][g] } else { msum[cj][g] + parts[k][cj][g] }
+                    let s = if k == 7 { parts[p_off + cj][g] } else { msum[cj][g] + parts[p_off + cj][g] }
                     msum[cj][g] = s
                     if k > 0 && k < 7 {
                         let thr = std.simd.f64x4.load_slice(thresh, (k - 1) * 32 + g * 4)
@@ -340,7 +703,7 @@ fn eval_main_chunk(
                 active[cj] = act
             }
         }
-        for cj in 0..5u64 {
+        for cj in 0..nz {
             let col = row + cj
             let (want, act, nl, nh): (u64, u8, u8, u8) = (init_active[col].to_u64(), active[cj], 0, 0)
             while want != 0 {
@@ -349,7 +712,7 @@ fn eval_main_chunk(
                 let t = if ((act >> grp.to_u8()) & 1) == 0 {
                     std.simd.f64x4.select(msum[cj][grp] < zero, neg1, two)
                 } else {
-                    let m = (((((((zero + parts[0][cj][grp]) + parts[1][cj][grp]) + parts[2][cj][grp]) + parts[3][cj][grp]) + parts[4][cj][grp]) + parts[5][cj][grp]) + parts[6][cj][grp]) + parts[7][cj][grp]
+                    let m = (((((((zero + parts[cj][grp]) + parts[MAX_DIM + cj][grp]) + parts[2 * MAX_DIM + cj][grp]) + parts[3 * MAX_DIM + cj][grp]) + parts[4 * MAX_DIM + cj][grp]) + parts[5 * MAX_DIM + cj][grp]) + parts[6 * MAX_DIM + cj][grp]) + parts[7 * MAX_DIM + cj][grp]
                     (m / ten + one) * half
                 }
                 tv[col][grp] = t
@@ -363,174 +726,224 @@ fn eval_main_chunk(
     (any_low, any_high)
 }
 
+const B_STRIDE: u64 = 37
+
 @inline(always) @overflow(wrap)
-fn smooth_biome_cell(bdepth: [f32; 81], bscale: [f32; 81], ci: u64, cj: u64) -> (f64, f64) {
+fn smooth_biome_cell_rect(bdepth: [f32], bscale: [f32], ci: u64, cj: u64) -> (f64, f64) requires ci < MAX_DIM requires cj < MAX_DIM requires bdepth.len() >= 1369 requires bscale.len() >= 1369 {
     let (scale, depth, all): (f32, f32, f32) = (0.0, 0.0, 0.0)
-    let here = bdepth[(cj + 2) * 9 + (ci + 2)]
-    for a in 0..5u64 { for b in 0..5u64 {
-        let idx = (cj + b) * 9 + (ci + a)
-        let cd = bdepth[idx]
-        let w = (if cd > here { 0.5f32 } else { 1.0f32 }) * NEAR[b][a] / (cd + 2.0)
-        scale += bscale[idx] * w; depth += cd * w; all += w
-    } }
+    let here = bdepth[(cj + 2) * B_STRIDE + (ci + 2)]
+    for a in 0..5u64 {
+        for b in 0..5u64 {
+            let idx = (cj + b) * B_STRIDE + (ci + a)
+            let cd = bdepth[idx]
+            let w = (if cd > here { 0.5f32 } else { 1.0f32 }) * NEAR[b][a] / (cd + 2.0)
+            scale += bscale[idx] * w; depth += cd * w; all += w
+        }
+    }
     ((depth / all * 0.5 - 0.125).to_f64() * 0.265625, 96.0 / (scale / all * 0.9 + 0.1).to_f64())
 }
 
-@inline(always)
-fn wrap_scales(v: f64, mut dst: [f64]) requires dst.len() <= 16 {
-    let (bv, s) = (std.simd.f64x4.splat(v), 0u64)
-    while s + 4 <= dst.len() {
-        std.simd.f64x4.store_slice(bloodseed.noise.wrap4(bv * std.simd.f64x4.load_slice(SCALES, s)), mut dst, s)
-        s += 4
+/// Fills smoothed `(lift, steep)` for all `nx * nz` columns, using compile-time values on uniform 5x5 biome cells.
+@inline(never) @overflow(wrap)
+fn prepare_biome_rect(
+    cells: [u16], sw: u64, gx0: u64, gz0: u64, nx: u64, nz: u64,
+    mut bid: [u8], mut bdepth: [f32], mut bscale: [f32], mut row_unif: [u8],
+    mut lift: [f64], mut steep: [f64]
+) requires nx <= MAX_DIM requires nz <= MAX_DIM requires bid.len() >= 1369 requires bdepth.len() >= 1369 requires bscale.len() >= 1369 requires row_unif.len() >= 1369 requires lift.len() >= nx * nz requires steep.len() >= nx * nz {
+    let (bw, bh) = (nx + 4, nz + 4)
+    if (gz0 + bh - 1) * sw + gx0 + bw > cells.len() { return }
+    for r in 0..bh {
+        let srow = (gz0 + r) * sw + gx0
+        let src = cells[srow..srow + bw]
+        let drow = r * B_STRIDE
+        for c in 0..bw {
+            let id = (src[c] & 255).to_u64()
+            bid[drow + c] = id.to_u8(); bdepth[drow + c] = BIOME_DEPTH[id]; bscale[drow + c] = BIOME_SCALE[id]
+        }
+        for c in 0..nx {
+            let b0 = bid[drow + c]
+            row_unif[drow + c] = if bid[drow + c + 1] == b0 && bid[drow + c + 2] == b0 && bid[drow + c + 3] == b0 && bid[drow + c + 4] == b0 { 1 } else { 0 }
+        }
+    }
+    for ci in 0..nx {
+        let base = ci * nz
+        for cj in 0..nz {
+            let r0 = cj * B_STRIDE + ci
+            let b0 = bid[r0]
+            let same5 = (row_unif[r0] & row_unif[r0 + B_STRIDE] & row_unif[r0 + 2 * B_STRIDE] & row_unif[r0 + 3 * B_STRIDE] & row_unif[r0 + 4 * B_STRIDE]) != 0
+                && bid[r0 + B_STRIDE] == b0 && bid[r0 + 2 * B_STRIDE] == b0 && bid[r0 + 3 * B_STRIDE] == b0 && bid[r0 + 4 * B_STRIDE] == b0
+            if same5 {
+                let u = b0.to_u64()
+                lift[base + cj] = UNIFORM_LIFT[u]; steep[base + cj] = UNIFORM_STEEP[u]
+            } else {
+                let (lf, st) = smooth_biome_cell_rect(bdepth, bscale, ci, cj)
+                lift[base + cj] = lf; steep[base + cj] = st
+            }
+        }
     }
 }
 
-/// Direct-mapped cache of chunk-boundary density columns (raw noise before adding biome falloff). `cur == 0` disables caching.
-pub struct ColCache { x: Vec<i64>, z: Vec<i64>, gen: Vec<u32>, mask: Vec<u8>, vals: Vec<f64>, pub cur: u32 }
-
-pub fn ColCache.new(active: bool) -> ColCache { ColCache { x: [], z: [], gen: [], mask: [], vals: [], cur: if active { 1 } else { 0 } } }
-
-pub fn ColCache.reset(mut c: ColCache) {
-    if c.cur == 0 { return }
-    c.cur += 1
-    if c.cur == 0 { c.cur = 1; std.slice.fill(mut c.gen, 0) }
-}
-
-/// Fills all 25 columns of a chunk starting at cell (`x`, `z`) of 4 blocks (`(i * 5 + j) * LEVELS` in `out`).
-/// Skips noise for levels that only touch cells whose 8 corners are all provably positive (`+10.0`) or all
-/// provably negative (`-10.0`); every block mixed by `Ground.fill` is identical to the exact densities.
-@overflow(wrap)
-pub fn Density.chunk_signs(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64, exact: u32, mut out: [f64]) {
-    let off = ColCache.new(false); g.chunk_signs_cached(grid, x, z, exact, mut off, mut out)
-}
-
-/// Like `chunk_signs`, reusing chunk-boundary columns cached in `cache` across adjacent chunks.
-@overflow(wrap)
-pub fn Density.chunk_signs_cached(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64, exact: u32, mut cache: ColCache, mut out: [f64]) {
-    if out.len() < 25 * LEVELS { return }
-
-    // Fetch 9x9 biome depths and scales once for all 25 columns.
-    let (bdepth, bscale): ([f32; 81], [f32; 81]) = ([0.0; 81], [0.0; 81])
-    let (first_id, all_same) = (grid.at(0, 0).to_u64() & 255, true)
-    for r in 0..9u64 { for c in 0..9u64 {
-        let id = grid.at(c, r).to_u64() & 255
-        if id != first_id { all_same = false }
-        bdepth[r * 9 + c] = BIOME_DEPTH[id]; bscale[r * 9 + c] = BIOME_SCALE[id]
-    } }
-
-    let (lift_a, steep_a): ([f64; 25], [f64; 25]) = ([0.0; 25], [0.0; 25])
-    for ci in 0..5u64 { for cj in 0..5u64 {
-        let (lf, st) = if all_same && (ci | cj) != 0 { (lift_a[0], steep_a[0]) } else { smooth_biome_cell(bdepth, bscale, ci, cj) }
-        lift_a[ci * 5 + cj] = lf; steep_a[ci * 5 + cj] = st
-    } }
-
-    let (dxs, dzs, rough_a): ([f64; 5], [f64; 5], [f64; 25]) = ([0.0; 5], [0.0; 5], [0.0; 25])
-    for k in 0..5u64 { dxs[k] = ((x + k.to_i64()) * 200).to_f64(); dzs[k] = ((z + k.to_i64()) * 200).to_f64() }
-    g.depth.height_grid_5x5(dxs, dzs, mut rough_a)
-
-    // Precompute height falloff and provable sign masks for all 25 columns x 32 levels.
+/// Computes per-column falloff, initial provable sign masks, and perimeter cache hits (only when `nx <= 32 && nz <= 32`).
+@inline(never) @overflow(wrap)
+fn init_falloff_rect(
+    x: i64, z: i64, nx: u64, nz: u64, use_cache: bool, cur_gen: u32,
+    bounds: [f64], rough: [f64], lift: [f64], steep: [f64],
+    cx_arr: [i64], cz_arr: [i64], cgen: [u32], cmask: [u8], cvals: [f64],
+    mut falloff: [[simd<f64, 4>; 8]], mut pos_mask: [u32], mut neg_mask: [u32],
+    mut cached: [u8], mut slots: [u16], mut is_edge: [u8]
+) requires bounds.len() >= 1216 requires rough.len() >= nx * nz requires lift.len() >= nx * nz requires steep.len() >= nx * nz requires falloff.len() >= nx * nz requires pos_mask.len() >= nx * nz requires neg_mask.len() >= nx * nz requires cached.len() >= nx * nz requires slots.len() >= nx * nz requires is_edge.len() >= nx * nz {
     let (zero, one, two, four) = (std.simd.f64x4.splat(0.0), std.simd.f64x4.splat(1.0), std.simd.f64x4.splat(2.0), std.simd.f64x4.splat(4.0))
     let (off_v, inv32) = (std.simd.f64x4.splat(-0.46875), std.simd.f64x4.splat(1.0 / 32.0))
     let top_extra = std.simd.f64x4.from_array([0.0, 0.0, 4.99, 19.99])
-    let falloff: [[simd<f64, 4>; 8]; 25] = [[zero; 8]; 25]
-    let (pos_mask, neg_mask): ([u32; 25], [u32; 25]) = ([0; 25], [0; 25])
-    let bounds = g.bounds
-
-    for col in 0..25u64 {
-        let rough = rough_a[col]
-        let r = (if rough < 0.0 { -rough * 0.3 } else { rough }) * 24.575625 - 2.0
+    let ncols = nx * nz
+    for col in 0..ncols {
+        let rv = rough[col]
+        let r = (if rv < 0.0 { -rv * 0.3 } else { rv }) * 24.575625 - 2.0
         let bump = if r < 0.0 { r * 0.009486607142857142 } else { std.num.min(r, 1.0) * 0.006640625 }
-        let (bump_v, lift_v, steep_v) = (std.simd.f64x4.splat(bump), std.simd.f64x4.splat(lift_a[col]), std.simd.f64x4.splat(steep_a[col]))
+        let (bump_v, lift_v, steep_v) = (std.simd.f64x4.splat(bump), std.simd.f64x4.splat(lift[col]), std.simd.f64x4.splat(steep[col]))
         let (pm, nm): (u32, u32) = (0, 0)
         for grp in 0..8u64 {
             let y = grp * 4
             let sv = ((one - (std.simd.f64x4.load_slice(Y_F64, y) * two) * inv32 + bump_v + off_v) + lift_v) * steep_v
             let fv = std.simd.f64x4.select(sv > zero, sv * four, sv)
             falloff[col][grp] = fv
-            let bv = std.simd.f64x4.load_slice(bounds, 192 + y)
+            let bv = std.simd.f64x4.max(std.simd.f64x4.load_slice(bounds, 672 + y), std.simd.f64x4.load_slice(bounds, 1184 + y))
             let extra = if grp < 7 { zero } else { top_extra }
             pm |= (fv > bv).bitmask() << y.to_u32()
             nm |= (fv < extra - bv).bitmask() << y.to_u32()
         }
         pos_mask[col] = pm & 0x1fff_ffffu32; neg_mask[col] = nm
+        cached[col] = 0; is_edge[col] = 0
     }
-
-    // A 4x8x4 cell is settled iff all 8 corners are provably pos or all 8 are provably neg.
-    let need_y: [u32; 25] = [exact; 25]
-    for ci in 0..4u64 { for cj in 0..4u64 {
-        let (c00, c01, c10, c11) = (ci * 5 + cj, ci * 5 + cj + 1, (ci + 1) * 5 + cj, (ci + 1) * 5 + cj + 1)
-        let p4 = pos_mask[c00] & pos_mask[c01] & pos_mask[c10] & pos_mask[c11]
-        let n4 = neg_mask[c00] & neg_mask[c01] & neg_mask[c10] & neg_mask[c11]
-        let cn = ~((p4 & (p4 >> 1)) | (n4 & ((n4 >> 1) | 0x8000_0000u32)))
-        let cy = cn | (cn << 1)
-        need_y[c00] |= cy; need_y[c01] |= cy; need_y[c10] |= cy; need_y[c11] |= cy
+    if !use_cache || cgen.len() < CACHE_SIZE || cx_arr.len() < CACHE_SIZE || cz_arr.len() < CACHE_SIZE || cmask.len() < CACHE_SIZE || cvals.len() < CACHE_SIZE * 32 { return }
+    for ci in 0..nx { for cj in 0..nz {
+        if ci != 0 && ci != nx - 1 && cj != 0 && cj != nz - 1 { continue }
+        let col = ci * nz + cj
+        let (gx, gz) = (x + ci.to_i64(), z + cj.to_i64())
+        let s = ((gz.to_u64() & 31) << 5) | (gx.to_u64() & 31)
+        slots[col] = s.to_u16(); is_edge[col] = 1
+        if cgen[s] == cur_gen && cx_arr[s] == gx && cz_arr[s] == gz {
+            let cm = cmask[s]
+            cached[col] = cm
+            let (pm, nm, bits) = (pos_mask[col], neg_mask[col], cm.to_u64())
+            while bits != 0 {
+                let grp = bits.trailing_zeros()
+                bits &= bits - 1
+                let y = grp * 4
+                let val = std.simd.f64x4.load_slice(cvals, s * 32 + y) + falloff[col][grp]
+                let extra = if grp < 7 { zero } else { top_extra }
+                pm |= (val > zero).bitmask() << y.to_u32()
+                nm |= (val <= extra).bitmask() << y.to_u32()
+            }
+            pos_mask[col] = pm & 0x1fff_ffffu32; neg_mask[col] = nm
+        }
     } }
+}
 
-    let (init_active, any_active): ([u8; 25], u8) = ([0; 25], 0)
-    for col in 0..25u64 {
-        let (ny, m): (u32, u8) = (need_y[col], 0)
-        for grp in 0..8u64 { if ((ny >> (grp * 4).to_u32()) & 15u32) != 0 { m |= (1u64 << grp).to_u8() } }
-        init_active[col] = m; any_active |= m
+/// Fills octave-major wrapped coordinate slice `dst[oct * MAX_DIM + k]` for `k in 0..n` and `oct in 0..octs`.
+@inline(never) @overflow(wrap)
+fn fill_wrapped_coords(start: i64, n: u64, base_scale: f64, octs: u64, mut dst: [f64]) requires n <= MAX_DIM requires octs <= 16 requires dst.len() >= octs * MAX_DIM {
+    for oct in 0..octs {
+        let sc = base_scale * SCALES[oct]
+        let row = oct * MAX_DIM
+        for k in 0..n { dst[row + k] = bloodseed.noise.wrap((start + k.to_i64()).to_f64() * sc) }
+    }
+}
+
+/// Fills all `nx * nz` unique columns starting at 4-block cell `(x, z)` (`(ci * nz + cj) * LEVELS` in `out`),
+/// reusing exact outer-boundary columns from `cache` across adjacent batches and pruning settled groups coarse-to-fine.
+/// When `has_exact` is true, `scratch.exact_col[0..nx*nz]` supplies per-column exact level masks (for village/outpost footings).
+@overflow(wrap)
+pub fn Density.rect_signs_exact(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64, nx: u64, nz: u64, has_exact: bool, mut cache: ColCache, mut scratch: Scratch, mut out: [f64]) {
+    let ncols = nx * nz
+    if nx < 2 || nz < 2 || nx > MAX_DIM || nz > MAX_DIM || out.len() < ncols * LEVELS || scratch.low_saved.len() < MAX_COLS * 8 || (has_exact && scratch.exact_col.len() < ncols) { return }
+
+    let (gx0, gz0) = if grid.w == nx + 4 && grid.h == nz + 4 { (0u64, 0u64) } else { ((x - 2 - grid.x).to_u64(), (z - 2 - grid.z).to_u64()) }
+    prepare_biome_rect(grid.cells, grid.w, gx0, gz0, nx, nz, mut scratch.bid, mut scratch.bdepth, mut scratch.bscale, mut scratch.row_unif, mut scratch.lift, mut scratch.steep)
+
+    let (dxs, dzs): ([f64; 33], [f64; 33]) = ([0.0; 33], [0.0; 33])
+    for k in 0..nx { dxs[k] = ((x + k.to_i64()) * 200).to_f64() }
+    for k in 0..nz { dzs[k] = ((z + k.to_i64()) * 200).to_f64() }
+    g.depth.height_grid_rect(dxs[0..nx], dzs[0..nz], mut scratch.rough[0..ncols])
+
+    // 32x32 cache index has zero self-collision whenever `nx <= 32 && nz <= 32`.
+    let use_cache = cache.cur != 0 && nx <= 32 && nz <= 32
+    init_falloff_rect(
+        x, z, nx, nz, use_cache, cache.cur, g.bounds, scratch.rough, scratch.lift, scratch.steep,
+        cache.x, cache.z, cache.gen, cache.mask, cache.vals,
+        mut scratch.falloff, mut scratch.pos_mask, mut scratch.neg_mask, mut scratch.cached, mut scratch.slots, mut scratch.is_edge
+    )
+
+    let any_active = settle_cells_rect(nx, nz, scratch.pos_mask, scratch.neg_mask, has_exact, scratch.exact_col, scratch.cached, mut scratch.need_y, mut scratch.active)
+
+    if any_active != 0 {
+        fill_wrapped_coords(x, nx, ACROSS_MAIN, 8, mut scratch.mx)
+        fill_wrapped_coords(z, nz, ACROSS_MAIN, 8, mut scratch.mz)
+        fill_wrapped_coords(x, nx, ACROSS, 16, mut scratch.ax)
+        fill_wrapped_coords(z, nz, ACROSS, 16, mut scratch.cz)
+        let (any_low, any_high) = eval_main_rect(
+            g.octs[32..40], g.bounds, nx, nz, scratch.mx, scratch.mz, scratch.active,
+            mut scratch.main_parts, mut scratch.main_sum, mut scratch.tv, mut scratch.need_low, mut scratch.need_high
+        )
+
+        // Coarse-to-fine pruning across octaves `15..COARSE_END` (reusing `low_acc`/`high_acc` as running partial sums).
+        let _ = mask_need(ncols, scratch.active, scratch.need_low, scratch.need_high, mut scratch.ml, mut scratch.mh)
+        let k: u64 = 16
+        while k > COARSE_END && any_active != 0 {
+            k -= 1
+            let oct_j = k - COARSE_END
+            if any_low != 0 { eval_one_oct_rect(g.octs[k], k, nx, nz, scratch.ax, scratch.cz, scratch.ml, mut scratch.low_cur) }
+            if any_high != 0 { eval_one_oct_rect(g.octs[16 + k], k, nx, nz, scratch.ax, scratch.cz, scratch.mh, mut scratch.high_cur) }
+            let (b_lo_off, b_hi_off) = (192 + (k - 1) * 32, 704 + (k - 1) * 32)
+            prune_coarse_step(
+                ncols, oct_j, k == 15, g.bounds[b_lo_off..b_lo_off + 32], g.bounds[b_hi_off..b_hi_off + 32],
+                scratch.active, scratch.ml, scratch.mh, scratch.low_cur, scratch.high_cur,
+                scratch.tv, scratch.falloff, mut scratch.low_acc, mut scratch.high_acc,
+                mut scratch.low_saved, mut scratch.high_saved, mut scratch.pos_mask, mut scratch.neg_mask
+            )
+            any_active = settle_cells_rect(nx, nz, scratch.pos_mask, scratch.neg_mask, has_exact, scratch.exact_col, scratch.cached, mut scratch.need_y, mut scratch.active)
+            let (al, ah) = mask_need(ncols, scratch.active, scratch.need_low, scratch.need_high, mut scratch.ml, mut scratch.mh)
+            any_low = al; any_high = ah
+        }
+
+        // Zero only surviving groups in `low_acc`/`high_acc`, run fine octaves `0..COARSE_END`, then add `COARSE_END..16` in exact Java order.
+        if any_low != 0 || any_high != 0 { zero_active_acc(ncols, scratch.ml, scratch.mh, mut scratch.low_acc, mut scratch.high_acc) }
+        if any_low != 0 {
+            eval_rect_octs_range(g.octs[0..COARSE_END], COARSE_END, nx, nz, scratch.ax, scratch.cz, scratch.ml, mut scratch.low_acc)
+            add_coarse_parts(ncols, scratch.ml, scratch.low_saved, mut scratch.low_acc)
+        }
+        if any_high != 0 {
+            eval_rect_octs_range(g.octs[16..16 + COARSE_END], COARSE_END, nx, nz, scratch.ax, scratch.cz, scratch.mh, mut scratch.high_acc)
+            add_coarse_parts(ncols, scratch.mh, scratch.high_saved, mut scratch.high_acc)
+        }
     }
 
-    let use_cache = cache.cur != 0
-    if use_cache && cache.gen.len() < 512 {
-        cache.x = Vec.filled(512, 0); cache.z = Vec.filled(512, 0); cache.gen = Vec.filled(512, 0); cache.mask = Vec.filled(512, 0); cache.vals = Vec.filled(512 * 32, 0.0)
-    }
-    let (eval_active, any_eval, slots, hit): ([u8; 25], u8, [u16; 25], [bool; 25]) = (init_active, 0, [0; 25], [false; 25])
-    if use_cache {
-        let gen = cache.cur
-        for ci in 0..5u64 { for cj in 0..5u64 {
-            let col = ci * 5 + cj
-            if ci == 0 || ci == 4 || cj == 0 || cj == 4 {
-                let (gx, gz) = (x + ci.to_i64(), z + cj.to_i64())
-                let s = ((gz.to_u64() & 7) << 6) | (gx.to_u64() & 63)
-                slots[col] = s.to_u16()
-                if cache.gen[s] == gen && cache.x[s] == gx && cache.z[s] == gz { hit[col] = true; eval_active[col] = init_active[col] & ~cache.mask[s] }
-            }
-            any_eval |= eval_active[col]
-        } }
-    } else { any_eval = any_active }
+    write_rect_out(
+        x, z, nx, nz, use_cache, cache.cur, scratch.active, scratch.cached, scratch.pos_mask, scratch.slots, scratch.is_edge,
+        scratch.low_acc, scratch.high_acc, scratch.tv, scratch.falloff,
+        mut cache.x, mut cache.z, mut cache.gen, mut cache.mask, mut cache.vals, mut out
+    )
+}
 
-    let (tv, low_acc, high_acc): ([[simd<f64, 4>; 8]; 25], [[simd<f64, 4>; 8]; 25], [[simd<f64, 4>; 8]; 25]) = ([[zero; 8]; 25], [[zero; 8]; 25], [[zero; 8]; 25])
-    if any_eval != 0 {
-        let (mx, mz): ([[f64; 8]; 5], [[f64; 8]; 5]) = ([[0.0; 8]; 5], [[0.0; 8]; 5])
-        let (ax, cz): ([[f64; 16]; 5], [[f64; 16]; 5]) = ([[0.0; 16]; 5], [[0.0; 16]; 5])
-        for k in 0..5u64 {
-            let (fx, fz) = ((x + k.to_i64()).to_f64(), (z + k.to_i64()).to_f64())
-            wrap_scales(fx * ACROSS_MAIN, mut mx[k]); wrap_scales(fz * ACROSS_MAIN, mut mz[k])
-            wrap_scales(fx * ACROSS, mut ax[k]); wrap_scales(fz * ACROSS, mut cz[k])
-        }
-        let (need_low, need_high): ([u8; 25], [u8; 25]) = ([0; 25], [0; 25])
-        let (any_low, any_high) = eval_main_chunk(g.octs[32..40], bounds, mx, mz, eval_active, mut tv, mut need_low, mut need_high)
-        if any_low != 0 { eval_chunk_octs(g.octs[0..16], ax, cz, need_low, mut low_acc) }
-        if any_high != 0 { eval_chunk_octs(g.octs[16..32], ax, cz, need_high, mut high_acc) }
+/// Fills all `nx * nz` unique columns with a uniform `exact` level mask across the rectangle.
+@overflow(wrap)
+pub fn Density.rect_signs_cached(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64, nx: u64, nz: u64, exact: u32, mut cache: ColCache, mut scratch: Scratch, mut out: [f64]) {
+    let ncols = nx * nz
+    if exact != 0 && nx <= MAX_DIM && nz <= MAX_DIM && scratch.exact_col.len() >= ncols {
+        for col in 0..ncols { scratch.exact_col[col] = exact }
     }
+    g.rect_signs_exact(grid, x, z, nx, nz, exact != 0, mut cache, mut scratch, mut out)
+}
 
-    let (inv512, pos10, neg10) = (std.simd.f64x4.splat(1.0 / 512.0), std.simd.f64x4.splat(10.0), std.simd.f64x4.splat(-10.0))
-    for col in 0..25u64 {
-        let (base, act, ev) = (col * LEVELS, init_active[col], eval_active[col])
-        let (s, is_edge) = (slots[col].to_u64(), use_cache && (col < 5 || col >= 20 || col % 5 == 0 || col % 5 == 4))
-        if is_edge && ev != 0 {
-            if !hit[col] { cache.x[s] = x + (col / 5).to_i64(); cache.z[s] = z + (col % 5).to_i64(); cache.gen[s] = cache.cur; cache.mask[s] = ev } else { cache.mask[s] |= ev }
-        }
-        for grp in 0..8u64 {
-            let bit = (1u64 << grp).to_u8()
-            let val = if (ev & bit) != 0 {
-                let (la, hb, t) = (low_acc[col][grp] * inv512, high_acc[col][grp] * inv512, tv[col][grp])
-                let n = std.simd.f64x4.select(t < zero, la, std.simd.f64x4.select(t > one, hb, la + t * (hb - la)))
-                if is_edge { std.simd.f64x4.store_slice(n, mut cache.vals, s * 32 + grp * 4) }
-                n + falloff[col][grp]
-            } else if (act & bit) != 0 {
-                std.simd.f64x4.load_slice(cache.vals, s * 32 + grp * 4) + falloff[col][grp]
-            } else {
-                std.simd.f64x4.select(falloff[col][grp] > zero, pos10, neg10)
-            }
-            std.simd.f64x4.store_slice(val, mut out, base + grp * 4)
-        }
-        if ((act >> 7) & 1) != 0 {
-            for y in 29..32u64 { out[base + y] = bloodseed.noise.mix_inside(-10.0, out[base + y], (32.0 - y.to_f64()) / 3.0) }
-        }
-        out[base + 32] = -10.0
-    }
+/// Fills all 25 columns of a chunk starting at cell (`x`, `z`) of 4 blocks (`(i * 5 + j) * LEVELS` in `out`).
+@overflow(wrap)
+pub fn Density.chunk_signs(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64, exact: u32, mut out: [f64]) {
+    let off = ColCache.new(false); let scratch = Scratch.new()
+    g.rect_signs_cached(grid, x, z, 5, 5, exact, mut off, mut scratch, mut out)
+}
+
+/// Like `chunk_signs`, reusing caller-owned `cache` and `scratch`.
+@overflow(wrap)
+pub fn Density.chunk_signs_cached(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64, exact: u32, mut cache: ColCache, mut scratch: Scratch, mut out: [f64]) {
+    g.rect_signs_cached(grid, x, z, 5, 5, exact, mut cache, mut scratch, mut out)
 }

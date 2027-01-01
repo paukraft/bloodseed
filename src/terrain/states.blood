@@ -834,45 +834,75 @@ pub fn name(s: u16) -> str {
     "${ROWS[k].name}[$text]"
 }
 
+/// Compile-time open-addressed hash table from block name to index in `ROWS` (`0xffff` = empty).
+const NAME_HASH: [u16; 2048] = build_name_hash()
+
+@inline(always) @overflow(wrap)
+fn hash_name(s: str) -> u64 {
+    let h: u64 = 14695981039346656037
+    for i in 0..s.len() { h = (h ^ s.byte(i).to_u64()) * 1099511628211 }
+    h
+}
+
+@overflow(wrap)
+fn build_name_hash() -> [u16; 2048] {
+    let t: [u16; 2048] = [0xffff; 2048]
+    for i in 0..ROWS.len() {
+        let slot = hash_name(ROWS[i].name) & 2047
+        while t[slot] != 0xffff { slot = (slot + 1) & 2047 }
+        t[slot] = i.to_u16()
+    }
+    t
+}
+
+@inline(always) @overflow(wrap)
+fn find_row(block: str) -> u64 {
+    let slot = hash_name(block) & 2047
+    loop {
+        let idx = NAME_HASH[slot]
+        if idx == 0xffff { return ROWS.len() }
+        if ROWS[idx.to_u64()].name == block { return idx.to_u64() }
+        slot = (slot + 1) & 2047
+    }
+}
+
 /// The state with this name. All properties have to be there, in the order of the game. None if there is no such state.
 pub fn find(text: str) -> Option<u16> {
     let cut = text.find("[") catch { NotFound => text.len() }
-    for r in ROWS {
-        if r.name != text[0..cut] { continue }
-        if r.props == "" { return .Some(r.first) }
-        if cut == text.len() { return .None }
-        let given = text[cut + 1..text.len() - 1].clone().split(",")
-        let (props, at): (Vec<str>, u64) = (r.props.split(" "), 0)
-        if given.len() != props.len() { return .None }
-        for i in 0..props.len() {
-            let eq = props[i].find("=") catch { NotFound => 0 }
-            let values = props[i][eq + 1..props[i].len()].clone().split("|")
-            let found = false
-            for v in 0..values.len() { if given[i] == "${props[i][0..eq]}=${values[v]}" { at = at * values.len() + v; found = true } }
-            if !found { return .None }
-        }
-        return .Some(r.first + at.to_u16())
+    let ri = find_row(text[0..cut])
+    if ri >= ROWS.len() { return .None }
+    let r = ROWS[ri]
+    if r.props == "" { return .Some(r.first) }
+    if cut == text.len() { return .None }
+    let given = text[cut + 1..text.len() - 1].clone().split(",")
+    let (props, at): (Vec<str>, u64) = (r.props.split(" "), 0)
+    if given.len() != props.len() { return .None }
+    for i in 0..props.len() {
+        let eq = props[i].find("=") catch { NotFound => 0 }
+        let values = props[i][eq + 1..props[i].len()].clone().split("|")
+        let found = false
+        for v in 0..values.len() { if given[i] == "${props[i][0..eq]}=${values[v]}" { at = at * values.len() + v; found = true } }
+        if !found { return .None }
     }
-    .None
+    .Some(r.first + at.to_u16())
 }
 
 /// The same with the properties in any order. All have to be there.
 pub fn find_any(block: str, given: Vec<(str, str)>) -> Option<u16> {
-    for r in ROWS {
-        if r.name != block { continue }
-        if r.props == "" { return .Some(r.first) }
-        let n: u16 = 0
-        for p in r.props.split(" ") {
-            let eq = p.find("=") catch { NotFound => 0 }
-            let values = p[eq + 1..p.len()].clone().split("|")
-            let chosen = values.len()
-            for (name, value) in given { if name == p[0..eq] { for k in 0..values.len() { if values[k] == value { chosen = k } } } }
-            if chosen == values.len() { return .None }
-            n = n * values.len().to_u16() + chosen.to_u16()
-        }
-        return .Some(r.first + n)
+    let ri = find_row(block)
+    if ri >= ROWS.len() { return .None }
+    let r = ROWS[ri]
+    if r.props == "" { return .Some(r.first) }
+    let n: u16 = 0
+    for p in r.props.split(" ") {
+        let eq = p.find("=") catch { NotFound => 0 }
+        let values = p[eq + 1..p.len()].clone().split("|")
+        let chosen = values.len()
+        for (name, value) in given { if name == p[0..eq] { for k in 0..values.len() { if values[k] == value { chosen = k } } } }
+        if chosen == values.len() { return .None }
+        n = n * values.len().to_u16() + chosen.to_u16()
     }
-    .None
+    .Some(r.first + n)
 }
 
 /// Like `find`, for constants: a name that does not exist stops the build.

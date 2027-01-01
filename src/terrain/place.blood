@@ -43,7 +43,38 @@ pub fn Placer.all(mut p: Placer, mut s: bloodseed.scene.Scene, wanted: bloodseed
 pub fn Placer.one(mut p: Placer, mut s: bloodseed.scene.Scene, e: bloodseed.plans.Entry) -> bool {
     s.turned = false
     let r = bloodseed.java_random.Random.new(s.deco_seed() + STRUCTURES[e.step.to_u64()] + e.place.to_u64() + 10000 * e.step.to_u64())
-    p.plan(mut s, mut r, bloodseed.plans.plan(e.plan), 0, 0, 0, 0)
+    let q = bloodseed.plans.plan(e.plan)
+    if q.steps == 3 && q.at[0] is .Count { base, spread: 0 } && q.at[1] == .Square {
+        if q.make is .Ore { state, size } && q.at[2] is .Range { low, high, most } {
+            return bloodseed.ores.ore_range_batch(state, size, base, low, most - high, mut s, mut r)
+        }
+        if q.make is .Spring { state } {
+            if q.at[2] is .RangeBiased { low, high, most } {
+                let (span, some) = (most - high, false)
+                for _ in 0..base {
+                    let x = r.below(16).to_i64()
+                    let z = r.below(16).to_i64()
+                    let a = r.below(span) + low
+                    let y = r.below(a).to_i64()
+                    if bloodseed.rocks.spring(state, mut s, x, y, z) { some = true }
+                }
+                return some
+            }
+            if q.at[2] is .RangeVeryBiased { low, high, most } {
+                let (span, some) = (most - high, false)
+                for _ in 0..base {
+                    let x = r.below(16).to_i64()
+                    let z = r.below(16).to_i64()
+                    let a = r.below(span) + low
+                    let b = r.below(a) + low
+                    let y = r.below(b).to_i64()
+                    if bloodseed.rocks.spring(state, mut s, x, y, z) { some = true }
+                }
+                return some
+            }
+        }
+    }
+    p.plan(mut s, mut r, q, 0, 0, 0, 0)
 }
 
 /// Follows a plan from its step `k` on. Returns whether anything was placed.

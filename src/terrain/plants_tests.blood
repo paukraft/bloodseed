@@ -25,8 +25,8 @@ priv fn check_slot_invariant(run: (mut bloodseed.scene.Scene, mut bloodseed.java
     for k in 0..t1 {
         std.test.assert_eq("change idx", s1.changes[k].0, s6.changes[k].0)
         std.test.assert_eq("change old", s1.changes[k].1, s6.changes[k].1)
-        let idx = s1.changes[k].0.to_u64()
-        std.test.assert_eq("new block", s1.window()[idx], s6.window()[idx])
+        let (x, y, z) = bloodseed.scene.place(s1.changes[k].0.to_u64())
+        std.test.assert_eq("new block", s1.get(x, y, z), s6.get(x, y, z))
     }
 }
 

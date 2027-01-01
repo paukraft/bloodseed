@@ -62,10 +62,11 @@ pub struct Maker {
     placer: bloodseed.place.Placer
     scene: bloodseed.scene.Scene
     chunk: bloodseed.chunk.Chunk
+    chunk_top: u64
     standing: Vec<Standing>
     kind_range: [(u64, u64); 14]
     out_blocks: Vec<u16>, out_top: u64
-    kept_a: Vec<bloodseed.scene.Kept>, kept_b: Vec<bloodseed.scene.Kept>
+    kept_a: bloodseed.scene.KeptStrip, kept_b: bloodseed.scene.KeptStrip
 }
 
 /// `jar` is the game itself, for structures that follow its plans. Without it those are left out.
@@ -74,10 +75,13 @@ pub fn Maker.new(seed: u64, move jar: Option<bloodseed.templates.Jar>) -> Maker 
     let plans: Option<bloodseed.templates.Jar> = if move jar is .Some(j) { placer.load_fossils(mut j)?; .Some(move j) } else { .None }
     let scene = bloodseed.scene.Scene.new()
     scene.track = false
+    let builder = bloodseed.structures.Builder.new(seed, plans)?
+    builder.heights.world.prepare_area_caves()
     Maker {
-        builder: bloodseed.structures.Builder.new(seed, plans)?, placer
-        scene, chunk: bloodseed.chunk.Chunk.new(), standing: [], kind_range: [(0, 0); 14]
-        out_blocks: Vec.filled(65536, bloodseed.scene.AIR), out_top: 0, kept_a: [], kept_b: []
+        builder, placer
+        scene, chunk: bloodseed.chunk.Chunk.new(), chunk_top: 0, standing: [], kind_range: [(0, 0); 14]
+        out_blocks: Vec.filled(65536, bloodseed.scene.AIR), out_top: 0
+        kept_a: bloodseed.scene.KeptStrip.with_chunks(72), kept_b: bloodseed.scene.KeptStrip.with_chunks(72)
     }
 }
 
@@ -91,12 +95,14 @@ pub fn Maker.enter(mut m: Maker, seed: u64) fails { bloodseed.version.UnknownLay
 pub fn Maker.make(mut m: Maker, x0: i64, z0: i64, w: i64, h: i64, wanted: Wanted, each: (i64, i64, [u16]) -> ()) fails { bloodseed.templates.NotTheGame } {
     let (x1, z1) = (x0 + w, z0 + h)
     m.scene.seed = m.builder.seed()
+    m.scene.reset_extra()
     m.lay_out(x0 - 2, z0 - 2, x1 + 1, z1 + 1, wanted)?
     // Two reusable pools for the last two columns of a strip, swapped between strips.
     let use_a = true
     let from = x0 - 1
     while from <= x1 {
-        let (last, kept_n) = (from + STRIP > x1, 0u64)
+        let last = from + STRIP > x1
+        if use_a { m.kept_a.clear() } else { m.kept_b.clear() }
         let row = z0 - 2
         while row < z1 {
             if (row - z0 + 2) % AHEAD == 0 {
@@ -106,14 +112,29 @@ pub fn Maker.make(mut m: Maker, x0: i64, z0: i64, w: i64, h: i64, wanted: Wanted
                 let lz1 = std.num.min(row + AHEAD + 1, z1 + 1)
                 if lx0 <= lx1 && lz0 <= lz1 { m.builder.heights.world.ground.look_ahead(lx0, lz0, (lx1 - lx0 + 1).to_u64(), (lz1 - lz0 + 1).to_u64()) }
             }
-            for j in (if row == z0 - 2 { 0i64 } else { 2i64 })..bloodseed.scene.CHUNKS {
+            let j0 = if row == z0 - 2 { 0i64 } else { 2i64 }
+            let gx0 = if from > x0 - 1 { from + 1 } else { from - 1 }
+            let gx1 = std.num.min(from - 1 + bloodseed.scene.CHUNKS - 1, x1 + 1)
+            let gz0 = row + j0
+            let gz1 = std.num.min(row + bloodseed.scene.CHUNKS - 1, z1 + 1)
+            if gx0 <= gx1 && gz0 <= gz1 {
+                let (nw, nh) = ((gx1 - gx0 + 1).to_u64(), (gz1 - gz0 + 1).to_u64())
+                if m.kind_range[OUTPOST].0 < m.kind_range[OUTPOST].1 || m.kind_range[VILLAGE].0 < m.kind_range[VILLAGE].1 {
+                    let ex_grid: [u32; 64] = [0; 64]
+                    m.rect_footing_exact(gx0, gz0, nw, nh, mut ex_grid)
+                    m.builder.heights.world.ground.prepare_rect_exact(gx0, gz0, nw, nh, ex_grid[0..nw * nh])
+                } else {
+                    m.builder.heights.world.ground.prepare_rect(gx0, gz0, nw, nh)
+                }
+            }
+            for j in j0..bloodseed.scene.CHUNKS {
                 if row + j > z1 + 1 { break }
                 for i in 0..bloodseed.scene.CHUNKS {
                     let (x, z) = (from - 1 + i, row + j)
                     if x > x1 + 1 { break }
                     if i < 2 && from > x0 - 1 {
                         let k = ((z - z0 + 2) * 2 + i).to_u64()
-                        if use_a { m.scene.put_back(i, j, m.kept_b[k]) } else { m.scene.put_back(i, j, m.kept_a[k]) }
+                        if use_a { m.scene.put_from(i, j, m.kept_b, k) } else { m.scene.put_from(i, j, m.kept_a, k) }
                     } else { m.ground(x, z, i, j) }
                 }
             }
@@ -134,14 +155,7 @@ pub fn Maker.make(mut m: Maker, x0: i64, z0: i64, w: i64, h: i64, wanted: Wanted
                 }
                 if !last {
                     for i in STRIP..STRIP + 2 {
-                        if use_a {
-                            if kept_n >= m.kept_a.len() { m.kept_a.push(bloodseed.scene.Kept.new()) }
-                            m.scene.keep_into(i, j, mut m.kept_a[kept_n])
-                        } else {
-                            if kept_n >= m.kept_b.len() { m.kept_b.push(bloodseed.scene.Kept.new()) }
-                            m.scene.keep_into(i, j, mut m.kept_b[kept_n])
-                        }
-                        kept_n += 1
+                        if use_a { m.scene.keep_into(i, j, mut m.kept_a) } else { m.scene.keep_into(i, j, mut m.kept_b) }
                     }
                 }
             }
@@ -204,17 +218,65 @@ fn Maker.here(m: Maker, ki: u64, x: i64, z: i64) -> Vec<u64> {
     [table[32 - k] for k in 0..33u64 if table[32 - k] != std.u64.MAX]
 }
 
+/// Fills `out[ci * nh + cj]` with the exact density level bitmask required by nearby village/outpost footings.
+@overflow(wrap)
+fn Maker.rect_footing_exact(m: Maker, gx0: i64, gz0: i64, nw: u64, nh: u64, mut out: [u32; 64]) {
+    let (bx0, bz0, bx1, bz1) = (gx0 * 16, gz0 * 16, (gx0 + nw.to_i64()) * 16 - 1, (gz0 + nh.to_i64()) * 16 - 1)
+    for ki in [OUTPOST, VILLAGE] {
+        let (lo, hi) = m.kind_range[ki]
+        for n in lo..hi {
+            let s = m.standing[n]
+            if s.box.x1 < bx0 || s.box.x0 > bx1 || s.box.z1 < bz0 || s.box.z0 > bz1 { continue }
+            let .Some(f) = s.footing else { continue }
+            for (b, ground) in f.houses {
+                if b.x1 < bx0 - 11 || b.x0 > bx1 + 11 || b.z1 < bz0 - 11 || b.z0 > bz1 + 11 { continue }
+                let lv = bloodseed.footing.levels(std.num.max(ground - 12, 0), std.num.min(ground + 11, 255))
+                let cx_a = std.num.max(std.i64.div_floor(b.x0 - 11, 16), gx0)
+                let cx_b = std.num.min(std.i64.div_floor(b.x1 + 11, 16), gx0 + nw.to_i64() - 1)
+                let cz_a = std.num.max(std.i64.div_floor(b.z0 - 11, 16), gz0)
+                let cz_b = std.num.min(std.i64.div_floor(b.z1 + 11, 16), gz0 + nh.to_i64() - 1)
+                for cx in cx_a..=cx_b {
+                    if std.i64.abs(s.x - cx) > FAR { continue }
+                    let ci = (cx - gx0).to_u64()
+                    for cz in cz_a..=cz_b {
+                        if std.i64.abs(s.z - cz) > FAR { continue }
+                        out[(ci * nh + (cz - gz0).to_u64()) & 63] |= lv
+                    }
+                }
+            }
+            for (a, ground, c) in f.joints {
+                if a < bx0 - 12 || a > bx1 + 12 || c < bz0 - 12 || c > bz1 + 12 { continue }
+                let lv = bloodseed.footing.levels(std.num.max(ground - 12, 0), std.num.min(ground + 11, 255))
+                let cx_a = std.num.max(std.i64.div_floor(a - 12, 16), gx0)
+                let cx_b = std.num.min(std.i64.div_floor(a + 11, 16), gx0 + nw.to_i64() - 1)
+                let cz_a = std.num.max(std.i64.div_floor(c - 12, 16), gz0)
+                let cz_b = std.num.min(std.i64.div_floor(c + 11, 16), gz0 + nh.to_i64() - 1)
+                for cx in cx_a..=cx_b {
+                    if std.i64.abs(s.x - cx) > FAR { continue }
+                    let ci = (cx - gx0).to_u64()
+                    for cz in cz_a..=cz_b {
+                        if std.i64.abs(s.z - cz) > FAR { continue }
+                        out[(ci * nh + (cz - gz0).to_u64()) & 63] |= lv
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Makes the ground of a chunk, levelled for the villages and outposts near it, and puts it into the field.
 fn Maker.ground(mut m: Maker, x: i64, z: i64, i: i64, j: i64) {
-    m.builder.heights.world.ground.footings.clear()
+    m.builder.heights.world.ground.begin_near_footing()
     for ki in [OUTPOST, VILLAGE] {
         let (lo, hi) = m.kind_range[ki]
         if lo == hi { continue }
-        for n in m.here(ki, x, z) { if m.standing[n].footing is .Some(f) { m.builder.heights.world.ground.footings.push(f.clone()) } }
+        for n in m.here(ki, x, z) {
+            if m.standing[n].footing is .Some(f) { m.builder.heights.world.ground.add_near_footing(f, x, z) }
+        }
     }
-    m.builder.heights.world.fill(x, z, .Open, mut m.chunk)
-    m.builder.heights.world.ground.footings.clear()
-    m.scene.load(i, j, m.builder.heights.world, m.chunk)
+    let hi_y = m.builder.heights.world.fill_blocks(x, z, .Open, m.chunk_top, mut m.chunk.blocks)
+    m.chunk_top = hi_y
+    m.scene.load_from(i, j, m.builder.heights.world, m.chunk.blocks[0..65536], hi_y)
 }
 
 /// Places all that is wanted in the middle chunk: in each step the structures first, then the rest.

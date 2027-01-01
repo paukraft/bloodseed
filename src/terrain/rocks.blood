@@ -299,18 +299,28 @@ fn make_cold_bounds(always: bool) -> [u16; 256] {
     out
 }
 
+@inline(always)
+fn is_stone_code(c: u8) -> bool { c == bloodseed.blocks.STONE || (c >= bloodseed.scene.CODE_GRANITE && c <= bloodseed.scene.CODE_ANDESITE) }
+
+@inline(always)
+fn is_air_code(c: u8) -> bool { c <= bloodseed.blocks.CAVE_AIR || c == bloodseed.scene.CODE_VOID_AIR }
+
 /// A single-block water or lava source set into a rock wall with one air opening.
+@overflow(wrap)
 pub fn spring(state: u16, mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> bool {
     if y <= 0 || y >= 255 || y + 1 >= s.height(.Floor, x, z) { return false }
-    let (idx, side, layer) = (s.from + bloodseed.scene.at(x, y, z), bloodseed.scene.SIDE.to_u64(), bloodseed.scene.LAYER.to_u64())
-    if !is_stone(s.blocks[idx + layer]) || !is_stone(s.blocks[idx - layer]) { return false }
-    let here = s.blocks[idx]
-    if !is_air(here) && !is_stone(here) { return false }
+    let pos = s.from + bloodseed.scene.at(x, y, z)
+    let step = bloodseed.scene.LAYER.to_u64()
+    let side = bloodseed.scene.SIDE.to_u64()
+    if !is_stone_code(s.blocks[pos + step]) || !is_stone_code(s.blocks[pos - step]) { return false }
+    let h = s.blocks[pos]
+    if !is_air_code(h) && !is_stone_code(h) { return false }
+    let (w, e, n, so) = (s.blocks[pos - 1], s.blocks[pos + 1], s.blocks[pos - side], s.blocks[pos + side])
     let (rocks, holes): (i32, i32) = (1, 0)
-    let w = s.blocks[idx - 1]; if is_stone(w) { rocks += 1 } else if is_air(w) { holes += 1 } else { return false }
-    let e = s.blocks[idx + 1]; if is_stone(e) { rocks += 1 } else if is_air(e) { holes += 1 } else { return false }
-    let n = s.blocks[idx - side]; if is_stone(n) { rocks += 1 } else if is_air(n) { holes += 1 } else { return false }
-    let so = s.blocks[idx + side]; if is_stone(so) { rocks += 1 } else if is_air(so) { holes += 1 } else { return false }
+    if is_stone_code(w) { rocks += 1 } else if is_air_code(w) { holes += 1 } else { return false }
+    if is_stone_code(e) { rocks += 1 } else if is_air_code(e) { holes += 1 } else { return false }
+    if is_stone_code(n) { rocks += 1 } else if is_air_code(n) { holes += 1 } else { return false }
+    if is_stone_code(so) { rocks += 1 } else if is_air_code(so) { holes += 1 } else { return false }
     if rocks == 4 && holes == 1 { s.set(x, y, z, state); return true }
     false
 }
@@ -854,23 +864,26 @@ pub fn blue_ice(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Rando
 }
 
 /// Freezes surface water and lays snow across the middle chunk.
+@overflow(wrap)
 pub fn freeze_top(mut s: bloodseed.scene.Scene) -> bool {
-    let (ox, oz, layer) = (s.cx * 16, s.cz * 16, bloodseed.scene.LAYER.to_u64())
+    let (ox, oz, step) = (s.cx * 16, s.cz * 16, bloodseed.scene.LAYER.to_u64())
     for dz in 0..16i64 {
         for dx in 0..16i64 {
             let bid = s.biome(dx, dz).to_u64()
             let min_y = COLD_MIN_Y[bid].to_i64()
             if min_y > 256 { continue }
-            let y = s.height(.Blocking, dx, dz)
+            let y = s.height_in(.Blocking, dx, dz)
             if y < min_y || y < 1 || y >= 256 { continue }
             let (always_y, b) = (ALWAYS_COLD_Y[bid].to_i64(), bloodseed.climate.OF[bid])
-            let top_idx = s.from + bloodseed.scene.at(dx, y, dz)
-            let below = s.blocks[top_idx - layer]
+            let pos = s.from + bloodseed.scene.at(dx, y, dz)
+            let below_c = s.blocks[pos - step]
+            let below = if below_c != bloodseed.scene.ESC { bloodseed.scene.CODE_TO_STATE[below_c.to_u64()] } else { s.get(dx, y - 1, dz) }
             if below == WATER && (y - 1 >= always_y || temperature(b, ox + dx, y - 1, oz + dz) < 0.15) {
                 s.set(dx, y - 1, dz, ICE)
                 below = ICE
             }
-            if is_air(s.blocks[top_idx]) && snow_survives(below) && (y >= always_y || temperature(b, ox + dx, y, oz + dz) < 0.15) {
+            let top_c = s.blocks[pos]
+            if is_air_code(top_c) && snow_survives(below) && (y >= always_y || temperature(b, ox + dx, y, oz + dz) < 0.15) {
                 s.set(dx, y, dz, SNOW)
                 if below == GRASS_BLOCK { s.set_same_height(dx, y - 1, dz, GRASS_SNOWY) }
                 else if below == PODZOL { s.set_same_height(dx, y - 1, dz, PODZOL_SNOWY) }

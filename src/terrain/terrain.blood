@@ -41,19 +41,32 @@ pub fn World.enter(mut w: World, seed: u64) {
     w.ground.enter(seed); w.surface.enter(seed); w.caves.enter(seed); w.salt = bloodseed.zoomer.hidden(seed)
 }
 
-/// Makes the chunk at (`x`, `z`), counted in chunks.
-pub fn World.fill(mut w: World, x: i64, z: i64, stage: Stage, mut c: bloodseed.chunk.Chunk) {
-    w.ground.fill(x, z, mut c)
-    if stage == .Noise { return }
+/// Pre-allocates the side-by-side cave tunnel cache so area generation avoids mid-run page faults.
+pub fn World.prepare_area_caves(mut w: World) { w.caves.reserve_cache() }
+
+/// Makes the chunk at (`x`, `z`) directly into `blocks[0..65536]`, only clearing air up to `clear_top` layers,
+/// and returns an upper bound `hi_y` (`0..=256`) above all non-air blocks written.
+pub fn World.fill_blocks(mut w: World, x: i64, z: i64, stage: Stage, clear_top: u64, mut blocks: [u8]) -> u64 {
+    let hi_y = w.ground.fill_blocks(x, z, clear_top, mut blocks)
+    if stage == .Noise { return hi_y }
     let _ = bloodseed.zoomer.chunk(w.salt, x, z, w.ground.grid, mut w.biomes)
-    w.surface.cover(w.ground.noise.surface, w.biomes, mut c)
-    if stage == .Surface { return }
+    hi_y = w.surface.cover_blocks(w.ground.noise.surface, w.biomes, x, z, hi_y, mut blocks)
+    if stage == .Surface { return hi_y }
     let corner = w.ground.grid.at(2, 2).to_u8()
     let tops: [u8; 256] = [0; 256]
-    for i in 0..256u64 { tops[i] = bloodseed.climate.OF[w.biomes[i].to_u64()].top }
-    w.caves.cut(corner, tops, false, mut c)
-    if stage >= .Flooded { w.caves.cut(corner, tops, true, mut c) }
-    if stage != .Open { bloodseed.caves.forget(mut c.blocks[0..65536]) }
+    for i in 0..256u64 { tops[i] = bloodseed.surface.BIOME_TOP[w.biomes[i].to_u64()] }
+    w.caves.cut_blocks_solid(corner, tops, false, x, z, hi_y, w.surface.solid_hi, mut blocks)
+    if stage >= .Flooded && bloodseed.climate.OF[corner.to_u64()].sea {
+        w.caves.cut_blocks_solid(corner, tops, true, x, z, hi_y, 0, mut blocks)
+    }
+    if stage != .Open { bloodseed.caves.forget(mut blocks[0..65536]) }
+    hi_y
+}
+
+/// Makes the chunk at (`x`, `z`), counted in chunks.
+pub fn World.fill(mut w: World, x: i64, z: i64, stage: Stage, mut c: bloodseed.chunk.Chunk) {
+    c.x = x; c.z = z
+    let _ = w.fill_blocks(x, z, stage, 256, mut c.blocks)
 }
 
 pub fn World.seed(w: World) -> u64 { w.ground.seed }

@@ -127,19 +127,15 @@ priv fn mix64(mut s: u64) -> u64 {
 
 /// Checks that the 3x3 chunk window blocks, all four live heights, and net changes match, then undoes both.
 priv fn check_scenes_equal(mut sa: bloodseed.scene.Scene, mut sb: bloodseed.scene.Scene) needs { std.test.Asserts } {
-    let (wa, wb) = (sa.window(), sb.window())
     for y in 0..256i64 { for z in -bloodseed.scene.BEFORE..32i64 {
-        let base = bloodseed.scene.at(-bloodseed.scene.BEFORE, y, z)
-        for off in [0u64, 16, 32] {
-            assert !std.simd.boolx16.any(std.simd.u16x16.load_slice(wa, base + off) != std.simd.u16x16.load_slice(wb, base + off))
+        for x in -bloodseed.scene.BEFORE..32i64 {
+            assert sa.get(x, y, z) == sb.get(x, y, z)
         }
     } }
     for h in [bloodseed.scene.Height.Surface, .Floor, .Blocking, .BlockingNoLeaves] {
-        let (ta, tb) = (sa.tops(h), sb.tops(h))
         for z in -bloodseed.scene.BEFORE..32i64 {
-            let base = bloodseed.scene.column(-bloodseed.scene.BEFORE, z)
-            for off in [0u64, 16, 32] {
-                assert !std.simd.boolx16.any(std.simd.u16x16.load_slice(ta, base + off) != std.simd.u16x16.load_slice(tb, base + off))
+            for x in -bloodseed.scene.BEFORE..32i64 {
+                assert sa.height(h, x, z) == sb.height(h, x, z)
             }
         }
     }

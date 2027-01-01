@@ -13,10 +13,11 @@ pub struct Footing {
 const REACH: i64 = 12
 
 /// How much a house adds to the density around it, by the distance along z, x and y, each from -12 to 11.
-const PULL: [f32; 13824] = pulls()
+/// Padded to 16,384 entries so masked indexing (`& 16383`) is trap-free.
+const PULL: [f32; 16384] = pulls()
 
-fn pulls() -> [f32; 13824] {
-    let out: [f32; 13824] = [0.0; 13824]
+fn pulls() -> [f32; 16384] {
+    let out: [f32; 16384] = [0.0; 16384]
     for i in 0..13824u64 {
         let (z, x, y) = ((i / 576).to_f64() - 12.0, (i / 24 % 24).to_f64() - 12.0, (i % 24).to_f64() - 12.0)
         let (flat, up) = (x * x + z * z, y + 0.5)
@@ -33,64 +34,242 @@ fn inverse_root(v: f64) -> f64 {
     guess * (1.5 - 0.5 * v * guess * guess)
 }
 
-@inline
+@inline(always) @overflow(wrap)
 fn pull(x: i64, y: i64, z: i64) -> f64 {
     let (i, j, k) = (x + REACH, y + REACH, z + REACH)
-    if i < 0 || i > 23 || j < 0 || j > 23 || k < 0 || k > 23 { 0.0 } else { PULL[(k * 576 + i * 24 + j).to_u64()].to_f64() }
+    if i < 0 || i > 23 || j < 0 || j > 23 || k < 0 || k > 23 { 0.0 } else { PULL[((k * 576 + i * 24 + j).to_u64()) & 16383].to_f64() }
 }
 
 /// How far a place lies outside from `a` to `b`.
-@inline
+@inline(always) @overflow(wrap)
 fn outside(v: i64, a: i64, b: i64) -> i64 { std.num.max(0, std.num.max(a - v, v - b)) }
 
+/// Appends the parts of `f` that can affect chunk (`x`, `z`) into `out`, updating `low` and `high`.
+@overflow(wrap)
+pub fn collect_near(f: Footing, x: i64, z: i64, mut out: Footing, mut low: i64, mut high: i64) {
+    let (x0, z0) = (x * 16, z * 16)
+    for (b, ground) in f.houses {
+        if b.x1 < x0 - 11 || b.x0 > x0 + 26 || b.z1 < z0 - 11 || b.z0 > z0 + 26 { continue }
+        out.houses.push((b, ground))
+        low = std.num.min(low, ground - REACH)
+        high = std.num.max(high, ground + REACH - 1)
+    }
+    for (a, ground, c) in f.joints {
+        if a < x0 - 11 || c < z0 - 11 || a > x0 + 27 || c > z0 + 27 { continue }
+        out.joints.push((a, ground, c))
+        low = std.num.min(low, ground - REACH)
+        high = std.num.max(high, ground + REACH - 1)
+    }
+}
+
 /// The parts of `all` that change chunk (`x`, `z`), and the layers that they change.
+@overflow(wrap)
 pub fn near(all: Vec<Footing>, x: i64, z: i64) -> (Footing, i64, i64) {
     let here = Footing { houses: [], joints: [] }
-    let (x0, z0, low, high): (i64, i64, i64, i64) = (x * 16, z * 16, 256, -1)
-    for f in all {
-        for (b, ground) in f.houses {
-            if b.x1 < x0 - REACH || b.x0 > x0 + 15 + REACH || b.z1 < z0 - REACH || b.z0 > z0 + 15 + REACH { continue }
-            here.houses.push((b, ground))
-            low = std.num.min(low, ground - REACH)
-            high = std.num.max(high, ground + REACH - 1)
-        }
-        for (a, ground, c) in f.joints {
-            if a <= x0 - REACH || c <= z0 - REACH || a >= x0 + 15 + REACH || c >= z0 + 15 + REACH { continue }
-            here.joints.push((a, ground, c))
-            low = std.num.min(low, ground - REACH)
-            high = std.num.max(high, ground + REACH - 1)
-        }
-    }
+    let (low, high): (i64, i64) = (256, -1)
+    for f in all { collect_near(f, x, z, mut here, mut low, mut high) }
     (here, std.num.max(low, 0), std.num.min(high, 255))
 }
 
 /// The bits of the densities that decide the layers from `low` to `high`, 8 layers apart.
+@overflow(wrap)
 pub fn levels(low: i64, high: i64) -> u32 {
     let out: u32 = 0
-    for k in low / 8..=std.num.min(high / 8 + 1, 31) { out |= 1u32 << k.to_u32() }
+    for k in low / 8..=std.num.min(high / 8 + 1, 31) { out |= 1u32 << (k.to_u32() & 31) }
     out
 }
 
-@inline
+@inline(always)
 fn mix(t: f64, a: f64, b: f64) -> f64 { a + t * (b - a) }
+
+/// 4-bit mask of `4`-wide cells (`0..4`) touched by local block interval `[lo..=hi]`.
+@inline(always) @overflow(wrap)
+fn span_cells(lo: i64, hi: i64) -> u32 {
+    let a = std.num.max(lo, 0i64) >> 2
+    let b = std.num.min(hi, 15i64) >> 2
+    if a > b { return 0 }
+    ((1u32 << ((b - a + 1).to_u32() & 7)) - 1) << (a.to_u32() & 3)
+}
+
+/// Pre-clipped house or joint for one layer `y`, keeping `level_core` small and branch-light.
+@derive(Copy)
+priv struct ActHouse { x0: i64, x1: i64, z0: i64, z1: i64, dy_off: u64, cells: u32 }
+
+@derive(Copy)
+priv struct ActJoint { jx: i64, jz: i64, dy_off: u64, cells: u32 }
+
+@inline(never) @overflow(wrap)
+fn level_core(
+    houses: [(bloodseed.pieces.Box, i64)], joints: [(i64, i64, i64)],
+    density: [f64], cx: i64, cz: i64, low: i64, high: i64, mut blocks: [u8]
+) requires density.len() >= 25 * bloodseed.density.LEVELS requires blocks.len() >= 65536 {
+    let (cx0, cz0) = (cx * 16, cz * 16)
+    let (south, east) = (bloodseed.density.LEVELS, 5 * bloodseed.density.LEVELS)
+    let (nh, nj) = (houses.len(), joints.len())
+
+    let ah: [ActHouse; 128] = [ActHouse { x0: 0, x1: 0, z0: 0, z1: 0, dy_off: 0, cells: 0 }; 128]
+    let aj: [ActJoint; 128] = [ActJoint { jx: 0, jz: 0, dy_off: 0, cells: 0 }; 128]
+    let ch: [ActHouse; 64] = [ActHouse { x0: 0, x1: 0, z0: 0, z1: 0, dy_off: 0, cells: 0 }; 64]
+    let cj_arr: [ActJoint; 64] = [ActJoint { jx: 0, jz: 0, dy_off: 0, cells: 0 }; 64]
+
+    for y in low..=high {
+        let (nah, naj, cap_ok): (u64, u64, bool) = (0, 0, true)
+        let cell_mask: u32 = 0
+        for hi in 0..nh {
+            let (b, g) = houses[hi]
+            let dy = y - g
+            if dy < -12 || dy > 11 { continue }
+            let xm = span_cells(b.x0 - 11 - cx0, b.x1 + 11 - cx0)
+            let zm = span_cells(b.z0 - 11 - cz0, b.z1 + 11 - cz0)
+            if xm == 0 || zm == 0 { continue }
+            let m: u32 = 0
+            if (zm & 1) != 0 { m |= xm }
+            if (zm & 2) != 0 { m |= xm << 4 }
+            if (zm & 4) != 0 { m |= xm << 8 }
+            if (zm & 8) != 0 { m |= xm << 12 }
+            cell_mask |= m
+            if nah < 128 { ah[nah] = ActHouse { x0: b.x0, x1: b.x1, z0: b.z0, z1: b.z1, dy_off: (dy + REACH).to_u64(), cells: m }; nah += 1 } else { cap_ok = false }
+        }
+        for ji in 0..nj {
+            let (jx, g, jz) = joints[ji]
+            let dy = y - g
+            if dy < -12 || dy > 11 { continue }
+            let xm = span_cells(jx - 12 - cx0, jx + 11 - cx0)
+            let zm = span_cells(jz - 12 - cz0, jz + 11 - cz0)
+            if xm == 0 || zm == 0 { continue }
+            let m: u32 = 0
+            if (zm & 1) != 0 { m |= xm }
+            if (zm & 2) != 0 { m |= xm << 4 }
+            if (zm & 4) != 0 { m |= xm << 8 }
+            if (zm & 8) != 0 { m |= xm << 12 }
+            cell_mask |= m
+            if naj < 128 { aj[naj] = ActJoint { jx, jz, dy_off: (dy + REACH).to_u64(), cells: m }; naj += 1 } else { cap_ok = false }
+        }
+        if cell_mask == 0 { continue }
+
+        let (k, up) = ((y / 8).to_u64() & 31, (y % 8).to_f64() * 0.125)
+        let empty_blk: u8 = if y < 63 { bloodseed.blocks.WATER } else { bloodseed.blocks.AIR }
+        let y_off = (y.to_u64() & 255) << 8
+
+        let cm = cell_mask
+        while cm != 0 {
+            let bit = cm.trailing_zeros().to_u64()
+            cm &= cm - 1
+            let cbit = 1u32 << (bit.to_u32() & 15)
+            let (ci, cj) = (bit & 3, bit >> 2)
+            let at = (ci * 5 + cj) * bloodseed.density.LEVELS + k
+            let c00 = mix(up, density[at], density[at + 1])
+            let c10 = mix(up, density[at + east], density[at + east + 1])
+            let c01 = mix(up, density[at + south], density[at + south + 1])
+            let c11 = mix(up, density[at + east + south], density[at + east + south + 1])
+
+            // Filter layer-active houses/joints down to the few that actually overlap this 4x4 cell.
+            let (nch, ncj, cell_ok): (u64, u64, bool) = (0, 0, cap_ok)
+            if cell_ok {
+                for ai in 0..nah {
+                    if (ah[ai].cells & cbit) != 0 {
+                        if nch < 64 { ch[nch] = ah[ai]; nch += 1 } else { cell_ok = false; break }
+                    }
+                }
+            }
+            if cell_ok {
+                for ai in 0..naj {
+                    if (aj[ai].cells & cbit) != 0 {
+                        if ncj < 64 { cj_arr[ncj] = aj[ai]; ncj += 1 } else { cell_ok = false; break }
+                    }
+                }
+            }
+            if cell_ok && nch == 0 && ncj == 0 { continue }
+
+            let (bx0, bz0) = ((ci * 4).to_i64(), (cj * 4).to_i64())
+            let wx0 = cx0 + bx0
+            let (dcx0, dcx1) = (c10 - c00, c11 - c01)
+            let (n0, n1, n2, n3) = (c00, c00 + 0.25 * dcx0, c00 + 0.5 * dcx0, c00 + 0.75 * dcx0)
+            let (f0, f1, f2, f3) = (c01, c01 + 0.25 * dcx1, c01 + 0.5 * dcx1, c01 + 0.75 * dcx1)
+            let (dz0, dz1, dz2, dz3) = (f0 - n0, f1 - n1, f2 - n2, f3 - n3)
+
+            for dz in 0..4i64 {
+                let z = bz0 + dz
+                let wz = cz0 + z
+                // Skip rows untouched by any house/joint in this cell (`mix_blocks` already wrote exact blocks).
+                if cell_ok {
+                    let row_hit = false
+                    for ai in 0..nch { if outside(wz, ch[ai].z0, ch[ai].z1) <= 11 { row_hit = true; break } }
+                    if !row_hit { for ai in 0..ncj { let jdz = wz - cj_arr[ai].jz; if jdz >= -12 && jdz <= 11 { row_hit = true; break } } }
+                    if !row_hit { continue }
+                }
+                let along = dz.to_f64() * 0.25
+                let d0 = std.num.clamp((n0 + along * dz0) / 200.0, -1.0, 1.0); d0 = d0 / 2.0 - d0 * d0 * d0 / 24.0
+                let d1 = std.num.clamp((n1 + along * dz1) / 200.0, -1.0, 1.0); d1 = d1 / 2.0 - d1 * d1 * d1 / 24.0
+                let d2 = std.num.clamp((n2 + along * dz2) / 200.0, -1.0, 1.0); d2 = d2 / 2.0 - d2 * d2 * d2 / 24.0
+                let d3 = std.num.clamp((n3 + along * dz3) / 200.0, -1.0, 1.0); d3 = d3 / 2.0 - d3 * d3 * d3 / 24.0
+
+                if cell_ok {
+                    for ai in 0..nch {
+                        let h = ch[ai]
+                        let odz = outside(wz, h.z0, h.z1)
+                        if odz > 11 { continue }
+                        let base_zk = (odz + REACH).to_u64() * 576 + h.dy_off
+                        let ox0 = outside(wx0, h.x0, h.x1)
+                        if ox0 <= 11 { d0 += PULL[(base_zk + (ox0 + REACH).to_u64() * 24) & 16383].to_f64() * 0.8 }
+                        let ox1 = outside(wx0 + 1, h.x0, h.x1)
+                        if ox1 <= 11 { d1 += PULL[(base_zk + (ox1 + REACH).to_u64() * 24) & 16383].to_f64() * 0.8 }
+                        let ox2 = outside(wx0 + 2, h.x0, h.x1)
+                        if ox2 <= 11 { d2 += PULL[(base_zk + (ox2 + REACH).to_u64() * 24) & 16383].to_f64() * 0.8 }
+                        let ox3 = outside(wx0 + 3, h.x0, h.x1)
+                        if ox3 <= 11 { d3 += PULL[(base_zk + (ox3 + REACH).to_u64() * 24) & 16383].to_f64() * 0.8 }
+                    }
+                    for ai in 0..ncj {
+                        let jt = cj_arr[ai]
+                        let jdz = wz - jt.jz
+                        if jdz < -12 || jdz > 11 { continue }
+                        let base_zk = (jdz + REACH).to_u64() * 576 + jt.dy_off
+                        let dx0 = wx0 - jt.jx
+                        if dx0 >= -12 && dx0 <= 11 { d0 += PULL[(base_zk + (dx0 + REACH).to_u64() * 24) & 16383].to_f64() * 0.4 }
+                        if dx0 + 1 >= -12 && dx0 + 1 <= 11 { d1 += PULL[(base_zk + (dx0 + 1 + REACH).to_u64() * 24) & 16383].to_f64() * 0.4 }
+                        if dx0 + 2 >= -12 && dx0 + 2 <= 11 { d2 += PULL[(base_zk + (dx0 + 2 + REACH).to_u64() * 24) & 16383].to_f64() * 0.4 }
+                        if dx0 + 3 >= -12 && dx0 + 3 <= 11 { d3 += PULL[(base_zk + (dx0 + 3 + REACH).to_u64() * 24) & 16383].to_f64() * 0.4 }
+                    }
+                } else {
+                    for (b, g) in houses {
+                        let dy = y - g
+                        if dy < -12 || dy > 11 { continue }
+                        let odz = outside(wz, b.z0, b.z1)
+                        if odz > 11 || wx0 + 3 < b.x0 - 11 || wx0 > b.x1 + 11 { continue }
+                        d0 += pull(outside(wx0, b.x0, b.x1), dy, odz) * 0.8
+                        d1 += pull(outside(wx0 + 1, b.x0, b.x1), dy, odz) * 0.8
+                        d2 += pull(outside(wx0 + 2, b.x0, b.x1), dy, odz) * 0.8
+                        d3 += pull(outside(wx0 + 3, b.x0, b.x1), dy, odz) * 0.8
+                    }
+                    for (jx, g, jz) in joints {
+                        let dy = y - g
+                        let jdz = wz - jz
+                        if dy < -12 || dy > 11 || jdz < -12 || jdz > 11 || wx0 + 3 < jx - 12 || wx0 > jx + 11 { continue }
+                        d0 += pull(wx0 - jx, dy, jdz) * 0.4
+                        d1 += pull(wx0 + 1 - jx, dy, jdz) * 0.4
+                        d2 += pull(wx0 + 2 - jx, dy, jdz) * 0.4
+                        d3 += pull(wx0 + 3 - jx, dy, jdz) * 0.4
+                    }
+                }
+
+                let row = (y_off | ((z.to_u64() & 15) << 4) | (bx0.to_u64() & 12)) & 65532
+                blocks[row] = if d0 > 0.0 { bloodseed.blocks.STONE } else { empty_blk }
+                blocks[row + 1] = if d1 > 0.0 { bloodseed.blocks.STONE } else { empty_blk }
+                blocks[row + 2] = if d2 > 0.0 { bloodseed.blocks.STONE } else { empty_blk }
+                blocks[row + 3] = if d3 > 0.0 { bloodseed.blocks.STONE } else { empty_blk }
+            }
+        }
+    }
+}
+
+/// Mixes the layers from `low` to `high` again into raw `blocks` of chunk (`cx`, `cz`).
+pub fn Footing.level_blocks(f: Footing, density: [f64], cx: i64, cz: i64, low: i64, high: i64, mut blocks: [u8]) {
+    if density.len() < 25 * bloodseed.density.LEVELS || blocks.len() < 65536 { return }
+    level_core(f.houses, f.joints, density, cx, cz, low, high, mut blocks)
+}
 
 /// Mixes the layers from `low` to `high` again, now with the houses. `density` has the 5 x 5 columns of `bloodseed.ground`, exact
 /// in these layers.
 pub fn Footing.level(f: Footing, density: [f64], low: i64, high: i64, mut c: bloodseed.chunk.Chunk) {
-    for y in low..=high {
-        let (k, up) = ((y / 8).to_u64(), (y % 8).to_f64() / 8.0)
-        for z in 0..16i64 { for x in 0..16i64 {
-            let at = (x / 4 * 5 + z / 4).to_u64() * bloodseed.density.LEVELS + k
-            let (south, east) = (bloodseed.density.LEVELS, 5 * bloodseed.density.LEVELS)
-            let (across, along) = ((x % 4).to_f64() / 4.0, (z % 4).to_f64() / 4.0)
-            let north = mix(across, mix(up, density[at], density[at + 1]), mix(up, density[at + east], density[at + east + 1]))
-            let far = mix(across, mix(up, density[at + south], density[at + south + 1]), mix(up, density[at + east + south], density[at + east + south + 1]))
-            let d = std.num.clamp(mix(along, north, far) / 200.0, -1.0, 1.0)
-            d = d / 2.0 - d * d * d / 24.0
-            let (wx, wz) = (c.x * 16 + x, c.z * 16 + z)
-            for (b, ground) in f.houses { d += pull(outside(wx, b.x0, b.x1), y - ground, outside(wz, b.z0, b.z1)) * 0.8 }
-            for (jx, ground, jz) in f.joints { d += pull(wx - jx, y - ground, wz - jz) * 0.4 }
-            c.blocks[(y << 8 | z << 4 | x).to_u64()] = if d > 0.0 { bloodseed.blocks.STONE } else if y < 63 { bloodseed.blocks.WATER } else { bloodseed.blocks.AIR }
-        } }
-    }
+    f.level_blocks(density, c.x, c.z, low, high, mut c.blocks)
 }

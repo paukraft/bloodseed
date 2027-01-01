@@ -50,7 +50,21 @@ pub struct Ground {
     /// Biomes of more chunks, for the next ones.
     priv biome_cache: bloodseed.gen.Grid
     priv col_cache: bloodseed.density.ColCache
+    priv density_scratch: bloodseed.density.Scratch
     priv band: Band
+    /// Precomputed densities for a rectangle of chunks (`rect_nw x rect_nh`, up to 8x8 chunks).
+    priv rect_x: i64
+    priv rect_z: i64
+    priv rect_nw: u64
+    priv rect_nh: u64
+    priv rect_density: Vec<f64>
+    priv rect_pos: Vec<u64>
+    priv rect_exact: [u32; 64]
+    /// Reusable filtered footing for the active chunk (avoids cloning whole village footings).
+    priv near_footing: bloodseed.footing.Footing
+    priv near_low: i64
+    priv near_high: i64
+    priv use_near: bool
     /// What structures want from the ground. Empty for the ground as it was.
     pub footings: Vec<bloodseed.footing.Footing>
 }
@@ -58,24 +72,63 @@ pub struct Ground {
 pub fn Ground.new(seed: u64) -> Ground fails { bloodseed.version.UnknownLayer } {
     Ground {
         noise: bloodseed.density.Density.new(seed), biomes: bloodseed.fine.Maker.new(.V1_16, "full:4")?, seed, grid: bloodseed.gen.Grid {}
-        density: Vec.filled(SIDE * SIDE * LEVELS, 0.0f64), col_pos: [0; 25], last: .None, biome_cache: bloodseed.gen.Grid {}, col_cache: bloodseed.density.ColCache.new(true), band: Band { data: [0; 128] }, footings: []
+        density: Vec.filled(SIDE * SIDE * LEVELS, 0.0f64), col_pos: [0; 25], last: .None, biome_cache: bloodseed.gen.Grid {}, col_cache: bloodseed.density.ColCache.new(true)
+        density_scratch: bloodseed.density.Scratch.new(), band: Band { data: [0; 128] }
+        rect_x: 0, rect_z: 0, rect_nw: 0, rect_nh: 0
+        rect_density: Vec.filled(bloodseed.density.MAX_COLS * LEVELS, 0.0f64), rect_pos: Vec.filled(bloodseed.density.MAX_COLS, 0u64)
+        rect_exact: [0; 64]
+        near_footing: bloodseed.footing.Footing { houses: [], joints: [] }, near_low: 256, near_high: -1, use_near: false
+        footings: []
     }
 }
 
 /// Switches to another world, reusing biome and density buffers.
 pub fn Ground.enter(mut g: Ground, seed: u64) {
-    g.noise.enter(seed); g.seed = seed; g.last = .None; g.biome_cache.w = 0; g.col_cache.reset(); g.footings.clear()
+    g.noise.enter(seed); g.seed = seed; g.last = .None; g.biome_cache.w = 0; g.col_cache.reset()
+    g.rect_nw = 0; g.rect_nh = 0; g.footings.clear(); g.use_near = false
+}
+
+/// Resets the reusable per-chunk footing filter before adding nearby structures via `add_near_footing`.
+pub fn Ground.begin_near_footing(mut g: Ground) {
+    g.near_footing.houses.clear(); g.near_footing.joints.clear()
+    g.near_low = 256; g.near_high = -1; g.use_near = true
+}
+
+/// Appends the houses and joints of `f` that can affect chunk (`x`, `z`) without cloning `f`.
+pub fn Ground.add_near_footing(mut g: Ground, f: bloodseed.footing.Footing, x: i64, z: i64) {
+    bloodseed.footing.collect_near(f, x, z, mut g.near_footing, mut g.near_low, mut g.near_high)
+}
+
+/// Fills raw chunk `blocks` with stone, water and air, only clearing air up to `clear_top` layers,
+/// and returns an upper bound `hi_y` (`0..=256`) above all non-air blocks written.
+pub fn Ground.fill_blocks(mut g: Ground, x: i64, z: i64, clear_top: u64, mut blocks: [u8]) -> u64 {
+    if g.use_near {
+        let (low, high) = (std.num.max(g.near_low, 0), std.num.min(g.near_high, 255))
+        let exact = if low > high { 0u32 } else { bloodseed.footing.levels(low, high) }
+        g.prepare(x, z, exact)
+        let hi_y = mix_blocks_upto(g.density, g.col_pos, mut g.band, clear_top, mut blocks)
+        if low <= high {
+            g.near_footing.level_blocks(g.density, x, z, low, high, mut blocks)
+            hi_y = std.num.max(hi_y, (high + 1).to_u64())
+        }
+        g.use_near = false
+        return hi_y
+    }
+    let (here, low, high) = bloodseed.footing.near(g.footings, x, z)
+    let exact = if low > high { 0u32 } else { bloodseed.footing.levels(low, high) }
+    g.prepare(x, z, exact)
+    let hi_y = mix_blocks_upto(g.density, g.col_pos, mut g.band, clear_top, mut blocks)
+    if low <= high {
+        here.level_blocks(g.density, x, z, low, high, mut blocks)
+        hi_y = std.num.max(hi_y, (high + 1).to_u64())
+    }
+    hi_y
 }
 
 /// Fills a chunk with stone, water and air.
 pub fn Ground.fill(mut g: Ground, x: i64, z: i64, mut c: bloodseed.chunk.Chunk) {
-    c.x = x
-    c.z = z
-    let (here, low, high) = bloodseed.footing.near(g.footings, x, z)
-    let exact = if low > high { 0u32 } else { bloodseed.footing.levels(low, high) }
-    g.prepare(x, z, exact)
-    mix_blocks(g.density, g.col_pos, mut g.band, mut c.blocks)
-    if low <= high { here.level(g.density, low, high, mut c) }
+    c.x = x; c.z = z
+    let _ = g.fill_blocks(x, z, 256, mut c.blocks)
 }
 
 /// The first layer above the stone for all 256 columns (`z * 16 + x`), `0` if a column has no stone.
@@ -93,11 +146,77 @@ pub fn Ground.coarse_heights(mut g: Ground, x: i64, z: i64, mut out: [u16]) requ
     } }
 }
 
+/// Precomputes shared density columns for a `nw x nh` rectangle of chunks (up to 8x8) in one octave-outer pass.
+/// `exact_chunks[ci * nh + cj]` supplies per-chunk exact level masks (for village/outpost footings) so they reuse the batch too.
+@overflow(wrap)
+pub fn Ground.prepare_rect_exact(mut g: Ground, cx0: i64, cz0: i64, nw: u64, nh: u64, exact_chunks: [u32]) {
+    if nw == 0 || nh == 0 || nw > 8 || nh > 8 { return }
+    let (bx, bz, bw, bh) = (cx0 * 4 - 2, cz0 * 4 - 2, nw * 4 + 5, nh * 4 + 5)
+    let k = g.biome_cache
+    if !(k.w > 0 && bx >= k.x && bz >= k.z && (bx - k.x).to_u64() + bw <= k.w && (bz - k.z).to_u64() + bh <= k.h) {
+        g.biomes.fill(g.seed, bx, bz, bw, bh, mut g.biome_cache)
+    }
+    let (nx, nz) = (nw * 4 + 1, nh * 4 + 1)
+    let ncols = nx * nz
+    let any_ex = false
+    if exact_chunks.len() >= nw * nh {
+        for idx in 0..nw * nh {
+            let ex = exact_chunks[idx]
+            g.rect_exact[idx & 63] = ex
+            if ex != 0 { any_ex = true }
+        }
+    } else {
+        for idx in 0..nw * nh { g.rect_exact[idx & 63] = 0u32 }
+    }
+    if any_ex {
+        for col in 0..ncols { g.density_scratch.exact_col[col] = 0u32 }
+        for ci in 0..nw { for cj in 0..nh {
+            let ex = g.rect_exact[(ci * nh + cj) & 63]
+            if ex == 0 { continue }
+            for dx in 0..5u64 {
+                let row = (ci * 4 + dx) * nz + cj * 4
+                for dz in 0..5u64 { g.density_scratch.exact_col[row + dz] |= ex }
+            }
+        } }
+    }
+    g.noise.rect_signs_exact(g.biome_cache, cx0 * 4, cz0 * 4, nx, nz, any_ex, mut g.col_cache, mut g.density_scratch, mut g.rect_density)
+    for col in 0..ncols { g.rect_pos[col] = col_mask(g.rect_density[col * LEVELS..(col + 1) * LEVELS]) }
+    g.rect_x = cx0; g.rect_z = cz0; g.rect_nw = nw; g.rect_nh = nh
+}
+
+/// Precomputes shared density columns for a `nw x nh` rectangle of chunks with no footing exact levels.
+@overflow(wrap)
+pub fn Ground.prepare_rect(mut g: Ground, cx0: i64, cz0: i64, nw: u64, nh: u64) {
+    let empty: [u32; 0] = []
+    g.prepare_rect_exact(cx0, cz0, nw, nh, empty)
+}
+
 /// Makes the biomes and densities of a chunk, unless they are there.
+@overflow(wrap)
 priv fn Ground.prepare(mut g: Ground, x: i64, z: i64, exact: u32) {
     if g.last == .Some((x, z)) && exact == 0 { return }
     g.prepare_biomes(x, z)
-    g.noise.chunk_signs_cached(g.grid, x * 4, z * 4, exact, mut g.col_cache, mut g.density)
+    if g.rect_nw > 0 && x >= g.rect_x && x < g.rect_x + g.rect_nw.to_i64() && z >= g.rect_z && z < g.rect_z + g.rect_nh.to_i64() {
+        let (rx, rz) = ((x - g.rect_x).to_u64(), (z - g.rect_z).to_u64())
+        if (exact & ~g.rect_exact[(rx * g.rect_nh + rz) & 63]) == 0 {
+            let (ox, oz, nz) = (rx * 4, rz * 4, g.rect_nh * 4 + 1)
+            for ci in 0..5u64 { for cj in 0..5u64 {
+                let src_c = (ox + ci) * nz + (oz + cj)
+                let dst_c = ci * 5 + cj
+                let (s_off, d_off) = (src_c * LEVELS, dst_c * LEVELS)
+                let y: u64 = 0
+                while y < 32 {
+                    std.simd.f64x4.load_slice(g.rect_density, s_off + y).store_slice(mut g.density, d_off + y)
+                    y += 4
+                }
+                g.density[d_off + 32] = g.rect_density[s_off + 32]
+                g.col_pos[dst_c] = g.rect_pos[src_c]
+            } }
+            g.last = .Some((x, z))
+            return
+        }
+    }
+    g.noise.chunk_signs_cached(g.grid, x * 4, z * 4, exact, mut g.col_cache, mut g.density_scratch, mut g.density)
     for c in 0..SIDE * SIDE { g.col_pos[c] = col_mask(g.density[c * LEVELS..(c + 1) * LEVELS]) }
     g.last = .Some((x, z))
 }
@@ -385,6 +504,12 @@ priv fn mix_slab_sea(density: [f64], col_pos: [u64], mut ab: Band, mut slab: [u8
 }
 
 /// Turns the 25 density columns of one chunk into its 65,536 blocks.
+@inline(always)
+priv fn mix_blocks(density: [f64], col_pos: [u64], mut band: Band, mut blocks: [u8]) {
+    let _ = mix_blocks_upto(density, col_pos, mut band, 256, mut blocks)
+}
+
+/// Turns the 25 density columns of one chunk into its 65,536 blocks, only clearing air up to `clear_top`.
 ///
 /// Exact sign proof (IEEE-754 RN, no FMA, `t in {0, 1/8, ..., 7/8}`):
 /// - If all 8 finite corners are `> 0.0`, `RN(b - a) >= -a`, `RN(t * d) > -a` (since `t <= 7/8 < 1`),
@@ -392,8 +517,8 @@ priv fn mix_slab_sea(density: [f64], col_pos: [u64], mut ab: Band, mut slab: [u8
 /// - If all 8 finite corners are `<= 0.0`, `RN(b - a) <= -a`, `RN(t * d) <= -a`, and `RN(a + RN(t * d)) <= 0.0`,
 ///   so no block in the cell is stone.
 @overflow(wrap)
-priv fn mix_blocks(density: [f64], col_pos: [u64], mut band: Band, mut blocks: [u8]) {
-    if blocks.len() < 65536 || col_pos.len() < 25 { return }
+priv fn mix_blocks_upto(density: [f64], col_pos: [u64], mut band: Band, clear_top: u64, mut blocks: [u8]) -> u64 {
+    if blocks.len() < 65536 || col_pos.len() < 25 { return 0 }
     let all_pos: u64 = col_pos[0]
     let any_pos: u64 = col_pos[0]
     for c in 1..25u64 {
@@ -432,12 +557,14 @@ priv fn mix_blocks(density: [f64], col_pos: [u64], mut band: Band, mut blocks: [
         }
         k += 1
     }
+    let clr = std.num.min(clear_top, 256u64) << 8
     if top_k < 8 {
         if (top_k << 11) < (63 << 8) { fill_span(mut blocks[top_k << 11..63 << 8], bloodseed.blocks.WATER) }
-        fill_span(mut blocks[63 << 8..65536], bloodseed.blocks.AIR)
-    } else if top_k < 32 {
-        fill_span(mut blocks[top_k << 11..65536], bloodseed.blocks.AIR)
+        if clr > (63 << 8) { fill_span(mut blocks[63 << 8..clr], bloodseed.blocks.AIR) }
+        return 63
     }
+    if (top_k << 11) < clr { fill_span(mut blocks[top_k << 11..clr], bloodseed.blocks.AIR) }
+    top_k << 3
 }
 
 /// Finds the first layer above the stone for all 256 columns (`z * 16 + x`), walking from the top down.

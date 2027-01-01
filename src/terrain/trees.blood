@@ -839,29 +839,73 @@ fn has_bit_in(bits: [u64], sy: i64, sz: i64, lx: i64, ly: i64, lz: i64) -> bool 
     (bits[idx >> 6] >> (idx & 63) & 1) != 0
 }
 
+/// Per-code shape lookup so `edge_face` skips 99% of tree faces in L1 without decoding `u16` states.
+const CODE_HAS_SHAPE: [bool; 256] = make_code_has_shape()
+
+fn make_code_has_shape() -> [bool; 256] {
+    let out: [bool; 256] = [false; 256]
+    for i in 0..255u64 { out[i] = bloodseed.shapes.has_shape(bloodseed.scene.CODE_TO_STATE[i]) }
+    out[255] = true
+    out
+}
+
+/// Distance (`1..=7`) for palette leaf codes `CODE_LEAF_FIRST..=CODE_LEAF_LAST`.
+const LEAF_CODE_DIST: [u8; 42] = make_leaf_code_dist()
+
+fn make_leaf_code_dist() -> [u8; 42] {
+    let out: [u8; 42] = [0; 42]
+    for i in 0..42u64 { out[i] = ((i % 7) + 1).to_u8() }
+    out
+}
+
+/// Slow fallback for escape/border/tracked leaf distance updates.
+@cold @overflow(wrap)
+fn update_leaf_nbr_slow(mut s: bloodseed.scene.Scene, nx: i64, ny: i64, nz: i64, dist: i32) -> bool {
+    let st = get_block(s, nx, ny, nz)
+    if is_leaves(st) && (dist == 1 || leaf_dist(st) > dist) {
+        if bloodseed.scene.inside(nx, ny, nz) { s.set_same_height(nx, ny, nz, leaf_with_dist(st, dist)) }
+        return true
+    }
+    false
+}
+
+/// Updates a neighbour leaf at `(nx, ny, nz)` to distance `dist` directly in the flat `u8` palette when possible.
+@inline(always) @overflow(wrap)
+fn update_leaf_nbr(mut s: bloodseed.scene.Scene, nx: i64, ny: i64, nz: i64, dist: i32, inner: bool) -> bool {
+    if inner && !s.track {
+        let pos = s.from + bloodseed.scene.at(nx, ny, nz)
+        let c = s.blocks[pos]
+        if c >= bloodseed.scene.CODE_LEAF_FIRST && c <= bloodseed.scene.CODE_LEAF_LAST {
+            let cur_d = LEAF_CODE_DIST[(c - bloodseed.scene.CODE_LEAF_FIRST).to_u64()].to_i32()
+            if dist == 1 || cur_d > dist {
+                s.blocks[pos] = (c.to_i32() + dist - cur_d).to_u8()
+                return true
+            }
+            return false
+        }
+        if c != bloodseed.scene.ESC { return false }
+    }
+    update_leaf_nbr_slow(mut s, nx, ny, nz, dist)
+}
+
+@overflow(wrap)
 fn update_leaves(mut s: bloodseed.scene.Scene, box: Box, mut sc: TreeScratch) {
     let (sx, sy, sz) = (box.x1 - box.x0 + 1, box.y1 - box.y0 + 1, box.z1 - box.z0 + 1)
     let words = ((sx * sy * sz + 63) / 64).to_u64()
     if sc.sh_bits.len() < words { sc.sh_bits = Vec.filled(words, 0u64) } else { std.slice.fill(mut sc.sh_bits[0..words], 0u64) }
     if sc.log_bits.len() < words { sc.log_bits = Vec.filled(words, 0u64) } else { std.slice.fill(mut sc.log_bits[0..words], 0u64) }
-    for p in sc.logs { mark_bit(mut sc.log_bits, box, sx, sy, sz, p.x, p.y, p.z) }
-    for p in sc.decos { mark_bit(mut sc.sh_bits, box, sx, sy, sz, p.x, p.y, p.z) }
+    for p in sc.logs { mark_bit(mut sc.log_bits[0..words], box, sx, sy, sz, p.x, p.y, p.z) }
+    for p in sc.decos { mark_bit(mut sc.sh_bits[0..words], box, sx, sy, sz, p.x, p.y, p.z) }
 
-    let (side, layer) = (bloodseed.scene.SIDE, bloodseed.scene.LAYER)
-    let step_d: [i64; 6] = [-layer, layer, -side, side, -1, 1]
     sc.curr.clear(); sc.next.clear()
     for p in sc.logs {
-        mark_bit(mut sc.sh_bits, box, sx, sy, sz, p.x, p.y, p.z)
+        mark_bit(mut sc.sh_bits[0..words], box, sx, sy, sz, p.x, p.y, p.z)
         let inner = p.x > -bloodseed.scene.BEFORE && p.x < 31 && p.y > 0 && p.y < 255 && p.z > -bloodseed.scene.BEFORE && p.z < 31
-        let base = if inner { (s.from + bloodseed.scene.at(p.x, p.y, p.z)).to_i64() } else { 0 }
         for d in 0..6u64 {
             let (nx, ny, nz) = (p.x + DX[d], p.y + DY[d], p.z + DZ[d])
-            if has_bit(sc.log_bits, sx, sy, sz, nx - box.x0, ny - box.y0, nz - box.z0) { continue }
-            let st = if inner { s.blocks[(base + step_d[d]).to_u64()] } else { get_block(s, nx, ny, nz) }
-            if is_leaves(st) {
-                let updated = leaf_with_dist(st, 1)
-                if inner || bloodseed.scene.inside(nx, ny, nz) { s.set_same_height(nx, ny, nz, updated) }
-                mark_bit(mut sc.sh_bits, box, sx, sy, sz, nx, ny, nz)
+            if has_bit(sc.log_bits[0..words], sx, sy, sz, nx - box.x0, ny - box.y0, nz - box.z0) { continue }
+            if update_leaf_nbr(mut s, nx, ny, nz, 1, inner) {
+                mark_bit(mut sc.sh_bits[0..words], box, sx, sy, sz, nx, ny, nz)
                 sc.curr.push(Pos { x: nx, y: ny, z: nz })
             }
         }
@@ -872,36 +916,33 @@ fn update_leaves(mut s: bloodseed.scene.Scene, box: Box, mut sc: TreeScratch) {
         sc.next.clear()
         for p in sc.curr {
             let inner = p.x > -bloodseed.scene.BEFORE && p.x < 31 && p.y > 0 && p.y < 255 && p.z > -bloodseed.scene.BEFORE && p.z < 31
-            let base = if inner { (s.from + bloodseed.scene.at(p.x, p.y, p.z)).to_i64() } else { 0 }
             for d in 0..6u64 {
                 let (nx, ny, nz) = (p.x + DX[d], p.y + DY[d], p.z + DZ[d])
-                let st = if inner { s.blocks[(base + step_d[d]).to_u64()] } else { get_block(s, nx, ny, nz) }
-                if is_leaves(st) && leaf_dist(st) > dist {
-                    let updated = leaf_with_dist(st, dist)
-                    if inner || bloodseed.scene.inside(nx, ny, nz) { s.set_same_height(nx, ny, nz, updated) }
-                    mark_bit(mut sc.sh_bits, box, sx, sy, sz, nx, ny, nz)
+                if update_leaf_nbr(mut s, nx, ny, nz, dist, inner) {
+                    mark_bit(mut sc.sh_bits[0..words], box, sx, sy, sz, nx, ny, nz)
                     sc.next.push(Pos { x: nx, y: ny, z: nz })
                 }
             }
         }
         std.mem.swap(mut sc.curr, mut sc.next)
     }
-    update_shape_at_edge(mut s, box, sx, sy, sz, sc.sh_bits)
+    update_shape_at_edge(mut s, box, sx, sy, sz, sc.sh_bits[0..words])
 }
 
 const SIDES: [bloodseed.pieces.Side; 6] = [.Down, .Up, .North, .South, .West, .East]
 
 @inline(always) @overflow(wrap)
 fn edge_face(mut s: bloodseed.scene.Scene, x1: i64, y1: i64, z1: i64, d: u64, fast: bool) {
+    let (x2, y2, z2) = (x1 + DX[d], y1 + DY[d], z1 + DZ[d])
     let (s1, s2): (u16, u16) = if fast {
-        let i1 = (s.from + bloodseed.scene.at(x1, y1, z1)).to_i64()
-        let delta: i64 = match d { 0 => -bloodseed.scene.LAYER, 1 => bloodseed.scene.LAYER, 2 => -bloodseed.scene.SIDE, 3 => bloodseed.scene.SIDE, 4 => -1, _ => 1 }
-        (s.blocks[i1.to_u64()], s.blocks[(i1 + delta).to_u64()])
+        let c1 = s.get_code_in(x1, y1, z1)
+        let c2 = s.get_code_in(x2, y2, z2)
+        if !CODE_HAS_SHAPE[c1.to_u64()] && !CODE_HAS_SHAPE[c2.to_u64()] { return }
+        (s.resolve_code(x1, y1, z1, c1), s.resolve_code(x2, y2, z2, c2))
     } else {
-        (get_block(s, x1, y1, z1), get_block(s, x1 + DX[d], y1 + DY[d], z1 + DZ[d]))
+        (get_block(s, x1, y1, z1), get_block(s, x2, y2, z2))
     }
     if !bloodseed.shapes.has_shape(s1) && !bloodseed.shapes.has_shape(s2) { return }
-    let (x2, y2, z2) = (x1 + DX[d], y1 + DY[d], z1 + DZ[d])
     let u1 = bloodseed.shapes.after(s, x1, y1, z1, s1, SIDES[d], s2)
     if u1 != s1 && (fast || bloodseed.scene.inside(x1, y1, z1)) { s.set(x1, y1, z1, u1) }
     let u2 = bloodseed.shapes.after(s, x2, y2, z2, s2, SIDES[d ^ 1], u1)

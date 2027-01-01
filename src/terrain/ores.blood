@@ -21,12 +21,12 @@ const IOTA2_X_F32: simd<f32, 8> = std.simd.f32x8.from_array([0.0, 1.0, 0.0, 1.0,
 const IOTA2_Z_F32: simd<f32, 8> = std.simd.f32x8.from_array([0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0])
 const IOTA2_Y_F32: simd<f32, 8> = std.simd.f32x8.from_array([0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0])
 
-const PAD8_F32: [f32; 64] = make_pad8()
+const PAD8_F32: [f32; 72] = make_pad8()
 const PAD4_DUP_F32: [f32; 40] = make_pad4_dup()
 
-fn make_pad8() -> [f32; 64] {
-    let out: [f32; 64] = [100.0; 64]
-    for nx in 0..8u64 { for i in 0..nx { out[nx * 8 + i] = 0.0 } }
+fn make_pad8() -> [f32; 72] {
+    let out: [f32; 72] = [100.0; 72]
+    for nx in 0..9u64 { for i in 0..nx { out[nx * 8 + i] = 0.0 } }
     out
 }
 
@@ -164,47 +164,10 @@ fn store4_f32(v: simd<f64, 4>, mut dst: [f32], at: u64) requires at + 4 <= dst.l
     std.simd.f32x4.from_array([a[0].to_f32(), a[1].to_f32(), a[2].to_f32(), a[3].to_f32()]).store_slice(mut dst, at)
 }
 
-@inline(always)
-fn keeps_heights(state: u16) -> bool {
-    !bloodseed.states.is(state, bloodseed.states.AIR | bloodseed.states.LEAVES) && bloodseed.states.is(state, bloodseed.states.BLOCKS_MOTION)
-}
-
-/// Scans `floor_h` (`s.tops(.OldFloor)`) to see if any column in `[lx..=lx+span] x [lz..=lz+span]` reaches `ly_u`.
-@inline(never) @overflow(wrap)
-fn box_below_floor_scan(floor_h: [u16], lx: i64, ly_u: u16, lz: i64, span: i64) -> bool requires floor_h.len() == bloodseed.scene.LAYER.to_u64() {
-    let (x_hi, z_hi) = (lx + span, lz + span)
-    if lx >= -bloodseed.scene.BEFORE && x_hi < 32 && lz >= -bloodseed.scene.BEFORE && z_hi < 32 {
-        let vly = std.simd.u16x16.splat(ly_u)
-        if span == 16 {
-            for j in lz..=z_hi {
-                let row = bloodseed.scene.column(lx, j)
-                if std.simd.boolx16.any(std.simd.u16x16.load_slice(floor_h, row) >= vly) || floor_h[row + 16] >= ly_u { return true }
-            }
-            return false
-        }
-        if span < 16 {
-            let load_x = std.num.min(lx, 16)
-            let mask: u32 = ((1u32 << (span + 1).to_u32()) - 1) << (lx - load_x).to_u32()
-            for j in lz..=z_hi {
-                if (std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(floor_h, bloodseed.scene.column(load_x, j)) >= vly) & mask) != 0 { return true }
-            }
-            return false
-        }
-    }
-    for j in lz..=z_hi {
-        let row = bloodseed.scene.column(lx, j)
-        for i in 0..=span.to_u64() { if floor_h[row + i] >= ly_u { return true } }
-    }
-    false
-}
-
-/// Fast height check: deep ores return at once, otherwise tests the centre column before scanning the box.
+/// Fast height check: delegates to `Scene`'s 3x3 floor bounds and flat `OldFloor` heightmap.
 @inline(always) @overflow(wrap)
 fn box_below_floor(s: bloodseed.scene.Scene, x: i64, z: i64, lx: i64, ly: i64, lz: i64, span: i64) -> bool {
-    if ly <= 0 { return true }
-    if ly > 256 { return false }
-    if ly <= s.height(.OldFloor, x, z) { return true }
-    box_below_floor_scan(s.tops(.OldFloor), lx, ly.to_u16(), lz, span)
+    s.box_below_old_floor(x, z, lx, ly, lz, span)
 }
 
 /// Computes the two ends of a vein in world coordinates, consuming `angle`, `y0`, `y1` from `r`.
@@ -358,14 +321,116 @@ fn raster_ball_exact(from: (f64, f64, f64), sx: f64, sy: f64, sz: f64, d: f64, w
     }
 }
 
-/// Writes the 8-layer x 16-row `vein_mask` directly into `blocks` (`s.blocks[s.from..s.from + WORLD]`) and `changes` via 16-wide SIMD.
+/// Strict prefix maximum across 8 `f32` lanes with incoming `carry`, returning `(strict_prefix_max, next_carry)`.
+@inline(always)
+fn prefix_max8(v: simd<f32, 8>, carry: f32) -> (simd<f32, 8>, f32) {
+    let neg = -1.0e9f32
+    let a = v.to_array()
+    let t1 = std.simd.f32x8.max(v, std.simd.f32x8.from_array([neg, a[0], a[1], a[2], a[3], a[4], a[5], a[6]]))
+    let b = t1.to_array()
+    let t2 = std.simd.f32x8.max(t1, std.simd.f32x8.from_array([neg, neg, b[0], b[1], b[2], b[3], b[4], b[5]]))
+    let c = t2.to_array()
+    let t3 = std.simd.f32x8.max(t2, std.simd.f32x8.from_array([neg, neg, neg, neg, c[0], c[1], c[2], c[3]]))
+    let d = t3.to_array()
+    let s = std.simd.f32x8.max(std.simd.f32x8.splat(carry), std.simd.f32x8.from_array([neg, d[0], d[1], d[2], d[3], d[4], d[5], d[6]]))
+    (s, std.f32.max(carry, d[7]))
+}
+
+/// Strict suffix maximum across 8 `f32` lanes with incoming `carry` from the right, returning `(strict_suffix_max, next_carry)`.
+@inline(always)
+fn suffix_max8(v: simd<f32, 8>, carry: f32) -> (simd<f32, 8>, f32) {
+    let neg = -1.0e9f32
+    let a = v.to_array()
+    let t1 = std.simd.f32x8.max(v, std.simd.f32x8.from_array([a[1], a[2], a[3], a[4], a[5], a[6], a[7], neg]))
+    let b = t1.to_array()
+    let t2 = std.simd.f32x8.max(t1, std.simd.f32x8.from_array([b[2], b[3], b[4], b[5], b[6], b[7], neg, neg]))
+    let c = t2.to_array()
+    let t3 = std.simd.f32x8.max(t2, std.simd.f32x8.from_array([c[4], c[5], c[6], c[7], neg, neg, neg, neg]))
+    let d = t3.to_array()
+    let s = std.simd.f32x8.max(std.simd.f32x8.splat(carry), std.simd.f32x8.from_array([d[1], d[2], d[3], d[4], d[5], d[6], d[7], neg]))
+    (s, std.f32.max(carry, d[0]))
+}
+
+/// Branchless O(N) colinear ball pruning via 1D prefix/suffix maxima (`r_j - r_i > |j - i| * step`).
+/// Only drops balls strictly contained by at least `1e-4` margin, so the union bitmask is 100% identical.
+@inline(always) @overflow(wrap)
+fn prune_fast_std(size: i32, off: u64, sx: f64, sy: f64, sz: f64, rw32: [f32; 40]) -> u64 {
+    let n = size.to_u64()
+    let len_v = std.simd.f32x8.splat(std.f64.sqrt((sx * sx + sy * sy) + sz * sz).to_f32())
+    let eps = std.simd.f32x8.splat(1.0e-4f32)
+    let neg = -1.0e9f32
+    let vneg = std.simd.f32x8.splat(neg)
+    if n <= 9 {
+        let p0 = std.simd.f32x8.load_slice(TBL_D_F32, off) * len_v
+        let r0 = std.simd.f32x8.load_slice(rw32, 0)
+        let valid0 = IOTA8_F32 < std.simd.f32x8.splat(n.to_f32())
+        let a0 = std.simd.f32x8.select(valid0, r0 + p0, vneg)
+        let b0 = std.simd.f32x8.select(valid0, r0 - p0, vneg)
+        let (pa0, ca) = prefix_max8(a0, neg)
+        let cb = if n == 9 { rw32[8] - TBL_D_F32[off + 8] * len_v.lane(0) } else { neg }
+        let (sb0, _) = suffix_max8(b0, cb)
+        let keep = std.simd.boolx8.bitmask(((a0 + eps) >= pa0) & ((b0 + eps) >= sb0)).to_u64() & ((1u64 << std.num.min(n, 8)) - 1)
+        if n == 9 {
+            let a8 = rw32[8] + TBL_D_F32[off + 8] * len_v.lane(0)
+            if a8 + 1.0e-4f32 >= ca { keep |= 1u64 << 8 }
+        }
+        return keep
+    }
+    if n == 17 {
+        let p0 = std.simd.f32x8.load_slice(TBL_D_F32, off) * len_v
+        let p1 = std.simd.f32x8.load_slice(TBL_D_F32, off + 8) * len_v
+        let r0 = std.simd.f32x8.load_slice(rw32, 0)
+        let r1 = std.simd.f32x8.load_slice(rw32, 8)
+        let (a0, b0, a1, b1) = (r0 + p0, r0 - p0, r1 + p1, r1 - p1)
+        let (pa0, ca1) = prefix_max8(a0, neg)
+        let (pa1, ca2) = prefix_max8(a1, ca1)
+        let p16 = TBL_D_F32[off + 16] * len_v.lane(0)
+        let (sb1, cb1) = suffix_max8(b1, rw32[16] - p16)
+        let (sb0, _) = suffix_max8(b0, cb1)
+        let k0 = std.simd.boolx8.bitmask(((a0 + eps) >= pa0) & ((b0 + eps) >= sb0)).to_u64()
+        let k1 = std.simd.boolx8.bitmask(((a1 + eps) >= pa1) & ((b1 + eps) >= sb1)).to_u64()
+        let keep = k0 | (k1 << 8)
+        if (rw32[16] + p16) + 1.0e-4f32 >= ca2 { keep |= 1u64 << 16 }
+        return keep
+    }
+    // `n == 33`: four 8-lane blocks plus tail ball 32.
+    let p0 = std.simd.f32x8.load_slice(TBL_D_F32, off) * len_v
+    let p1 = std.simd.f32x8.load_slice(TBL_D_F32, off + 8) * len_v
+    let p2 = std.simd.f32x8.load_slice(TBL_D_F32, off + 16) * len_v
+    let p3 = std.simd.f32x8.load_slice(TBL_D_F32, off + 24) * len_v
+    let r0 = std.simd.f32x8.load_slice(rw32, 0)
+    let r1 = std.simd.f32x8.load_slice(rw32, 8)
+    let r2 = std.simd.f32x8.load_slice(rw32, 16)
+    let r3 = std.simd.f32x8.load_slice(rw32, 24)
+    let (a0, b0, a1, b1) = (r0 + p0, r0 - p0, r1 + p1, r1 - p1)
+    let (a2, b2, a3, b3) = (r2 + p2, r2 - p2, r3 + p3, r3 - p3)
+    let (pa0, ca1) = prefix_max8(a0, neg)
+    let (pa1, ca2) = prefix_max8(a1, ca1)
+    let (pa2, ca3) = prefix_max8(a2, ca2)
+    let (pa3, ca4) = prefix_max8(a3, ca3)
+    let p32 = TBL_D_F32[off + 32] * len_v.lane(0)
+    let (sb3, cb3) = suffix_max8(b3, rw32[32] - p32)
+    let (sb2, cb2) = suffix_max8(b2, cb3)
+    let (sb1, cb1) = suffix_max8(b1, cb2)
+    let (sb0, _) = suffix_max8(b0, cb1)
+    let k0 = std.simd.boolx8.bitmask(((a0 + eps) >= pa0) & ((b0 + eps) >= sb0)).to_u64()
+    let k1 = std.simd.boolx8.bitmask(((a1 + eps) >= pa1) & ((b1 + eps) >= sb1)).to_u64()
+    let k2 = std.simd.boolx8.bitmask(((a2 + eps) >= pa2) & ((b2 + eps) >= sb2)).to_u64()
+    let k3 = std.simd.boolx8.bitmask(((a3 + eps) >= pa3) & ((b3 + eps) >= sb3)).to_u64()
+    let keep = k0 | (k1 << 8) | (k2 << 16) | (k3 << 24)
+    if (rw32[32] + p32) + 1.0e-4f32 >= ca4 { keep |= 1u64 << 32 }
+    keep
+}
+
+/// Writes the 8-layer x 16-row `vein_mask` directly into flat 8-bit `blocks` (untracked fast path).
 @inline(never) @overflow(wrap)
-fn write_vein(state: u16, vx_base: i64, vy_base: i64, vz_base: i64, y_dirty: u32, vein_mask: [u16; 128], track: bool, mut blocks: [u16], mut changes: Vec<(u32, u16)>) -> bool requires blocks.len() == bloodseed.scene.WORLD {
+fn write_vein_u8_fast(code: u8, vx_base: i64, vy_base: i64, vz_base: i64, y_dirty: u32, vein_mask: [u16], mut blocks: [u8]) -> bool requires blocks.len() == bloodseed.scene.WORLD && vein_mask.len() >= 128 {
     let side = bloodseed.scene.SIDE.to_u64()
-    let (v_state, zero16) = (std.simd.u16x16.splat(state), std.simd.u16x16.splat(0))
-    let (v_s0, v_s1, v_s2, v_s3) = (std.simd.u16x16.splat(STONES[0]), std.simd.u16x16.splat(STONES[1]), std.simd.u16x16.splat(STONES[2]), std.simd.u16x16.splat(STONES[3]))
+    let (v_code, zero16) = (std.simd.u8x16.splat(code), std.simd.u16x16.splat(0))
+    let v_stone = std.simd.u8x16.splat(bloodseed.blocks.STONE)
+    let v_g0 = std.simd.u8x16.splat(bloodseed.scene.CODE_GRANITE)
+    let v_g2 = std.simd.u8x16.splat(bloodseed.scene.CODE_ANDESITE)
     let (placed, yd) = (false, y_dirty)
-    let state_is_stone = state == STONES[0] || state == STONES[1] || state == STONES[2] || state == STONES[3]
     while yd != 0 {
         let ry = yd.trailing_zeros().to_u64()
         yd &= yd - 1
@@ -377,33 +442,53 @@ fn write_vein(state: u16, vx_base: i64, vy_base: i64, vz_base: i64, y_dirty: u32
             let rz = z_bits.trailing_zeros().to_u64()
             z_bits &= z_bits - 1
             let row_at = y_base + rz * side
-            let here = std.simd.u16x16.load_slice(blocks, row_at)
-            let is_s0 = here == v_s0
-            if !track {
-                let hit = (is_s0 | (here == v_s1) | (here == v_s2) | (here == v_s3)) & ((std.simd.u16x16.splat(vein_mask[row_off | rz]) & BIT16) != zero16)
-                if hit.any() { placed = true; std.simd.u16x16.select(hit, v_state, here).store_slice(mut blocks, row_at) }
-                continue
-            }
-            let hit_bits = std.simd.boolx16.bitmask(is_s0 | (here == v_s1) | (here == v_s2) | (here == v_s3)) & vein_mask[row_off | rz].to_u32()
-            if hit_bits == 0 { continue }
-            placed = true
-            let chg_bits = if state_is_stone { hit_bits & std.simd.boolx16.bitmask(here != v_state) } else { hit_bits }
-            if chg_bits == 0 { continue }
-            let chg_mask = (std.simd.u16x16.splat(chg_bits.to_u16()) & BIT16) != zero16
-            if (chg_bits & ~std.simd.boolx16.bitmask(is_s0)) == 0 {
-                std.simd.u16x16.select(chg_mask, v_state, here).store_slice(mut blocks, row_at)
-                while chg_bits != 0 { let b = chg_bits.trailing_zeros().to_u64(); chg_bits &= chg_bits - 1; changes.push(((row_at + b).to_u32(), STONES[0])) }
-            } else {
-                let c = chg_bits
-                while c != 0 { let b = c.trailing_zeros().to_u64(); c &= c - 1; changes.push(((row_at + b).to_u32(), blocks[row_at + b])) }
-                std.simd.u16x16.select(chg_mask, v_state, here).store_slice(mut blocks, row_at)
-            }
+            let here = std.simd.u8x16.load_slice(blocks, row_at)
+            let is_st = (here == v_stone) | ((here >= v_g0) & (here <= v_g2))
+            let hit = is_st & ((std.simd.u16x16.splat(vein_mask[row_off | rz]) & BIT16) != zero16)
+            if hit.any() { placed = true; std.simd.u8x16.select(hit, v_code, here).store_slice(mut blocks, row_at) }
         }
     }
     placed
 }
 
-/// Slow fallback when `state` alters heightmaps (e.g. air or leaves in tests).
+/// Writes the 8-layer x 16-row `vein_mask` into flat 8-bit `blocks` while recording undo changes.
+@cold @overflow(wrap)
+fn write_vein_u8_tracked(code: u8, vx_base: i64, vy_base: i64, vz_base: i64, y_dirty: u32, vein_mask: [u16], mut blocks: [u8], mut changes: Vec<(u32, u16)>) -> bool requires blocks.len() == bloodseed.scene.WORLD && vein_mask.len() >= 128 {
+    let side = bloodseed.scene.SIDE.to_u64()
+    let (v_code, zero16) = (std.simd.u8x16.splat(code), std.simd.u16x16.splat(0))
+    let v_stone = std.simd.u8x16.splat(bloodseed.blocks.STONE)
+    let v_g0 = std.simd.u8x16.splat(bloodseed.scene.CODE_GRANITE)
+    let v_g2 = std.simd.u8x16.splat(bloodseed.scene.CODE_ANDESITE)
+    let (placed, yd) = (false, y_dirty)
+    let code_is_stone = code == bloodseed.blocks.STONE || (code >= bloodseed.scene.CODE_GRANITE && code <= bloodseed.scene.CODE_ANDESITE)
+    while yd != 0 {
+        let ry = yd.trailing_zeros().to_u64()
+        yd &= yd - 1
+        let row_off = (ry & 7) << 4
+        let z_bits = std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(vein_mask, row_off) != zero16)
+        if z_bits == 0 { continue }
+        let y_base = bloodseed.scene.at(vx_base, vy_base + ry.to_i64(), vz_base)
+        while z_bits != 0 {
+            let rz = z_bits.trailing_zeros().to_u64()
+            z_bits &= z_bits - 1
+            let row_at = y_base + rz * side
+            let here = std.simd.u8x16.load_slice(blocks, row_at)
+            let is_st = (here == v_stone) | ((here >= v_g0) & (here <= v_g2))
+            let hit_bits = std.simd.boolx16.bitmask(is_st) & vein_mask[row_off | rz].to_u32()
+            if hit_bits == 0 { continue }
+            placed = true
+            let chg_bits = if code_is_stone { hit_bits & std.simd.boolx16.bitmask(here != v_code) } else { hit_bits }
+            if chg_bits == 0 { continue }
+            let c = chg_bits
+            while c != 0 { let b = c.trailing_zeros().to_u64(); c &= c - 1; changes.push(((row_at + b).to_u32(), bloodseed.scene.CODE_TO_STATE[blocks[row_at + b].to_u64()])) }
+            let chg_mask = (std.simd.u16x16.splat(chg_bits.to_u16()) & BIT16) != zero16
+            std.simd.u8x16.select(chg_mask, v_code, here).store_slice(mut blocks, row_at)
+        }
+    }
+    placed
+}
+
+/// Slow fallback when `state` alters heightmaps or is outside the 8-bit scene palette.
 @cold @overflow(wrap)
 fn write_vein_slow(state: u16, vx_base: i64, vy_base: i64, vz_base: i64, y_dirty: u32, vein_mask: [u16; 128], mut s: bloodseed.scene.Scene) -> bool {
     let (placed, yd) = (false, y_dirty)
@@ -423,14 +508,14 @@ fn write_vein_slow(state: u16, vx_base: i64, vy_base: i64, vz_base: i64, y_dirty
     placed
 }
 
-/// Fast path for all game ore sizes (`{7, 8, 9, 17, 33}`): SIMD LCG radii, colinear `f32x8` pruning,
-/// `f32x4` relative-coord bounding box, and Ziv-guarded `f32x8` rasterization into an 8x16 bitmask.
+/// Fast path for all game ore sizes (`{7, 8, 9, 17, 33}`): SIMD LCG radii, O(N) prefix/suffix pruning,
+/// and Ziv-guarded `f32x8` rasterization into an 8x16 bitmask.
 @inline(never) @overflow(wrap)
 fn vein_std(state: u16, size: i32, off: u64, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, from: (f64, f64, f64), to: (f64, f64, f64), cx_blk: i64, cy_blk: i64, cz_blk: i64) -> bool {
     let (sx, sy, sz) = (to.0 - from.0, to.1 - from.1, to.2 - from.2)
     let (bw, rw32): ([f64; 32], [f32; 40]) = ([0.0; 32], [0.0; 40])
     let bw32 = gen_radii_std(size, off, mut r, mut bw, mut rw32)
-    let alive = prune_radii_std(size, off, from, sx, sy, sz, bw, bw32, rw32)
+    let alive = prune_fast_std(size, off, sx, sy, sz, rw32)
 
     let (ox, oz) = (s.cx * 16, s.cz * 16)
     let (vx_base, vz_base, vy_base) = (cx_blk - 7, cz_blk - 7, std.num.max(cy_blk - 5, 0))
@@ -463,8 +548,9 @@ fn vein_std(state: u16, size: i32, off: u64, mut s: bloodseed.scene.Scene, mut r
         let (rx0, ry0_f, rz0_f) = (vr0.lane(0), vr0.lane(1), vr0.lane(2))
 
         let w2 = wf * wf
-        let eps = w2 * 2.0e-4f32 + 6.0e-5f32
+        let eps = w2 * 8.0e-6f32 + 2.0e-5f32
         let (w2_lo, w2_hi) = (std.simd.f32x8.splat(w2 - eps), std.simd.f32x8.splat(w2 + eps))
+        let w2_hi_s = w2 + eps
         let ambig = false
 
         if ((nx - 1) | (ny - 1) | (nz - 1)) <= 1 {
@@ -495,15 +581,17 @@ fn vein_std(state: u16, size: i32, off: u64, mut s: bloodseed.scene.Scene, mut r
             let rz1v = if nz > 1 { let t = rz0_f + 1.0f32; t * t } else { 100.0f32 }
             let rz2v = if nz > 2 { let t = rz0_f + 2.0f32; t * t } else { 100.0f32 }
             let rz3v = if nz > 3 { let t = rz0_f + 3.0f32; t * t } else { 100.0f32 }
-            let vrz01 = std.simd.f32x8.from_array([rz0v, rz0v, rz0v, rz0v, rz1v, rz1v, rz1v, rz1v])
-            let vrz23 = std.simd.f32x8.from_array([rz2v, rz2v, rz2v, rz2v, rz3v, rz3v, rz3v, rz3v])
+            let vxz01 = vrx2 + std.simd.f32x8.from_array([rz0v, rz0v, rz0v, rz0v, rz1v, rz1v, rz1v, rz1v])
+            let vxz23 = vrx2 + std.simd.f32x8.from_array([rz2v, rz2v, rz2v, rz2v, rz3v, rz3v, rz3v, rz3v])
             let ry_f = ry0_f
             for iy in 0..ny {
+                let dy2 = ry_f * ry_f
+                ry_f += 1.0f32
+                if dy2 >= w2_hi_s { continue }
                 let ry = (ry0 + iy) & 7
                 let y_off = ry << 4
-                let vxy = vrx2 + std.simd.f32x8.splat(ry_f * ry_f)
-                ry_f += 1.0f32
-                let (d01, d23) = (vxy + vrz01, vxy + vrz23)
+                let vry = std.simd.f32x8.splat(dy2)
+                let (d01, d23) = (vxz01 + vry, vxz23 + vry)
                 let (c01_lo, c01_hi, c23_lo, c23_hi) = (d01 < w2_lo, d01 < w2_hi, d23 < w2_lo, d23 < w2_hi)
                 ambig_v = ambig_v | (c01_lo != c01_hi) | (c23_lo != c23_hi)
                 let (m01, m23) = (std.simd.boolx8.bitmask(c01_lo), std.simd.boolx8.bitmask(c23_lo))
@@ -520,15 +608,21 @@ fn vein_std(state: u16, size: i32, off: u64, mut s: bloodseed.scene.Scene, mut r
             let ambig_v = std.simd.boolx8.splat(false)
             let vrx = std.simd.f32x8.splat(rx0) + IOTA8_F32
             let vrx2 = vrx * vrx + std.simd.f32x8.load_slice(PAD8_F32, nx << 3)
+            let vdz = std.simd.f32x8.splat(rz0_f) + IOTA8_F32
+            let rz2_a = (vdz * vdz).to_array()
             let ry_f = ry0_f
             for iy in 0..ny {
-                let vxy = vrx2 + std.simd.f32x8.splat(ry_f * ry_f)
+                let dy2 = ry_f * ry_f
                 ry_f += 1.0f32
-                let (ry, any_m, rz_f): (u64, u32, f32) = ((ry0 + iy) & 7, 0, rz0_f)
+                let rem_y = w2_hi_s - dy2
+                if rem_y <= 0.0f32 { continue }
+                let vxy = vrx2 + std.simd.f32x8.splat(dy2)
+                let (ry, any_m): (u64, u32) = ((ry0 + iy) & 7, 0)
                 let y_off = ry << 4
                 for iz in 0..nz {
-                    let d = vxy + std.simd.f32x8.splat(rz_f * rz_f)
-                    rz_f += 1.0f32
+                    let dz2 = rz2_a[iz & 7]
+                    if dz2 >= rem_y { continue }
+                    let d = vxy + std.simd.f32x8.splat(dz2)
                     let (c_lo, c_hi) = (d < w2_lo, d < w2_hi)
                     ambig_v = ambig_v | (c_lo != c_hi)
                     let m = std.simd.boolx8.bitmask(c_lo)
@@ -544,7 +638,11 @@ fn vein_std(state: u16, size: i32, off: u64, mut s: bloodseed.scene.Scene, mut r
         }
     }
     if y_dirty == 0 { return false }
-    if keeps_heights(state) { return write_vein(state, vx_base, vy_base, vz_base, y_dirty, vein_mask, s.track, mut s.blocks[s.from..s.from + bloodseed.scene.WORLD], mut s.changes) }
+    let code = bloodseed.scene.STATE_TO_CODE[state.to_u64()]
+    if code != bloodseed.scene.ESC && bloodseed.scene.CODE_HEIGHT_MASK[code.to_u64()] == 15 {
+        if !s.track { return write_vein_u8_fast(code, vx_base, vy_base, vz_base, y_dirty, vein_mask[0..128], mut s.blocks[s.from..s.from + bloodseed.scene.WORLD]) }
+        return write_vein_u8_tracked(code, vx_base, vy_base, vz_base, y_dirty, vein_mask[0..128], mut s.blocks[s.from..s.from + bloodseed.scene.WORLD], mut s.changes)
+    }
     write_vein_slow(state, vx_base, vy_base, vz_base, y_dirty, vein_mask, mut s)
 }
 
@@ -616,6 +714,33 @@ pub fn ore(state: u16, size: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed
     vein_large(state, size, mut s, mut r, from, to, (lx, ly, lz), (2 * reach, 2 * (2 + wide)))
 }
 
+/// Batched standard ore placement (`Count + Square + Range + Ore`), hoisting size checks across all `count` veins.
+@overflow(wrap)
+pub fn ore_range_batch(state: u16, size: i32, count: i32, low: i32, span: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random) -> bool {
+    let wide: i64 = if size >= 0 && size <= 64 { SIZE_WIDE[size.to_u64()].to_i64() } else { std.f64.ceil(((size.to_f32() / 16.0 * 2.0 + 1.0) / 2.0).to_f64()).to_i64() }
+    let reach: i64 = if size >= 0 && size <= 64 { SIZE_REACH[size.to_u64()].to_i64() } else { std.f64.ceil((size.to_f32() / 8.0).to_f64()).to_i64() + wide }
+    let off = table_offset(size)
+    let std_ok = off < 84 && s.cx > -60000000 && s.cx < 60000000 && s.cz > -60000000 && s.cz < 60000000
+    let (y_bias, span2, some) = (2 + wide, 2 * reach, false)
+    for _ in 0..count {
+        let x = r.below(16).to_i64()
+        let z = r.below(16).to_i64()
+        let y = (r.below(span) + low).to_i64()
+        let (lx, ly, lz) = (x - reach, y - y_bias, z - reach)
+        if !box_below_floor(s, x, z, lx, ly, lz, span2) {
+            let _ = r.next(24); let _ = r.below(3); let _ = r.below(3)
+            continue
+        }
+        let (from, to) = vein_ends(size, s.cx, s.cz, x, y, z, mut r)
+        if std_ok {
+            if vein_std(state, size, off, mut s, mut r, from, to, x, y, z) { some = true }
+        } else {
+            if vein_large(state, size, mut s, mut r, from, to, (lx, ly, lz), (span2, 2 * y_bias)) { some = true }
+        }
+    }
+    some
+}
+
 /// The overworld ores of 1.16.5, for searching without ground.
 @derive(Copy, Eq, Show)
 pub enum Ore { Dirt, Gravel, Granite, Diorite, Andesite, Coal, Iron, Gold, Redstone, Diamond, Lapis, BadlandsGold, Infested }
@@ -636,7 +761,7 @@ pub fn Veins.new() -> Veins { Veins { veins: [], balls: [] } }
 pub fn Veins.clear(mut v: Veins) { v.veins.clear(); v.balls.clear() }
 
 /// Lists every vein of `kind` in chunk `(cx, cz)` of `seed` without building ground, reusing `out`.
-/// Shares `vein_ends`, `gen_radii_std` and `prune_radii_std` with `ore`. Does not check terrain heights (deep ores such as Diamond, Lapis and Redstone are always below ground).
+/// Shares `vein_ends` and `gen_radii_std` with `ore`, with exact pairwise pruning. Does not check terrain heights (deep ores such as Diamond, Lapis and Redstone are always below ground).
 @overflow(wrap)
 pub fn veins_into(kind: Ore, seed: u64, cx: i64, cz: i64, mut out: Veins) {
     out.clear()
@@ -688,13 +813,7 @@ fn floor(v: f64) -> i64 { std.f64.floor(v).to_i64() }
 /// One block instead of another.
 @overflow(wrap)
 pub fn swap(from: u16, to: u16, mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> bool {
-    if y >= 0 && y <= 255 {
-        let i = bloodseed.scene.at(x, y, z)
-        let idx = s.from + i
-        if s.blocks[idx] == from && from != to {
-            if keeps_heights(from) && keeps_heights(to) { if s.track { s.changes.push((i.to_u32(), from)) }; s.blocks[idx] = to } else { s.set(x, y, z, to) }
-        }
-    }
+    s.swap_block(x, y, z, from, to)
     true
 }
 
