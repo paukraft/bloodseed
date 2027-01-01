@@ -443,84 +443,6 @@ priv fn patch_noise(mut info: Option<bloodseed.noise.Octaves>) -> bloodseed.nois
     n
 }
 
-/// Applies one boundary face update using `bloodseed.shapes.after`, matching `StructureTemplate.updateShapeAtEdge`.
-priv fn tree_edge_step(mut s: bloodseed.scene.Scene, x1: i64, y1: i64, z1: i64, d: bloodseed.pieces.Side) {
-    let (dx, dy, dz) = d.step()
-    let (x2, y2, z2) = (x1 + dx, y1 + dy, z1 + dz)
-    let s1 = if bloodseed.scene.inside(x1, y1, z1) { s.get(x1, y1, z1) } else { AIR }
-    let s2 = if bloodseed.scene.inside(x2, y2, z2) { s.get(x2, y2, z2) } else { AIR }
-    let n1 = bloodseed.shapes.after(s, x1, y1, z1, s1, d, s2)
-    if n1 != s1 && bloodseed.scene.inside(x1, y1, z1) { s.set(x1, y1, z1, n1) }
-    let n2 = bloodseed.shapes.after(s, x2, y2, z2, s2, d.opposite(), n1)
-    if n2 != s2 && bloodseed.scene.inside(x2, y2, z2) { s.set(x2, y2, z2, n2) }
-}
-
-/// Places a village tree and runs full `bloodseed.shapes.after` updates on its exposed boundary faces
-/// (updating adjacent fences, walls, snow layers, and other structure blocks `trees.blood` does not cover).
-priv fn place_village_tree(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) {
-    let sy = if bloodseed.scene.inside(x, 0, z) { s.height(.Floor, x, z) } else { y }
-    let (x0, x1) = (std.num.max(-16i64, x - 6), std.num.min(31i64, x + 6))
-    let (z0, z1) = (std.num.max(-16i64, z - 6), std.num.min(31i64, z + 6))
-    let (y0, y1) = (std.num.max(0i64, sy), std.num.min(255i64, sy + 13))
-    if x0 > x1 || y0 > y1 || z0 > z1 {
-        let _ = bloodseed.trees.tree(t, mut s, mut r, x, y, z)
-        return
-    }
-    let (nx, ny, nz) = ((x1 - x0 + 1).to_u64(), (y1 - y0 + 1).to_u64(), (z1 - z0 + 1).to_u64())
-    let snap: Vec<u16> = Vec.with_capacity(nx * ny * nz)
-    for px in x0..=x1 { for py in y0..=y1 { for pz in z0..=z1 { snap.push(s.get(px, py, pz)) } } }
-    if !bloodseed.trees.tree(t, mut s, mut r, x, y, z) { return }
-    let (bx0, by0, bz0, bx1, by1, bz1) = (std.i64.MAX, std.i64.MAX, std.i64.MAX, std.i64.MIN, std.i64.MIN, std.i64.MIN)
-    let tree_cells: Vec<(i64, i64, i64)> = []
-    let k: u64 = 0
-    for px in x0..=x1 { for py in y0..=y1 { for pz in z0..=z1 {
-        let now = s.get(px, py, pz)
-        if now != snap[k] && bloodseed.states.is(now, bloodseed.states.LOGS | bloodseed.states.LEAVES) {
-            if px < bx0 { bx0 = px }; if px > bx1 { bx1 = px }
-            if py < by0 { by0 = py }; if py > by1 { by1 = py }
-            if pz < bz0 { bz0 = pz }; if pz > bz1 { bz1 = pz }
-            tree_cells.push((px, py, pz))
-        }
-        k += 1
-    } } }
-    if bx0 > bx1 { return }
-    let (sx, sy2, sz) = ((bx1 - bx0 + 1).to_u64(), (by1 - by0 + 1).to_u64(), (bz1 - bz0 + 1).to_u64())
-    let bits: Vec<u64> = Vec.filled((sx * sy2 * sz + 63) / 64, 0)
-    for (px, py, pz) in tree_cells {
-        let i = ((px - bx0).to_u64() * sy2 + (py - by0).to_u64()) * sz + (pz - bz0).to_u64()
-        bits[i >> 6] |= 1u64 << (i & 63)
-    }
-    for ix in 0..sx { for iy in 0..sy2 {
-        let (prev, base) = (false, (ix * sy2 + iy) * sz)
-        for iz in 0..=sz {
-            let cur = iz < sz && ((bits[(base + iz) >> 6] >> ((base + iz) & 63)) & 1 == 1)
-            if !prev && cur { tree_edge_step(mut s, bx0 + ix.to_i64(), by0 + iy.to_i64(), bz0 + iz.to_i64(), .North) }
-            if prev && !cur { tree_edge_step(mut s, bx0 + ix.to_i64(), by0 + iy.to_i64(), bz0 + iz.to_i64() - 1, .South) }
-            prev = cur
-        }
-    } }
-    for iz in 0..sz { for ix in 0..sx {
-        let prev = false
-        for iy in 0..=sy2 {
-            let i = (ix * sy2 + iy) * sz + iz
-            let cur = iy < sy2 && ((bits[i >> 6] >> (i & 63)) & 1 == 1)
-            if !prev && cur { tree_edge_step(mut s, bx0 + ix.to_i64(), by0 + iy.to_i64(), bz0 + iz.to_i64(), .Down) }
-            if prev && !cur { tree_edge_step(mut s, bx0 + ix.to_i64(), by0 + iy.to_i64() - 1, bz0 + iz.to_i64(), .Up) }
-            prev = cur
-        }
-    } }
-    for iy in 0..sy2 { for iz in 0..sz {
-        let prev = false
-        for ix in 0..=sx {
-            let i = (ix * sy2 + iy) * sz + iz
-            let cur = ix < sx && ((bits[i >> 6] >> (i & 63)) & 1 == 1)
-            if !prev && cur { tree_edge_step(mut s, bx0 + ix.to_i64(), by0 + iy.to_i64(), bz0 + iz.to_i64(), .West) }
-            if prev && !cur { tree_edge_step(mut s, bx0 + ix.to_i64() - 1, by0 + iy.to_i64(), bz0 + iz.to_i64(), .East) }
-            prev = cur
-        }
-    } }
-}
-
 priv fn place_feature(feat: bloodseed.pools.Feature, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, mut ice_t: bool, mut pump_t: bool, mut info: Option<bloodseed.noise.Octaves>, x: i64, y: i64, z: i64) {
     let dummy = false
     match feat {
@@ -528,10 +450,10 @@ priv fn place_feature(feat: bloodseed.pools.Feature, mut s: bloodseed.scene.Scen
         .BerryBush => { let _ = bloodseed.plants.patch(bloodseed.plans.PATCHES[16], patch_noise(mut info), mut s, mut r, x, y, z) }
         .TaigaGrass => { let _ = bloodseed.plants.patch(bloodseed.plans.PATCHES[15], patch_noise(mut info), mut s, mut r, x, y, z) }
         .PlainsFlower => { let _ = bloodseed.plants.patch(bloodseed.plans.PATCHES[7], patch_noise(mut info), mut s, mut r, x, y, z) }
-        .OakTree => place_village_tree(bloodseed.plans.TREES[1], mut s, mut r, x, y, z)
-        .PineTree => place_village_tree(bloodseed.plans.TREES[8], mut s, mut r, x, y, z)
-        .AcaciaTree => place_village_tree(bloodseed.plans.TREES[17], mut s, mut r, x, y, z)
-        .SpruceTree => place_village_tree(bloodseed.plans.TREES[4], mut s, mut r, x, y, z)
+        .OakTree => { let _ = bloodseed.trees.tree(bloodseed.plans.TREES[1], mut s, mut r, x, y, z) }
+        .PineTree => { let _ = bloodseed.trees.tree(bloodseed.plans.TREES[8], mut s, mut r, x, y, z) }
+        .AcaciaTree => { let _ = bloodseed.trees.tree(bloodseed.plans.TREES[17], mut s, mut r, x, y, z) }
+        .SpruceTree => { let _ = bloodseed.trees.tree(bloodseed.plans.TREES[4], mut s, mut r, x, y, z) }
         .HayPile => block_pile(0, mut dummy, mut s, mut r, x, y, z)
         .MelonPile => block_pile(1, mut dummy, mut s, mut r, x, y, z)
         .SnowPile => block_pile(2, mut dummy, mut s, mut r, x, y, z)
