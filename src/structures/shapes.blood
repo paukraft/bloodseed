@@ -222,7 +222,7 @@ fn bush_ok(st: u16, below: u16) -> bool {
     if b == 3357 || b == 4776 || b == 4784 || b == 6334 || b == 6342 || b == 9223 { return block_of(below) == 3365 }
     if b == 1344 { return below == 66 || below == 67 || below == 10 || below == 11 || block_of(below) == 12 || below == 7886 || (below >= 6851 && below <= 6866) }
     if b == 5018 { return (bloodseed.states.is(below, bloodseed.states.WET) && bloodseed.states.is(below, bloodseed.states.SOURCE)) || T.flags[below.to_u64()] & F_ICE != 0 }
-    if b == 1425 || b == 1426 { let bb = block_of(below); return bb == 5016 || bb == 12 || below == 14978 || below == 14995 || bloodseed.states.is(below, bloodseed.states.SOLID_RENDER) }
+    if b == 1425 || b == 1426 { let bb = block_of(below); return bb == 5016 || bb == 12 || below == 14978 || below == 14995 }
     if b == 1423 { return is_dirt(below) || below == 3999 || below == 4000 || below == 4001 }
     if b == 1346 || b == 1345 { return is_sturdy(below, .Up) && below != 9257 }
     is_dirt(below)

@@ -23,6 +23,7 @@ pub enum Structure {
     Stronghold(bloodseed.strongholds.Stronghold)
     Temple(bloodseed.temples.Temple)
     Monument(bloodseed.monuments.Monument)
+    Mansion(bloodseed.mansions.Mansion)
 }
 
 /// Lays out the structure that starts in chunk (`x`, `z`). `Nothing` for kinds that bloodseed cannot build yet.
@@ -32,6 +33,7 @@ pub fn Builder.make(mut b: Builder, kind: bloodseed.places.Kind, x: i64, z: i64)
         .Stronghold => .Stronghold(bloodseed.strongholds.make(b, x, z))
         .DesertTemple | .JungleTemple | .SwampHut | .BuriedTreasure => .Temple(bloodseed.temples.make(b, kind, x, z))
         .Monument => .Monument(bloodseed.monuments.make(b, x, z))
+        .Mansion => if b.jar.is_some() { .Mansion(bloodseed.mansions.make(mut b, x, z)?) } else { .Nothing }
         _ => .Nothing
     }
 }
@@ -44,6 +46,7 @@ pub fn Structure.pieces(s: Structure) -> Vec<(str, bloodseed.pieces.Box)> {
         .Stronghold(h) => h.pieces()
         .Temple(t) => t.pieces()
         .Monument(m) => m.pieces()
+        .Mansion(m) => m.pieces()
     }
 }
 
@@ -72,5 +75,6 @@ pub fn Builder.build(mut b: Builder, mut s: Structure, mut scene: bloodseed.scen
         .Stronghold(h) => h.build(mut scene, mut r)
         .Temple(t) => t.build(mut scene, mut r)
         .Monument(m) => m.build(mut scene, mut r)
+        .Mansion(m) => m.build(mut scene, mut b, mut r)?
     }
 }
