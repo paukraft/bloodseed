@@ -1,9 +1,8 @@
 ![bloodseed, spelled by nine islands, next to an island in the shape of a drop of blood](docs/header.png)
 
 <p align="center">
-  <b>Draw a shape. Get the Minecraft seed.</b><br>
-  Countries, logos, faces, your own name. Can go through all 18 quintillion seeds in under 3 minutes, on 8 CPU threads.<br>
-  Written in <a href="https://blood-lang.org">Blood</a>, for people and their agents.
+  <b>Minecraft's biome generation, rebuilt in <a href="https://blood-lang.org">Blood</a>. Search every seed for anything on the map.</b><br>
+  For people and their agents.
 </p>
 
 <p align="center">
@@ -12,8 +11,15 @@
   <img alt="Linux x86-64" src="https://img.shields.io/badge/platform-Linux_x86--64-8c1019">
 </p>
 
+- **The generator**: exact biome maps for Java Beta 1.8 to 1.17, several times faster than cubiomes.
+- **The solver**: says which seeds have what you want, without trying them one by one. It can go through all 18 quintillion
+  in under 3 minutes on 8 threads.
+- **Your own search**: say what must be there and score the rest in a short Blood file. Threads, machines and the list of the
+  best are done for you.
+- **Ready-made searches**: islands, snow and biomes, or land in the shape of a country, a logo or your name.
+
 Every letter up there is a real island in a real Minecraft world, and so is the drop. bloodseed found them, we only
-cropped and coloured them. [Seeds and places](docs/finds.md).
+cropped and coloured them. So are these. [Seeds and places](docs/finds.md).
 
 ![Islands in the shape of the United States, Germany, India, France and Poland](docs/countries.png)
 
@@ -49,19 +55,6 @@ yourself</a>.</sub>
 
 **Exact:** 529 million map cells in 15 versions compared with Mojang's own code. None differ. [Check it](truth/README.md).
 
-## What you can do
-
-| Goal | Command |
-|---|---|
-| Find seeds by what is where | `bloodseed find --mushroom 0,0 --snow 3,1` |
-| Find an island in any shape | `bloodseed shape shapes/germany.png --draw germany.png` |
-| Find a logo or a face, small enough to see from the air | `bloodseed picture shapes/smiley.png --ink islets --gap 0 --from 16 --to 26 --draw smiley.png` |
-| Draw the map of a seed | `bloodseed render -5 -o map.png --layer full:4` |
-| Spread a search over many machines | `--shards 32 --shard 0`, or `bloodseed fleet` |
-| Learn the rest, in short topics | `bloodseed guide` |
-
-Agents start with [SKILL.md](skills/bloodseed/SKILL.md). Before you search a shape, read [shapes.md](skills/bloodseed/shapes.md).
-
 ## Your own search
 
 One short file. Threads, shards, the best list and the report are done for you.
@@ -89,6 +82,19 @@ project, add it to the `deps` of `package.blood` and run `blood pkg lock`:
 ```blood
 Dep { name: "bloodseed", source: .Git { url: "https://github.com/paukraft/bloodseed.git", rev: "COMMIT" }, caps: [.Scheduler, .Stdio, .Env, .Process] }
 ```
+
+## Ready to use
+
+| Goal | Command |
+|---|---|
+| Find seeds by what is where | `bloodseed find --mushroom 0,0 --snow 3,1` |
+| Find an island in any shape | `bloodseed shape shapes/germany.png --draw germany.png` |
+| Find a logo or a face, small enough to see from the air | `bloodseed picture shapes/smiley.png --ink islets --gap 0 --from 16 --to 26 --draw smiley.png` |
+| Draw the map of a seed | `bloodseed render -5 -o map.png --layer full:4` |
+| Spread a search over many machines | `--shards 32 --shard 0`, or `bloodseed fleet` |
+| Learn the rest, in short topics | `bloodseed guide` |
+
+Agents start with [SKILL.md](skills/bloodseed/SKILL.md). Before you search a shape, read [shapes.md](skills/bloodseed/shapes.md).
 
 ## Limits
 

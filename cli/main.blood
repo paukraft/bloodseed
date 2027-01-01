@@ -1,7 +1,7 @@
 /// The command line of bloodseed.
 namespace bloodseed.cli
 
-/// Finds Minecraft seeds by shape, islands, snow or biomes, and draws their maps.
+/// Searches every Minecraft seed for anything on its biome map, and draws the maps.
 @derive(cli.Command)
 @cli.Command(name: "bloodseed", version: "0.1.0", after_help: "New here? Run `bloodseed guide`. Exit codes: 0 done, 1 cannot write to stdout, 2 wrong input or a file that cannot be read or written.")
 pub enum Command {
