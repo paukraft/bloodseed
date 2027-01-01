@@ -1,0 +1,62 @@
+/// A round island of 8192 blocks, alone in the ocean, in the biomes of 1.0 to 1.6.
+///
+/// Shows a score written by hand: a coarse check first, then the score on a finer map.
+///
+/// blood run bloodseed.examples.island.main --release -- --seconds 30
+namespace bloodseed.examples.island
+
+/// The window: 6 x 6 continent cells with the island in the middle.
+const SIDE: u64 = 6
+
+/// Fields are the buffers of one thread.
+pub struct Round { land: bloodseed.land.Land, disc: Vec<u64> }
+
+pub fn Round.new() -> Round {
+    let r = Round { land: bloodseed.land.Land.new(-3, -3, SIDE, SIDE), disc: Vec.filled(2 * 16 * SIDE, 0) }
+    for k in 0..256 * SIDE * SIDE {
+        let (x, z) = (k % (16 * SIDE), k / (16 * SIDE))
+        let (dx, dz) = (x.to_i64() - 48, z.to_i64() - 48)
+        if dx * dx + dz * dz < 256 { r.disc[x / 64 * 16 * SIDE + z] |= 1 << x % 64 }
+    }
+    r
+}
+
+impl bloodseed.search.Judge for Round {
+    fn checks() -> Vec<str> { ["coarse"] }
+
+    /// At most 100 of the 576 cells of 1024 blocks are land. This leaves the maps for `score`.
+    fn check(mut r: Round, _n: u64, seed: u64, _at: bloodseed.search.Place) -> bool {
+        r.land.start(seed)
+        r.land.continents()
+        let _ = r.land.to_2048()
+        let cells: u64 = 0
+        for row in r.land.to_1024() { cells += row.popcount() }
+        cells <= 100
+    }
+
+    /// The land inside the disc and the land outside it, as intersection over union.
+    fn score(mut r: Round, _seed: u64, _at: bloodseed.search.Place) -> f64 {
+        let _ = r.land.to_512()
+        let mask = r.land.to_256()
+        let (both, either): (u64, u64) = (0, 0)
+        for i in 0..r.disc.len() {
+            both += (mask[i] & r.disc[i]).popcount()
+            either += (mask[i] | r.disc[i]).popcount()
+        }
+        both.to_f64() / either.to_f64()
+    }
+}
+
+/// Land in the four continent cells of the island and none in the twelve around them.
+pub fn search() -> bloodseed.search.Search {
+    let wishes: Vec<bloodseed.wish.Wish> = []
+    for k in 0..16i64 {
+        let (x, z) = (k % 4 - 2, k / 4 - 2)
+        wishes.push(if x < -1 || x > 0 || z < -1 || z > 0 { .Ocean { x, z } } else { .Land { x, z } })
+    }
+    bloodseed.search.Search { version: .V1_3, wishes }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } { bloodseed.search.main(search(), Round.new()) }
+}

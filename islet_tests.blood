@@ -1,0 +1,32 @@
+namespace bloodseed.islet
+
+/// Two sails and a hull.
+fn boat() -> bloodseed.picture.Picture {
+    let has: Vec<bool> = []
+    for y in 0..96i64 { for x in 0..104i64 {
+        let left = y < 70 && x < 66 && 2 * (x - 9) >= 70 - y && 5 * (x - 45) < y
+        let right = y >= 26 && y < 70 && x > 60 && x < 102 && x - 60 > 70 - y
+        has.push(left || right || y >= 76)
+    } }
+    bloodseed.picture.added(104, 96, has)
+}
+
+fn goals() -> Vec<bloodseed.fit.Goal> { [bloodseed.fit.Goal.new(boat(), 21.0 + k.to_f64() / 4.0, 1.0, (k % 4).to_f64(), (k / 4).to_f64()) for k in 0..16u64] }
+
+test "hits have land where the pattern wants it, and some show the picture" {
+    let all = goals()
+    let (hits, tally) = search(all, 5, std.perf.now_ns() + 6000000000, 1000, 11)
+    assert hits.len() > 0 && tally.hits == hits.len() && tally.solved > 0
+    let (best, gone, all_cells): (f64, u64, u64) = (0.0, 0, 0)
+    for h in hits {
+        if h.game == "" { continue }
+        let q = all[h.goal]
+        let g = bloodseed.fine.map(bloodseed.fine.Release.parse(h.game)?, h.seed, "hills:64", h.x, h.z, q.nx, q.nz)?
+        let land = [c for c in g.cells if !bloodseed.fine.is_water(c)].len()
+        // The river noise overrules the draws in two cells of 29.
+        gone += h.cells.saturating_sub(land)
+        all_cells += h.cells
+        best = std.num.max(best, h.rank)
+    }
+    assert best > 0.15 && gone * 10 < all_cells
+}

@@ -1,0 +1,78 @@
+namespace bloodseed.hope
+
+const LOW: u64 = 0x1a2b3c4
+
+/// A window with some continents, and weights with a slope.
+fn start(l: bloodseed.land.Land) -> (Hope, Vec<f32>) {
+    let h = Hope.new()
+    h.cw = 6
+    h.ch = 4
+    for c in [(1u64, 1u64), (2, 1), (4, 2), (3, 3)] { h.after[0][(c.1 + 1) * wide(0) + c.0 + 1] = 0.9 }
+    let weight: Vec<f32> = Vec.filled(size(3), 0.0)
+    for r in 8..40u64 { for n in 8..56u64 { weight[r * wide(3) + n] = (n.to_f32() - 30.0) * 0.001 + r.to_f32() * 0.0005 } }
+    let _ = h.look(l, weight, 0, 3)
+    (move h, move weight)
+}
+
+fn land() -> bloodseed.land.Land {
+    let l = bloodseed.land.Land.new(-3, -2, 6, 4)
+    l.start(LOW)
+    l.draw_zooms(3)
+    l
+}
+
+test "blame is the slope of look" {
+    let l = land()
+    let (h, weight) = start(l)
+    h.blame(l, weight, 0, 3)
+    for level in 0..3u64 {
+        let k: u64 = 1 << level
+        for step in 0..12u64 {
+            let (r, n) = (k + step * 5 % (4 * k), k + step * 7 % (6 * k))
+            let at = r * wide(level) + n
+            let was = h.after[level][at]
+            h.after[level][at] = was + 0.02
+            let more = h.look(l, weight, level, 3)
+            h.after[level][at] = was - 0.02
+            let less = h.look(l, weight, level, 3)
+            h.after[level][at] = was
+            let _ = h.look(l, weight, level, 3)
+            assert std.f64.abs(((more - less) / 0.04 - h.after_worth[level][at]).to_f64()) < 0.002
+        }
+    }
+}
+
+test "the hope is near the mean of drawn worlds" {
+    let l = land()
+    let (h, weight) = start(l)
+    let rows: [u32; 7] = [0; 7]
+    for c in [(1u64, 1u64), (2, 1), (4, 2), (3, 3)] {
+        h.after[0][(c.1 + 1) * wide(0) + c.0 + 1] = 1.0
+        rows[c.1 + 1] |= 1 << (c.0 + 1).to_u32()
+    }
+    let hope = h.look(l, weight, 0, 3).to_f64()
+    let (mean, s): (f64, u64) = (0.0, 5)
+    for _ in 0..400 {
+        s = bloodseed.rng.step(s, 9)
+        l.start(LOW | s >> 26 << 26)
+        l.set_continents(rows)
+        let _ = l.to_2048()
+        let _ = l.to_1024()
+        mean += sum(weight, l.to_512(), 3, 6, 4).to_f64() / 400.0
+    }
+    assert std.f64.abs(hope - mean) < 0.05 * std.f64.abs(mean)
+}
+
+test "land from the caller goes on like drawn land" {
+    let l = land()
+    let seed = LOW | 77 << 40
+    l.start(seed)
+    l.continents()
+    let _ = l.to_2048()
+    let rows: [u64; 24] = [0; 24]
+    for r in 0..12u64 { rows[r] = l.lo[r] }
+    let drawn = l.to_1024().to_vec()
+    l.start(seed)
+    l.set_2048(rows)
+    assert l.to_1024().to_vec() == drawn
+}

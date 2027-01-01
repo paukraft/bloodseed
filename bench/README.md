@@ -1,0 +1,147 @@
+# Benchmark
+
+Four questions, answered by Mojang's own code, by the seed tools we found, and by bloodseed. This folder is not part of
+the product.
+
+Measured on 1 January 2027 on nine Boat machines at once, one round each: 8 threads of an AMD EPYC with AVX-512, 16 GB,
+Ubuntu 24.04. Every number is the median of the nine, and "times faster" is the median of what each machine saw, with the
+lowest and highest in brackets. `results.tsv` has every single number, `machine.txt` the machines and a hash of the sources.
+gcc 13.3 with `-O3 -march=native`, OpenJDK 11.0.33, Blood 0.0.28 with `BLOOD_CPU=x86-64-v4`. "AVX2" is bloodseed built
+without that, for CPUs without AVX-512, but measured on the same machines.
+
+Times differ by up to a factor of two between machines, because others share the host. Compare tools within a table.
+
+## A. Biome map of 160 x 80 cells
+
+Cells of 256 blocks:
+
+| tool | 1.6.4, 1 thread | 8 threads | 1.12.2, 1 thread | 8 threads |
+|---|---|---|---|---|
+| Minecraft's own classes | 270 us | | 622 us | |
+| mc_biome (Java) | 16,300 us | | 137,000 us | |
+| cubiomes | 168 us | 27.0 us | 350 us | 72.7 us |
+| bloodseed, AVX2 | 57.7 us | 12.0 us | 104 us | 23.5 us |
+| **bloodseed** | **21.4 us** | **5.3 us** | **33.7 us** | **8.7 us** |
+| times faster than cubiomes | 7.8 (6.6 to 8.0) | 6.2 (5.1 to 7.2) | 10.4 (8.6 to 11.0) | 8.4 (6.9 to 9.8) |
+
+Cells of 4 blocks, with hills, rivers and beaches. Here the lead is smaller:
+
+| tool | 1.6.4, 1 thread | 8 threads | 1.12.2, 1 thread | 8 threads |
+|---|---|---|---|---|
+| cubiomes | 81.4 us | 19.2 us | 117 us | 26.2 us |
+| bloodseed, AVX2 | 39.0 us | 11.1 us | 49.2 us | 14.0 us |
+| **bloodseed** | **27.4 us** | **7.6 us** | **33.3 us** | **9.4 us** |
+| times faster than cubiomes | 2.9 (2.6 to 3.0) | 2.7 (2.2 to 3.3) | 3.4 (2.4 to 3.8) | 2.8 (2.4 to 3.2) |
+
+## B. All seeds with land in 8 given continent cells
+
+Cells of 4096 blocks: (-3,-2) (-3,-1) (-2,1) (1,-2) (2,-2) (3,-2) (1,1) (4,1). About one seed in 10^8 has them all.
+
+| tool | seeds per second, 1 thread | 8 threads | time for all 2^64, 8 threads |
+|---|---|---|---|
+| Minecraft's own classes | 5.6 million | | 104,000 years with 1 thread, extrapolated |
+| cubiomes, its map of the window | 11.7 million | 30 million | 19,000 years, extrapolated |
+| cubiomes, wanted cells only | 104 million | 304 million | 1,900 years, extrapolated |
+| mc_biome `BiomeDevice` | 11.4 billion | | 51 years with 1 thread, extrapolated |
+| cubiomes + low bit filter | 15.5 billion | 67 billion | 8.7 years, extrapolated |
+| cubiomes + low bit filter in vectors | 318 billion | 1.2 trillion | 181 days, extrapolated |
+| bloodseed, AVX2 | 2.5 x 10^16 | 9.3 x 10^16 | 218 seconds, measured (98 to 228) |
+| **bloodseed** | **3.8 x 10^16** | **1.4 x 10^17** | **156 seconds, measured (72 to 161)** |
+
+Against the fastest filter the full run is 111,000 times faster (86,000 to 130,000). All 18 full runs found the same
+183,965,067,060 seeds. By chance alone one expects 183,963,600,529: of 2^25 low parts 130,714 can have all eight cells, and
+each of them has the eight cells once in 5^8 seeds.
+
+What the numbers mean:
+- The low bit filter is the known trick: whether a draw of 10 is even depends on the low 25 bits of the seed only, so
+  255 of 256 low parts are ruled out at once. Seeds ruled out that way count as checked, for every tool.
+- The two filters and "wanted cells only" are ours, written in `bench.c` with cubiomes' own functions. The last filter tests
+  4096 seeds at a time with AVX-512. We know of no faster one that still tries seeds.
+- bloodseed does not try the upper 32 bits of the seed. It solves for them. The seeds are listed in memory and counted.
+- bloodseed lists the even seeds. The twin of each, `-7379792620528906219 - seed`, has the same continents and is odd. Both
+  are counted. The filters could use the twins too and would then be up to twice as fast.
+
+## C. Coast of 10 x 6 continent cells: 160 x 96 cells of 256 blocks, 1.6.4
+
+Open ocean or not. bloodseed has a way of its own for this and makes one bit per cell, the others make their usual map.
+Frozen ocean counts as "not", because the fast way gives it like that.
+
+| tool | 1 thread | 8 threads |
+|---|---|---|
+| Minecraft's own classes | 187 us | |
+| mc_biome (Java) | 12,000 us | |
+| cubiomes | 117 us | 25.2 us |
+| bloodseed, AVX2 | 25.4 us | 6.1 us |
+| **bloodseed** | **6.1 us** | **1.5 us** |
+| times faster than cubiomes | 18.6 (10.1 to 19.8) | 16.1 (13.7 to 19.1) |
+
+## D. Seeds with a mushroom island in one given cell of 256 blocks, 1.12.2
+
+Cell (10,-5). Seeds found per second:
+
+| tool | 1 thread | 8 threads |
+|---|---|---|
+| Minecraft's own classes | 35 | |
+| cubiomes, making the cell | 58 | 316 |
+| Cubiomes Viewer 4.1.2, search without window | 539 | 1,600 |
+| mc_biome `BiomeDevice` | 730 | |
+| cubiomes with its own biome filter | 912 | 3,420 |
+| cubiomes + low bit filter + its biome filter | 6,130 | 26,800 |
+| bloodseed, AVX2 | 21,700 | 96,600 |
+| **bloodseed** | **62,300** | **258,000** |
+| times faster than the best filter | 10.1 (7.3 to 10.9) | 8.8 (5.8 to 10.3) |
+
+One wanted draw is an easy question: listing its seeds costs almost nothing, and the time goes into checking that there is
+sea around the island. So this is a race of map generators.
+
+## Same answers
+
+`table.sh` stops with "DIFFERENT ANSWERS" if two tools disagree. All agree on:
+- A and C: a hash over the first 200 maps, the same seeds for all.
+- B: tools that take one seed after the other find the same counts in the first 5 million seeds. Tools with the low bit
+  trick, and bloodseed, find the same 701 seeds (count and sum) among the 2^28 seeds behind the first good low part.
+- D: the same 297 seeds among the first 2^19, and the same 854 seeds behind the first good low part.
+
+## Where this comparison is not perfect
+
+- Minecraft's classes are called through Java reflection. We did not measure what that costs. It weighs more for single
+  cells (B, D) than for maps. Neither the game's classes nor mc_biome were tried with more than one thread. A longer warm-up
+  made them 12 to 20 % faster in some questions.
+- mc_biome keeps 1024 cells per layer, so large maps are made many times over. It is built for single places.
+- In D the number of islands depends on the low bits of the seed. bloodseed and the filter take turns over many low parts.
+  mc_biome cannot, and starts with one that has about 1.5 times as many as usual.
+- Cubiomes Viewer has no condition for continents, so it only takes part in D. Its time includes the start of the
+  program and writing the results.
+- All machines had the same kind of CPU. We have not measured Intel, older AMD, or a CPU that really lacks AVX-512.
+
+## Other tools, not measured
+
+- SeedcrackerX finds the seed of a world you play in, from its structures. It answers none of these questions.
+- GPU tools. We found none that searches the biome layers of 1.0 to 1.17 and publishes a speed. The numbers below are the
+  authors' own, for other questions in newer versions, so they do not compare with the tables above:
+
+| tool | game | published speed |
+|---|---|---|
+| [MountainRangeFinder](https://github.com/Daveofthecave/MountainRangeFinder) | 1.18 to 1.21.4 | up to 20 million seeds per second |
+| [JUNO](https://github.com/bryce219/JUNO-Project) | 26.3 | 10.4 billion "stream indexes" per second on an RTX 4080 SUPER |
+| [desert-search](https://github.com/xu-shawn/desert-search) | 26.3 | about 9,000 gated seeds per second on 8 rented machines |
+| [CUDA-Seed-Finder](https://github.com/tomudding/CUDA-Seed-Finder) | based on cubiomes, 2020 | none |
+
+The idea of solving one draw for the upper half of the seed is older than bloodseed: `MushroomCondition` in mc_biome does
+it for a single draw. bloodseed does it for many draws together.
+
+## Repeat it
+
+    ./bench.sh 9
+
+Starts nine large Boat machines ([boat.dev](https://boat.dev), costs money, needs its command line), measures one round on
+each, brings back `results.tsv` and `machine.txt`, and deletes the machines. It takes about 20 minutes. `LIBRARY` names other
+bloodseed sources than the folder above.
+
+- `bench.c`: cubiomes. `Bench.java`: Minecraft's classes, found by [`Truth.java`](../truth/Truth.java). `Finder.java`:
+  mc_biome. `bench.blood`: bloodseed. `viewer-session.c`: the search for Cubiomes Viewer.
+- `build-bloodseed.sh` runs here, `setup.sh` and `run.sh` on the machines. `table.sh` prints the table of `results.tsv`.
+- Versions: cubiomes e61f905, cubiomes-viewer 3acc863, mc_biome_java 17af8cb, mc_core_java 0edc47a, mc_seed_java 55f6242,
+  mc_noise_java dbab399, mc_math_java 851e9d0.
+
+The jars are downloaded from Mojang to the machine and deleted with it. Never share them. No server is started.

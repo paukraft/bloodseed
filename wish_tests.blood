@@ -1,0 +1,103 @@
+namespace bloodseed.wish
+
+const VERSIONS: [bloodseed.version.Version; 6] = [.Beta1_8, .V1_0, .V1_2, .V1_3, .V1_7, .V1_14]
+
+/// The layer a wish is about and the value it wants there, written down a second time.
+fn meaning(v: bloodseed.version.Version, w: Wish) -> (str, i64, i64, u16) {
+    let modern = v is .V1_7 | .V1_14
+    match w {
+        .Land { x, z } => ("continent", x, z, 1)
+        .Ocean { x, z } => ("continent", x, z, 0)
+        .Snow { x, z } => if modern { ("heat:1024", x, z, 4) } else { ("snow:1024", x, z, 12) }
+        .Mushroom { x, z } => ("mushroom:256", x, z, 14)
+        .Biome { id, x, z } => ("biome:256", x, z, id)
+        .Raw { .. } => ("", 0, 0, 0)
+    }
+}
+
+fn message(v: bloodseed.version.Version, wishes: [Wish], places: [bloodseed.search.Place]) -> str {
+    let _ = plans(v, wishes, places) catch { bloodseed.search.BadSearch { message } => return message.clone() }
+    "fine"
+}
+
+test "every wish is what the map shows, in every version that has it" {
+    let r = std.rand.seeded(7)
+    for v in VERSIONS {
+        let wishes: Vec<Wish> = [.Land { x: -2, z: 1 }, .Land { x: 0, z: 0 }, .Ocean { x: 3, z: -4 }]
+        if v != .Beta1_8 {
+            wishes.push(.Snow { x: -5, z: 3 })
+            wishes.push(.Mushroom { x: 17, z: -9 })
+        }
+        for id in [1u16, 2, 3, 4, 5, 6, 21] { if bloodseed.gen.old_biome_draw(v, id).is_some() { wishes.push(.Biome { id, x: -7, z: 6 }) } }
+        let maps = Maps.new(v)?
+        for w in wishes {
+            let p = plans(v, [w], [bloodseed.search.Place {}])?
+            let (layer, x, z, value) = meaning(v, w)
+            let g = bloodseed.gen.Generator.new(v, layer)?
+            let cell = bloodseed.gen.Grid {}
+            let has: u64 = 0
+            // Random seeds, and seeds of the solver where a wish is rare.
+            let seeds = [r.next() for _ in 0..300]
+            if p[0].draws.len() > 0 {
+                let draws = p[0].draws.clone()
+                for k in 0..3i64 { draws.push(bloodseed.solve.Draw { salt: 99, x: k, z: 0, n: 101, want: 5 }) }
+                let solver = bloodseed.solve.Solver.new(move draws)
+                solver.run(4, 5, mut seeds)
+                seeds.truncate(std.num.min(seeds.len(), 600))
+            }
+            for seed in seeds {
+                g.fill(seed, x, z, 1, 1, mut cell)
+                let real = cell.cells[0] == value
+                let drawn = true
+                for d in p[0].draws {
+                    let start = bloodseed.rng.step(bloodseed.rng.start_salt(seed, bloodseed.rng.layer_salt(d.salt)), 0)
+                    drawn = drawn && bloodseed.rng.draw(bloodseed.rng.cell(start, d.x, d.z), d.n.to_i64()) == d.want.to_i64()
+                }
+                // From 1.7 on snow can also grow over water from the side. Those seeds are left out.
+                if !drawn && real && w is .Snow { .. } && v is .V1_7 | .V1_14 { continue }
+                // The solver finds the seeds that are `drawn`. `hold` has to sort out the others.
+                assert (drawn && maps.hold(p[0], seed)) == real
+                if real { has += 1 }
+            }
+            assert has > 0
+        }
+    }
+}
+
+test "wishes move with the place" {
+    let v = bloodseed.version.Version.V1_3
+    let p = plans(v, [.Snow { x: 1, z: -1 }, .Mushroom { x: 0, z: 2 }], [bloodseed.search.Place { x: -2048, z: 1024 }])?
+    assert p[0].draws[0].x == -1 && p[0].draws[0].z == 0
+    assert p[0].draws[1].x == -8 && p[0].draws[1].z == 6
+    assert step(v, [.Snow { x: 1, z: -1 }, .Mushroom { x: 0, z: 2 }])? == 1024
+    assert step(v, [.Ocean { x: 0, z: 0 }])? == 4096 && step(.Beta1_8, [.Land { x: 1, z: 0 }])? == 8192
+}
+
+test "cells far apart are made in separate groups" {
+    let p = plans(.V1_3, [.Ocean { x: 0, z: 1 }, .Ocean { x: 3, z: 3 }, .Ocean { x: 9000000, z: -9000000 }], [bloodseed.search.Place {}])?
+    assert p[0].groups.len() == 2 && p[0].groups[0].w == 4 && p[0].groups[0].h == 3
+}
+
+test "a wish that is there twice counts once" {
+    let w: Wish = .Mushroom { x: 3, z: 0 }
+    let p = plans(.V1_3, [w, .Land { x: 1, z: 0 }, w, .Land { x: 1, z: 0 }, w], [bloodseed.search.Place {}])?
+    assert p[0].draws.len() == 2
+}
+
+test "impossible wishes say why" {
+    let here = [bloodseed.search.Place {}]
+    for (n, want) in [(0u64, 0u64), (512, 3), (1536, 0), (10, 10)] {
+        assert message(.V1_3, [.Raw { draw: bloodseed.solve.Draw { salt: 1, x: 1, z: 0, n, want }, scale: 256 }], here).contains("multiple of 512")
+    }
+    assert message(.V1_3, [.Ocean { x: 0, z: 0 }], here).contains("land in every world")
+    assert message(.V1_3, [.Ocean { x: 1, z: 0 }, .Land { x: 1, z: 0 }], here).contains("different things")
+    assert message(.V1_3, [.Land { x: 1, z: 0 }], [bloodseed.search.Place { x: 256 }]).contains("multiples")
+    assert message(.V1_3, [.Land { x: 1, z: 0 }], []).contains("at least one")
+    assert message(.Beta1_8, [.Snow { x: 1, z: 0 }], here).contains("Use 1.0 or later")
+    assert message(.Beta1_8, [.Mushroom { x: 1, z: 0 }], here).contains("Use 1.0 or later")
+    assert message(.V1_7, [.Biome { id: bloodseed.gen.DESERT, x: 1, z: 0 }], here).contains("not one draw")
+    assert message(.V1_3, [.Biome { id: bloodseed.gen.SNOWY_TUNDRA, x: 1, z: 0 }], here).contains("wish for snow")
+    assert message(.V1_0, [.Biome { id: bloodseed.gen.JUNGLE, x: 1, z: 0 }], here).contains("no single draw")
+    // A place without the wish is left out, the others stay.
+    assert plans(.V1_3, [.Ocean { x: 0, z: 0 }], [bloodseed.search.Place {}, bloodseed.search.Place { x: 4096 }])?.len() == 1
+}

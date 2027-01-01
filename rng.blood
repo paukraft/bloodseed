@@ -1,0 +1,43 @@
+/// Minecraft's biome layer random numbers (Beta 1.8 to 1.17).
+///
+/// Every draw comes from one step, `s * (s * A + B) + salt` modulo 2^64. It only uses `+` and
+/// `*`, which gives the three facts the whole search rests on:
+///
+/// 1. The low `k` bits of a result depend only on the low `k` bits of the world seed.
+/// 2. With the low 32 bits of the seed fixed, every result is linear in the upper 32 bits.
+/// 3. `s` and `TWIN - s` give the same first step, so each layered world has two seeds. Only the
+///    temperature of the sea from 1.13 on is made in another way.
+namespace bloodseed.rng
+
+pub const A: u64 = 6364136223846793005
+pub const B: u64 = 1442695040888963407
+/// `-B / A` modulo 2^64, which is -7379792620528906219 as a signed number.
+pub const TWIN: u64 = 11066951453180645397
+
+@inline(always) @overflow(wrap)
+pub fn step(s: u64, salt: u64) -> u64 { s * (s * A + B) + salt }
+
+/// The other seed with the same layers.
+@overflow(wrap)
+pub fn twin(seed: u64) -> u64 { TWIN - seed }
+
+/// The salt of a layer, from the small number Minecraft gives it.
+pub fn layer_salt(base: u64) -> u64 { step(step(step(base, base), base), base) }
+
+/// Salts the later draws of one cell.
+@inline
+pub fn start_salt(seed: u64, layer: u64) -> u64 { step(step(step(seed, layer), layer), layer) }
+
+/// The state at the first draw of cell (`x`, `z`), where `start` is `step(start_salt(..), 0)`.
+@inline(always) @overflow(wrap)
+pub fn cell(start: u64, x: i64, z: i64) -> u64 {
+    let (ux, uz) = (x.to_u64(), z.to_u64())
+    step(step(step(start + ux, uz), ux), uz)
+}
+
+/// `nextInt(n)` from a cell's state. Never negative.
+@inline(always)
+pub fn draw(s: u64, n: i64) -> i64 {
+    let r = (s.to_i64() >> 24) % n
+    if r < 0 { r + n } else { r }
+}

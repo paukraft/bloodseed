@@ -1,0 +1,3720 @@
+/// Finds the seeds whose random draws have wanted values, without trying the others.
+///
+/// A draw is `(state >> 24) % n == want`. Write `n` as a power of two times an odd `m`.
+/// - The power of two only sees low bits of the seed, so it is a sieve over the low 32 bits.
+/// - The odd part is a window: with the low 32 bits fixed, `state >> 32` is `c + high * d`
+///   modulo 2^32, and dividing by `m` (multiplying by its inverse) turns "has remainder t" into
+///   "lies in a window of length 2^32 / m".
+/// So all upper halves for one lower half are the points of a lattice inside a box. The lattice is
+/// shared across up to 8 lower halves, warm-started across nearby halves, and walked in 16-wide
+/// AVX-512 batches.
+namespace bloodseed.solve
+
+/// One wanted draw: `nextInt(n) == want` at cell (`x`, `z`) of the layer with salt `salt`.
+@derive(Copy, Eq)
+pub struct Draw {
+    pub salt: u64
+    pub x: i64
+    pub z: i64
+    /// At most 2^31 - 1 and no multiple of 512, for which the low half of the seed would not be enough.
+    pub n: u64
+    pub want: u64 = 0
+}
+
+/// Most windows solved together. More wanted draws are checked on every solution.
+pub const DIMS: u64 = 8
+
+/// A draw with the low half of the seed fixed: it has its wanted value exactly when
+/// `at + high * by` modulo 2^32 is at most `width`.
+@derive(Copy)
+pub struct Window { pub at: u32, pub by: u32, pub width: u32 }
+
+/// The inverse of an odd number modulo 2^32.
+@overflow(wrap)
+pub fn inverse(odd: u32) -> u32 {
+    let x = odd
+    for _ in 0..4 { x = x * (2 - odd * x) }
+    x
+}
+
+/// The state of a draw as `at + 2^32 * high * by`.
+@derive(Copy)
+struct State { at: u64, by: u64 }
+
+@inline(always) @overflow(wrap)
+fn State.step(s: State, salt: u64) -> State {
+    State { at: bloodseed.rng.step(s.at, salt), by: s.by * (2 * bloodseed.rng.A * s.at + bloodseed.rng.B) }
+}
+
+@inline(always) @overflow(wrap)
+fn state_fast(low: u64, salt64: u64, x: u64, z: u64) -> State {
+    let s = State { at: low, by: 1 }.step(salt64).step(salt64).step(salt64).step(0)
+    s.at += x
+    s.step(z).step(x).step(z)
+}
+
+@overflow(wrap)
+fn state(low: u64, d: Draw) -> State {
+    state_fast(low, bloodseed.rng.layer_salt(d.salt), d.x.to_u64(), d.z.to_u64())
+}
+
+fn odd_part(n: u64) -> u64 { n >> n.trailing_zeros() }
+
+/// Whether the part of the draw that depends on the low 32 bits alone allows `want`.
+pub fn low_fits(low: u64, d: Draw) -> bool {
+    let mask = (1u64 << d.n.trailing_zeros()) - 1
+    (state(low, d).at >> 24) & mask == d.want & mask
+}
+
+/// The window of the odd part of `d` for the lower half `low`.
+@overflow(wrap)
+pub fn window(low: u64, d: Draw) -> Window {
+    let s = state(low, d)
+    let m = odd_part(d.n).to_i64()
+    // state >> 24 is top * 256 + byte, so top must leave remainder r with 256*r + byte == want (mod m).
+    let byte = ((s.at >> 24) & 255).to_i64()
+    let r = (d.want.to_i64() - byte) % m
+    if r < 0 { r += m }
+    // Divide r by 256 mod odd m in 8 branchless halvings.
+    for _ in 0..8 { r = (r + (r & 1) * m) >> 1 }
+    let first = -((2147483648 + r) / m)
+    let last = (2147483647 - r) / m
+    let inv = inverse(m.to_u32())
+    Window {
+        at: ((s.at >> 32).to_u32() - r.to_u32()) * inv - first.to_u32()
+        by: s.by.to_u32() * inv
+        width: (last - first).to_u32()
+    }
+}
+
+/// The reduced lattice of up to [[DIMS]] windows, in the form the walk needs.
+///
+/// A point is `origin + n0 * high[0] + n1 * high[1] + ...` and the walk picks the last count first.
+/// With later counts fixed, a real point of the box remains only while `n_i` lies between
+/// `low - y` and `high - y` for every facet seen along the directions before `i`.
+/// Levels 0 to 3 store all active facets compactly for 16-wide SoA batching; levels 4 to 7 store
+/// up to 16 facets in `gate[i - 4]`, `span[i - 4]`, `turn[j - 4][i - 4]`.
+@derive(Copy)
+pub struct Lattice {
+    dims: u64
+    shift: i32
+    origin: u32
+    g0: [i32; 8]
+    sp0: [i32; 8]
+    t0: [[i32; 8]; 8]
+    n1: u64
+    /// Contiguous level-1 facets: `[g, sp, t2, t3, t4, t5, t6, t7]`.
+    f1: [[i32; 8]; 28]
+    n2: u64
+    /// Contiguous level-2 facets: `[g, sp, t3, t4, t5, t6, t7, 0]`.
+    f2: [[i32; 8]; 56]
+    n3: u64
+    /// Contiguous level-3 facets: `[g, sp, t4, t5, t6, t7]`.
+    f3: [[i32; 6]; 70]
+    gate: [simd<i32, 16>; 4]
+    span: [simd<i32, 16>; 4]
+    turn: [[simd<i32, 16>; 4]; 4]
+    high: [u32; 8]
+}
+
+fn magnitude(x: f64) -> f64 { if x < 0.0 { -x } else { x } }
+
+/// `x` modulo 2^32 as the nearest number to zero.
+fn centred(x: u32) -> f64 { x.to_i32().to_f64() }
+
+/// Lenstra, Lenstra and Lovasz reduction tracking only `high`, `mu`, and `len` (no `b` vector updates).
+/// Assumes `b[0]` is `(a_0..a_{n-1})` and `b[k]` for `k >= 1` is diagonal `D_k * e_k`.
+/// Returns true iff every reduced row has `||b[i]||^2 < 0.24 * min_c D_c^2`, which proves
+/// `|b[i][c]| < 2^31 * scale[c]` so every `b[i][c]` equals `centred(high[i] * w[c].by) * scale[c]`
+/// with zero multiples of 2^32. Otherwise the caller runs `reduce_with_b`.
+@overflow(wrap)
+fn reduce_fast(a: [f64; 8], diag: [f64; 8], mut high: [u32; 8], n: u64, d_min_sq: f64) -> bool {
+    let mu: [[f64; 8]; 8] = [[0.0; 8]; 8]
+    let len: [f64; 8] = [0.0; 8]
+
+    // Suffix sums of squares R[k] = a_0^2 + a_{k+1}^2 + ... + a_{n-1}^2 (no cancellation).
+    let r: [f64; 8] = [0.0; 8]
+    let nm1 = (n - 1) & 7
+    let acc = a[0] * a[0]
+    r[nm1] = acc
+    let idx = nm1
+    while idx > 0 {
+        let av = a[idx]
+        acc += av * av
+        idx -= 1
+        r[idx] = acc
+    }
+    len[0] = r[0]
+    let inv_r0 = 1.0 / r[0]
+    let col_fac: [f64; 8] = [0.0; 8]
+    for j in 1..n {
+        let ju = j & 7
+        let dj = diag[ju]
+        let aj = a[ju]
+        len[ju] = dj * dj * (r[ju] / r[(ju - 1) & 7])
+        let da = dj * aj
+        mu[ju][0] = da * inv_r0
+        for c in 1..ju { mu[ju][c] = da * col_fac[c] }
+        col_fac[ju] = -aj / (dj * r[ju])
+    }
+
+    // LLL loop with deferred deep size reduction: Lovasz only depends on mu[k][k-1], len[k], len[k-1].
+    let k: u64 = 1
+    while k < n {
+        let ku = k & 7
+        let km1 = (k - 1) & 7
+        let m = mu[ku][km1]
+        if m > 0.5 || m < -0.5 {
+            let q = std.f64.floor(m + 0.5)
+            high[ku] -= q.to_i64().to_u32() * high[km1]
+            for c in 0..km1 { mu[ku][c] -= q * mu[km1][c] }
+            m -= q
+            mu[ku][km1] = m
+        }
+        if len[ku] >= (0.99 - m * m) * len[km1] {
+            k += 1
+        } else {
+            let h = high[ku]
+            high[ku] = high[km1]
+            high[km1] = h
+
+            let lk = len[ku]
+            let lkm1 = len[km1]
+            let lnew = lk + m * m * lkm1
+            let inv_lnew = 1.0 / lnew
+            let mnew = m * lkm1 * inv_lnew
+            len[ku] = lk * lkm1 * inv_lnew
+            len[km1] = lnew
+            mu[ku][km1] = mnew
+
+            for j in 0..km1 {
+                let t = mu[km1][j]
+                mu[km1][j] = mu[ku][j]
+                mu[ku][j] = t
+            }
+            for i in k + 1..n {
+                let iu = i & 7
+                let t = mu[iu][ku]
+                let mik = mu[iu][km1] - m * t
+                mu[iu][ku] = mik
+                mu[iu][km1] = t + mnew * mik
+            }
+            k = if k > 1 { k - 1 } else { 1 }
+        }
+    }
+
+    // One final full size reduction pass so every |mu[k][j]| <= 0.5.
+    for kk in 1..n {
+        let ku = kk & 7
+        let j = ku
+        while j > 0 {
+            j -= 1
+            let mj = mu[ku][j]
+            if mj > 0.5 || mj < -0.5 {
+                let q = std.f64.floor(mj + 0.5)
+                high[ku] -= q.to_i64().to_u32() * high[j]
+                for c in 0..j { mu[ku][c] -= q * mu[j][c] }
+                mu[ku][j] = mj - q
+            }
+        }
+    }
+
+    // Verify every reduced vector has ||b[i]||^2 < 0.24 * min_c D_c^2, guaranteeing whole == 0.
+    let limit = 0.24 * d_min_sq
+    for i in 0..n {
+        let iu = i & 7
+        let norm_sq = len[iu]
+        for j in 0..iu {
+            let m = mu[iu][j]
+            norm_sq += m * m * len[j]
+        }
+        if !(norm_sq < limit) { return false }
+    }
+    true
+}
+
+/// Core LLL loop updating `b_lo`/`b_hi`, `high`, `mu`, and `len` after initial GS is populated.
+@inline(always) @overflow(wrap)
+fn lll_body_with_b(
+    mut b_lo: [simd<f64, 4>; 8], mut b_hi: [simd<f64, 4>; 8],
+    mut high: [u32; 8], mut mu: [[f64; 8]; 8], mut len: [f64; 8], n: u64,
+) {
+    let k: u64 = 1
+    while k < n {
+        let ku = k & 7
+        let km1 = (k - 1) & 7
+        let m = mu[ku][km1]
+        if m > 0.5 || m < -0.5 {
+            let q = std.f64.floor(m + 0.5)
+            let nq = std.simd.f64x4.splat(-q)
+            b_lo[ku] = std.simd.f64x4.fma(nq, b_lo[km1], b_lo[ku])
+            b_hi[ku] = std.simd.f64x4.fma(nq, b_hi[km1], b_hi[ku])
+            high[ku] -= q.to_i64().to_u32() * high[km1]
+            for c in 0..km1 { mu[ku][c] -= q * mu[km1][c] }
+            m -= q
+            mu[ku][km1] = m
+        }
+        if len[ku] >= (0.99 - m * m) * len[km1] {
+            k += 1
+        } else {
+            let (rlo, rhi, h) = (b_lo[ku], b_hi[ku], high[ku])
+            b_lo[ku] = b_lo[km1]
+            b_hi[ku] = b_hi[km1]
+            high[ku] = high[km1]
+            b_lo[km1] = rlo
+            b_hi[km1] = rhi
+            high[km1] = h
+
+            let lk = len[ku]
+            let lkm1 = len[km1]
+            let lnew = lk + m * m * lkm1
+            let inv_lnew = 1.0 / lnew
+            let mnew = m * lkm1 * inv_lnew
+            len[ku] = lk * lkm1 * inv_lnew
+            len[km1] = lnew
+            mu[ku][km1] = mnew
+
+            for j in 0..km1 {
+                let t = mu[km1][j]
+                mu[km1][j] = mu[ku][j]
+                mu[ku][j] = t
+            }
+            for i in k + 1..n {
+                let iu = i & 7
+                let t = mu[iu][ku]
+                let mik = mu[iu][km1] - m * t
+                mu[iu][ku] = mik
+                mu[iu][km1] = t + mnew * mik
+            }
+            k = if k > 1 { k - 1 } else { 1 }
+        }
+    }
+    for kk in 1..n {
+        let ku = kk & 7
+        let j = ku
+        while j > 0 {
+            j -= 1
+            let mj = mu[ku][j]
+            if mj > 0.5 || mj < -0.5 {
+                let q = std.f64.floor(mj + 0.5)
+                let nq = std.simd.f64x4.splat(-q)
+                b_lo[ku] = std.simd.f64x4.fma(nq, b_lo[j], b_lo[ku])
+                b_hi[ku] = std.simd.f64x4.fma(nq, b_hi[j], b_hi[ku])
+                high[ku] -= q.to_i64().to_u32() * high[j]
+                for c in 0..j { mu[ku][c] -= q * mu[j][c] }
+                mu[ku][j] = mj - q
+            }
+        }
+    }
+}
+
+/// Dense LLL reduction on an already-short warm-started basis `b` (typically ~15 swaps vs ~150).
+/// Tracks `b` in `f64x4` so exact row rebuild handles wraps.
+@overflow(wrap)
+fn reduce_warm(mut b: [[f64; 8]; 8], mut high: [u32; 8], n: u64) {
+    let z4 = std.simd.f64x4.splat(0.0)
+    let b_lo: [simd<f64, 4>; 8] = [z4; 8]
+    let b_hi: [simd<f64, 4>; 8] = [z4; 8]
+    let o_lo: [simd<f64, 4>; 8] = [z4; 8]
+    let o_hi: [simd<f64, 4>; 8] = [z4; 8]
+    let mu: [[f64; 8]; 8] = [[0.0; 8]; 8]
+    let len: [f64; 8] = [0.0; 8]
+    for i in 0..n {
+        let iu = i & 7
+        let vlo = std.simd.f64x4.from_array([b[iu][0], b[iu][1], b[iu][2], b[iu][3]])
+        let vhi = std.simd.f64x4.from_array([b[iu][4], b[iu][5], b[iu][6], b[iu][7]])
+        b_lo[iu] = vlo
+        b_hi[iu] = vhi
+        let ulo = vlo
+        let uhi = vhi
+        for j in 0..iu {
+            let dot = std.simd.f64x4.reduce_add(std.simd.f64x4.fma(vlo, o_lo[j], vhi * o_hi[j]))
+            let m = dot / len[j]
+            mu[iu][j] = m
+            let nm = std.simd.f64x4.splat(-m)
+            ulo = std.simd.f64x4.fma(nm, o_lo[j], ulo)
+            uhi = std.simd.f64x4.fma(nm, o_hi[j], uhi)
+        }
+        o_lo[iu] = ulo
+        o_hi[iu] = uhi
+        len[iu] = std.simd.f64x4.reduce_add(std.simd.f64x4.fma(ulo, ulo, uhi * uhi))
+    }
+    lll_body_with_b(mut b_lo, mut b_hi, mut high, mut mu, mut len, n)
+    for i in 0..n {
+        let iu = i & 7
+        let lo = std.simd.f64x4.to_array(b_lo[iu])
+        let hi = std.simd.f64x4.to_array(b_hi[iu])
+        b[iu] = [lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3]]
+    }
+}
+
+/// Full LLL fallback when a reduced row can exceed half a 2^32 wrap (rare or small dimension).
+@cold @overflow(wrap)
+fn reduce_with_b(mut b: [[f64; 8]; 8], mut high: [u32; 8], n: u64) {
+    let z4 = std.simd.f64x4.splat(0.0)
+    let b_lo: [simd<f64, 4>; 8] = [z4; 8]
+    let b_hi: [simd<f64, 4>; 8] = [z4; 8]
+    for i in 0..8u64 {
+        b_lo[i] = std.simd.f64x4.from_array([b[i][0], b[i][1], b[i][2], b[i][3]])
+        b_hi[i] = std.simd.f64x4.from_array([b[i][4], b[i][5], b[i][6], b[i][7]])
+    }
+    let mu: [[f64; 8]; 8] = [[0.0; 8]; 8]
+    let len: [f64; 8] = [0.0; 8]
+    let r: [f64; 8] = [0.0; 8]
+    let nm1 = (n - 1) & 7
+    let acc = b[0][0] * b[0][0]
+    r[nm1] = acc
+    let idx = nm1
+    while idx > 0 {
+        let av = b[0][idx]
+        acc += av * av
+        idx -= 1
+        r[idx] = acc
+    }
+    len[0] = r[0]
+    let inv_r0 = 1.0 / r[0]
+    let col_fac: [f64; 8] = [0.0; 8]
+    for j in 1..n {
+        let ju = j & 7
+        let dj = b[ju][ju]
+        let aj = b[0][ju]
+        len[ju] = dj * dj * (r[ju] / r[(ju - 1) & 7])
+        let da = dj * aj
+        mu[ju][0] = da * inv_r0
+        for c in 1..ju { mu[ju][c] = da * col_fac[c] }
+        col_fac[ju] = -aj / (dj * r[ju])
+    }
+    lll_body_with_b(mut b_lo, mut b_hi, mut high, mut mu, mut len, n)
+    for i in 0..8u64 {
+        let lo = std.simd.f64x4.to_array(b_lo[i])
+        let hi = std.simd.f64x4.to_array(b_hi[i])
+        b[i] = [lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3]]
+    }
+}
+
+/// Collects all valid facets for levels 0..3 with width <= `mul * min_w`, placing the narrowest
+/// at `best_all[base]`. Returns the packed count of surviving facets.
+@inline(never) @overflow(wrap)
+fn collect_all(
+    asum: [f64; 72], mut reach: [f64; 72], subs: [u64; 72], count: u64, mul: f64,
+    base: u64, mut best_all: [u64; 203], mut wide_all: [f64; 203],
+) -> u64 {
+    let z4 = std.simd.f64x4.splat(0.0)
+    let max_v = z4
+    let i: u64 = 0
+    while i + 4 <= count {
+        max_v = std.simd.f64x4.max(max_v, std.simd.f64x4.load_slice(asum, i))
+        i += 4
+    }
+    let max_a = std.simd.f64x4.reduce_max(max_v)
+    while i < count {
+        if asum[i] > max_a { max_a = asum[i] }
+        i += 1
+    }
+    let eps = std.num.max(1.0e-9, 1.0e-8 * max_a)
+    let eps_v = std.simd.f64x4.splat(eps)
+    let inf = std.simd.f64x4.splat(1.0e300)
+    let min_v = inf
+    i = 0
+    while i + 4 <= count {
+        let av = std.simd.f64x4.load_slice(asum, i)
+        let rv = std.simd.f64x4.load_slice(reach, i)
+        let wv = std.simd.f64x4.select(av > eps_v, rv / av, inf)
+        std.simd.f64x4.store_slice(wv, mut reach, i)
+        min_v = std.simd.f64x4.min(min_v, wv)
+        i += 4
+    }
+    let min_w = std.simd.f64x4.reduce_min(min_v)
+    while i < count {
+        let a = asum[i]
+        let w = if a > eps { reach[i] / a } else { 1.0e300 }
+        reach[i] = w
+        if w < min_w { min_w = w }
+        i += 1
+    }
+    if min_w >= 1.0e299 { return 0 }
+    let cutoff = mul * min_w
+    let cut_v = std.simd.f64x4.splat(cutoff)
+    let out_cnt: u64 = 0
+    let min_pos: u64 = base
+    let best_w: f64 = 1.0e300
+    i = 0
+    while i + 4 <= count {
+        let wv = std.simd.f64x4.load_slice(reach, i)
+        let m = std.simd.boolx4.bitmask(wv <= cut_v)
+        while m != 0 {
+            let lane = m.trailing_zeros().to_u64() & 3
+            m &= m - 1
+            let idx = i + lane
+            let w = reach[idx]
+            let pos = base + out_cnt
+            best_all[pos] = subs[idx]
+            wide_all[pos] = w
+            if w < best_w { best_w = w; min_pos = pos }
+            out_cnt += 1
+        }
+        i += 4
+    }
+    while i < count {
+        let w = reach[i]
+        if w <= cutoff {
+            let pos = base + out_cnt
+            best_all[pos] = subs[i]
+            wide_all[pos] = w
+            if w < best_w { best_w = w; min_pos = pos }
+            out_cnt += 1
+        }
+        i += 1
+    }
+    if out_cnt > 0 && min_pos != base {
+        let ts = best_all[base]; best_all[base] = best_all[min_pos]; best_all[min_pos] = ts
+        let tw = wide_all[base]; wide_all[base] = wide_all[min_pos]; wide_all[min_pos] = tw
+    }
+    out_cnt
+}
+
+/// Selects up to `cap` (8 or 16) smallest-width subsets with width <= `16 * min_w` using f64x4.
+/// Returns the number of kept facets packed at `best_all[base..base + kept]`.
+@inline(never) @overflow(wrap)
+fn select_top_k(
+    asum: [f64; 72], mut reach: [f64; 72], subs: [u64; 72], count: u64, cap: u64,
+    base: u64, mut best_all: [u64; 203], mut wide_all: [f64; 203],
+) -> u64 {
+    let max_v = std.simd.f64x4.splat(0.0)
+    let i: u64 = 0
+    while i + 4 <= count {
+        max_v = std.simd.f64x4.max(max_v, std.simd.f64x4.load_slice(asum, i))
+        i += 4
+    }
+    let max_a = std.simd.f64x4.reduce_max(max_v)
+    while i < count {
+        if asum[i] > max_a { max_a = asum[i] }
+        i += 1
+    }
+    let eps = std.num.max(1.0e-9, 1.0e-8 * max_a)
+    let eps_v = std.simd.f64x4.splat(eps)
+    let inf = std.simd.f64x4.splat(1.0e300)
+    let min_v = inf
+    i = 0
+    while i + 4 <= count {
+        let av = std.simd.f64x4.load_slice(asum, i)
+        let rv = std.simd.f64x4.load_slice(reach, i)
+        let wv = std.simd.f64x4.select(av > eps_v, rv / av, inf)
+        std.simd.f64x4.store_slice(wv, mut reach, i)
+        min_v = std.simd.f64x4.min(min_v, wv)
+        i += 4
+    }
+    let min_w = std.simd.f64x4.reduce_min(min_v)
+    while i < count {
+        let a = asum[i]
+        let w = if a > eps { reach[i] / a } else { 1.0e300 }
+        reach[i] = w
+        if w < min_w { min_w = w }
+        i += 1
+    }
+    if min_w >= 1.0e299 { return 0 }
+    let w_cut = min_w * 16.000001
+    let w_lim = w_cut
+    let w_lim_v = std.simd.f64x4.splat(w_lim)
+    let last_slot = cap - 1
+    for f in 0..cap {
+        wide_all[base + f] = 1.0e300
+        best_all[base + f] = 0
+    }
+    i = 0
+    while i + 4 <= count {
+        let wv = std.simd.f64x4.load_slice(reach, i)
+        let m = std.simd.boolx4.bitmask(wv < w_lim_v)
+        while m != 0 {
+            let lane = m.trailing_zeros().to_u64() & 3
+            m &= m - 1
+            let idx = i + lane
+            let width = reach[idx]
+            if width < w_lim {
+                let at = last_slot
+                while at > 0 && wide_all[base + at - 1] > width {
+                    wide_all[base + at] = wide_all[base + at - 1]
+                    best_all[base + at] = best_all[base + at - 1]
+                    at -= 1
+                }
+                wide_all[base + at] = width
+                best_all[base + at] = subs[idx]
+                if wide_all[base + last_slot] < w_lim {
+                    w_lim = wide_all[base + last_slot]
+                    w_lim_v = std.simd.f64x4.splat(w_lim)
+                }
+            }
+        }
+        i += 4
+    }
+    while i < count {
+        let width = reach[i]
+        if width < w_lim {
+            let at = last_slot
+            while at > 0 && wide_all[base + at - 1] > width {
+                wide_all[base + at] = wide_all[base + at - 1]
+                best_all[base + at] = best_all[base + at - 1]
+                at -= 1
+            }
+            wide_all[base + at] = width
+            best_all[base + at] = subs[i]
+            if wide_all[base + last_slot] < w_lim { w_lim = wide_all[base + last_slot] }
+        }
+        i += 1
+    }
+    let exact_cut = 16.0 * wide_all[base]
+    let kept: u64 = 0
+    while kept < cap && best_all[base + kept] != 0 && wide_all[base + kept] <= exact_cut {
+        kept += 1
+    }
+    for f in kept..cap { best_all[base + f] = 0 }
+    kept
+}
+
+/// Lean f64x4 minor computation for n == 8 with small stack frame and zero calls in hot loops.
+@overflow(wrap)
+fn compute_minors_8(
+    b: [[f64; 8]; 8], mut minor: [f64; 256],
+    mut best_all: [u64; 203], mut wide_all: [f64; 203], mut lim: [u64; 8],
+) {
+    let z4 = std.simd.f64x4.splat(0.0)
+    let b_lo: [simd<f64, 4>; 8] = [z4; 8]
+    let b_hi: [simd<f64, 4>; 8] = [z4; 8]
+    for i in 0..8u64 {
+        b_lo[i] = std.simd.f64x4.from_array([b[i][0], b[i][1], b[i][2], b[i][3]])
+        b_hi[i] = std.simd.f64x4.from_array([b[i][4], b[i][5], b[i][6], b[i][7]])
+    }
+    let buf_a: [f64; 72] = [0.0; 72]
+    let buf_r: [f64; 72] = [0.0; 72]
+    let buf_s: [u64; 72] = [0; 72]
+
+    // Level 0 (popcount 1): 8 subsets.
+    for c in 0..8u64 {
+        let s = 1u64 << c
+        let v = b[0][c]
+        minor[s & 255] = v
+        buf_a[c] = magnitude(v)
+        buf_r[c] = 1.0
+        buf_s[c] = s
+    }
+    lim[0] = collect_all(buf_a, mut buf_r, buf_s, 8, 1024.0, 0, mut best_all, mut wide_all)
+
+    // Level 1 (popcount 2): 28 subsets.
+    let m2_lo: [simd<f64, 4>; 8] = [z4; 8]
+    let m2_hi: [simd<f64, 4>; 8] = [z4; 8]
+    let ab0_lo = std.simd.f64x4.abs(b_lo[0])
+    let ab0_hi = std.simd.f64x4.abs(b_hi[0])
+    let cnt: u64 = 0
+    for c0 in 0..7u64 {
+        let s0 = 1u64 << c0
+        let m0v = std.simd.f64x4.splat(b[0][c0])
+        let am0v = std.simd.f64x4.splat(magnitude(b[0][c0]))
+        let nb10 = std.simd.f64x4.splat(-b[1][c0])
+        let hi = std.simd.f64x4.fma(m0v, b_hi[1], nb10 * b_hi[0])
+        let rhi = am0v + ab0_hi
+        m2_hi[c0] = hi
+        let ha = std.simd.f64x4.to_array(hi)
+        let ra = std.simd.f64x4.to_array(rhi)
+        let c1_start = if c0 + 1 > 4 { c0 + 1 } else { 4 }
+        for c1 in c1_start..8u64 {
+            let l = (c1 - 4) & 3
+            let s = s0 | (1u64 << c1)
+            minor[s & 255] = ha[l]
+            buf_a[cnt] = magnitude(ha[l])
+            buf_r[cnt] = ra[l]
+            buf_s[cnt] = s
+            cnt += 1
+        }
+        if c0 < 3 {
+            let lo = std.simd.f64x4.fma(m0v, b_lo[1], nb10 * b_lo[0])
+            let rlo = am0v + ab0_lo
+            m2_lo[c0] = lo
+            let la = std.simd.f64x4.to_array(lo)
+            let rla = std.simd.f64x4.to_array(rlo)
+            for c1 in c0 + 1..4u64 {
+                let s = s0 | (1u64 << c1)
+                minor[s & 255] = la[c1]
+                buf_a[cnt] = magnitude(la[c1])
+                buf_r[cnt] = rla[c1]
+                buf_s[cnt] = s
+                cnt += 1
+            }
+        }
+    }
+    lim[1] = collect_all(buf_a, mut buf_r, buf_s, cnt, 64.0, 8, mut best_all, mut wide_all)
+
+    // Level 2 (popcount 3): 56 subsets.
+    let p_off: [u64; 8] = [0, 6, 11, 15, 18, 20, 21, 21]
+    let m3_hi: [simd<f64, 4>; 32] = [z4; 32]
+    let b2_hi = b_hi[2]
+    let b2_lo = b_lo[2]
+    cnt = 0
+    for c0 in 0..6u64 {
+        let s0 = 1u64 << c0
+        let b20 = std.simd.f64x4.splat(b[2][c0])
+        let m2h0 = m2_hi[c0]
+        let am2h0 = std.simd.f64x4.abs(m2h0)
+        for c1 in c0 + 1..7u64 {
+            let s01 = s0 | (1u64 << c1)
+            let p01 = (p_off[c0] + c1 - 1) & 31
+            let m01 = minor[s01 & 255]
+            let m01v = std.simd.f64x4.splat(m01)
+            let am01v = std.simd.f64x4.splat(magnitude(m01))
+            let nb21 = std.simd.f64x4.splat(-b[2][c1])
+            let hi = std.simd.f64x4.fma(m01v, b2_hi, std.simd.f64x4.fma(nb21, m2h0, b20 * m2_hi[c1]))
+            let rhi = am01v + am2h0 + std.simd.f64x4.abs(m2_hi[c1])
+            m3_hi[p01] = hi
+            let ha = std.simd.f64x4.to_array(hi)
+            let ra = std.simd.f64x4.to_array(rhi)
+            let c2_start = if c1 + 1 > 4 { c1 + 1 } else { 4 }
+            for c2 in c2_start..8u64 {
+                let l = (c2 - 4) & 3
+                let s = s01 | (1u64 << c2)
+                minor[s & 255] = ha[l]
+                buf_a[cnt] = magnitude(ha[l])
+                buf_r[cnt] = ra[l]
+                buf_s[cnt] = s
+                cnt += 1
+            }
+            if c1 < 3 {
+                let lo = std.simd.f64x4.fma(m01v, b2_lo, std.simd.f64x4.fma(nb21, m2_lo[c0], b20 * m2_lo[c1]))
+                let rlo = am01v + std.simd.f64x4.abs(m2_lo[c0]) + std.simd.f64x4.abs(m2_lo[c1])
+                let la = std.simd.f64x4.to_array(lo)
+                let rla = std.simd.f64x4.to_array(rlo)
+                for c2 in c1 + 1..4u64 {
+                    let s = s01 | (1u64 << c2)
+                    minor[s & 255] = la[c2]
+                    buf_a[cnt] = magnitude(la[c2])
+                    buf_r[cnt] = rla[c2]
+                    buf_s[cnt] = s
+                    cnt += 1
+                }
+            }
+        }
+    }
+    lim[2] = collect_all(buf_a, mut buf_r, buf_s, cnt, 64.0, 36, mut best_all, mut wide_all)
+
+    // Level 3 (popcount 4): 70 subsets.
+    let b3_hi = b_hi[3]
+    let s15_m012 = minor[7]
+    let s15_m013 = minor[11]
+    let s15_m023 = minor[13]
+    let s15_m123 = minor[14]
+    let s15_sum = s15_m012 * b[3][3] - s15_m013 * b[3][2] + s15_m023 * b[3][1] - s15_m123 * b[3][0]
+    minor[15] = s15_sum
+    buf_a[0] = magnitude(s15_sum)
+    buf_r[0] = magnitude(s15_m012) + magnitude(s15_m013) + magnitude(s15_m023) + magnitude(s15_m123)
+    buf_s[0] = 15
+    cnt = 1
+    for c0 in 0..5u64 {
+        let s0 = 1u64 << c0
+        let nb30 = std.simd.f64x4.splat(-b[3][c0])
+        for c1 in c0 + 1..6u64 {
+            let s01 = s0 | (1u64 << c1)
+            let p01 = (p_off[c0] + c1 - 1) & 31
+            let b31 = std.simd.f64x4.splat(b[3][c1])
+            let m3_01 = m3_hi[p01]
+            let am3_01 = std.simd.f64x4.abs(m3_01)
+            for c2 in c1 + 1..7u64 {
+                let s012 = s01 | (1u64 << c2)
+                let p02 = (p_off[c0] + c2 - 1) & 31
+                let p12 = (p_off[c1] + c2 - 1) & 31
+                let m012 = minor[s012 & 255]
+                let nb32 = std.simd.f64x4.splat(-b[3][c2])
+                let m3_02 = m3_hi[p02]
+                let m3_12 = m3_hi[p12]
+                let hi = std.simd.f64x4.fma(std.simd.f64x4.splat(m012), b3_hi,
+                    std.simd.f64x4.fma(nb32, m3_01,
+                    std.simd.f64x4.fma(b31, m3_02, nb30 * m3_12)))
+                let rhi = std.simd.f64x4.splat(magnitude(m012)) + am3_01 + std.simd.f64x4.abs(m3_02) + std.simd.f64x4.abs(m3_12)
+                let ha = std.simd.f64x4.to_array(hi)
+                let ra = std.simd.f64x4.to_array(rhi)
+                let c3_start = if c2 + 1 > 4 { c2 + 1 } else { 4 }
+                for c3 in c3_start..8u64 {
+                    let l = (c3 - 4) & 3
+                    let s = s012 | (1u64 << c3)
+                    minor[s & 255] = ha[l]
+                    buf_a[cnt] = magnitude(ha[l])
+                    buf_r[cnt] = ra[l]
+                    buf_s[cnt] = s
+                    cnt += 1
+                }
+            }
+        }
+    }
+    lim[3] = collect_all(buf_a, mut buf_r, buf_s, cnt, 64.0, 92, mut best_all, mut wide_all)
+
+    // Level 4 (popcount 5): 56 subsets directly from L1-hot minor[256].
+    let b4 = b[4]
+    cnt = 0
+    for c0 in 0..4u64 {
+        let s0 = 1u64 << c0
+        let b4_0 = b4[c0]
+        for c1 in c0 + 1..5u64 {
+            let s1 = 1u64 << c1
+            let s01 = s0 | s1
+            let b4_1 = b4[c1]
+            for c2 in c1 + 1..6u64 {
+                let s2 = 1u64 << c2
+                let s012 = s01 | s2
+                let b4_2 = b4[c2]
+                for c3 in c2 + 1..7u64 {
+                    let s3 = 1u64 << c3
+                    let s0123 = s012 | s3
+                    let m0123 = minor[s0123 & 255]
+                    let am0123 = magnitude(m0123)
+                    let b4_3 = b4[c3]
+                    for c4 in c3 + 1..8u64 {
+                        let s = s0123 | (1u64 << c4)
+                        let m3 = minor[(s ^ s3) & 255]
+                        let m2 = minor[(s ^ s2) & 255]
+                        let m1 = minor[(s ^ s1) & 255]
+                        let m0 = minor[(s ^ s0) & 255]
+                        let sum = m0123 * b4[c4] - m3 * b4_3 + m2 * b4_2 - m1 * b4_1 + m0 * b4_0
+                        minor[s & 255] = sum
+                        buf_a[cnt] = magnitude(sum)
+                        buf_r[cnt] = am0123 + magnitude(m3) + magnitude(m2) + magnitude(m1) + magnitude(m0)
+                        buf_s[cnt] = s
+                        cnt += 1
+                    }
+                }
+            }
+        }
+    }
+    lim[4] = select_top_k(buf_a, mut buf_r, buf_s, cnt, 16, 162, mut best_all, mut wide_all)
+
+    // Sign-flip masks for branchless Levels 5 and 6: flip[k][c] = +1 if c < k else -1.
+    let flip_lo: [simd<f64, 4>; 8] = [
+        std.simd.f64x4.from_array([-1.0, -1.0, -1.0, -1.0]),
+        std.simd.f64x4.from_array([1.0, -1.0, -1.0, -1.0]),
+        std.simd.f64x4.from_array([1.0, 1.0, -1.0, -1.0]),
+        std.simd.f64x4.from_array([1.0, 1.0, 1.0, -1.0]),
+        std.simd.f64x4.from_array([1.0, 1.0, 1.0, 1.0]),
+        std.simd.f64x4.from_array([1.0, 1.0, 1.0, 1.0]),
+        std.simd.f64x4.from_array([1.0, 1.0, 1.0, 1.0]),
+        std.simd.f64x4.from_array([1.0, 1.0, 1.0, 1.0]),
+    ]
+    let flip_hi: [simd<f64, 4>; 8] = [
+        std.simd.f64x4.from_array([-1.0, -1.0, -1.0, -1.0]),
+        std.simd.f64x4.from_array([-1.0, -1.0, -1.0, -1.0]),
+        std.simd.f64x4.from_array([-1.0, -1.0, -1.0, -1.0]),
+        std.simd.f64x4.from_array([-1.0, -1.0, -1.0, -1.0]),
+        std.simd.f64x4.from_array([-1.0, -1.0, -1.0, -1.0]),
+        std.simd.f64x4.from_array([1.0, -1.0, -1.0, -1.0]),
+        std.simd.f64x4.from_array([1.0, 1.0, -1.0, -1.0]),
+        std.simd.f64x4.from_array([1.0, 1.0, 1.0, -1.0]),
+    ]
+    let alt_pos = std.simd.f64x4.from_array([1.0, -1.0, 1.0, -1.0])
+    let alt_neg = std.simd.f64x4.from_array([-1.0, 1.0, -1.0, 1.0])
+
+    // Level 5 (popcount 6): 28 subsets (exclude e0 < e1).
+    let v5_lo = b_lo[5] * alt_neg
+    let v5_hi = b_hi[5] * alt_neg
+    cnt = 0
+    for e0 in 0..7u64 {
+        let m_e0 = 255u64 ^ (1u64 << e0)
+        let c0_lo = v5_lo * flip_lo[e0]
+        let c0_hi = v5_hi * flip_hi[e0]
+        for e1 in e0 + 1..8u64 {
+            let s = m_e0 ^ (1u64 << e1)
+            let mlo = std.simd.f64x4.from_array([
+                minor[(s ^ 1) & 255], minor[(s ^ 2) & 255], minor[(s ^ 4) & 255], minor[(s ^ 8) & 255],
+            ])
+            let mhi = std.simd.f64x4.from_array([
+                minor[(s ^ 16) & 255], minor[(s ^ 32) & 255], minor[(s ^ 64) & 255], minor[(s ^ 128) & 255],
+            ])
+            let sum = std.simd.f64x4.reduce_add(std.simd.f64x4.fma(mlo, c0_lo * flip_lo[e1], mhi * (c0_hi * flip_hi[e1])))
+            let reach = std.simd.f64x4.reduce_add(std.simd.f64x4.abs(mlo) + std.simd.f64x4.abs(mhi))
+            minor[s & 255] = sum
+            buf_a[cnt] = magnitude(sum)
+            buf_r[cnt] = reach
+            buf_s[cnt] = s
+            cnt += 1
+        }
+    }
+    lim[5] = select_top_k(buf_a, mut buf_r, buf_s, cnt, 16, 178, mut best_all, mut wide_all)
+
+    // Level 6 (popcount 7): 8 subsets (exclude ex).
+    let v6_lo = b_lo[6] * alt_pos
+    let v6_hi = b_hi[6] * alt_pos
+    for ex in 0..8u64 {
+        let s = 255u64 ^ (1u64 << ex)
+        let mlo = std.simd.f64x4.from_array([
+            minor[(s ^ 1) & 255], minor[(s ^ 2) & 255], minor[(s ^ 4) & 255], minor[(s ^ 8) & 255],
+        ])
+        let mhi = std.simd.f64x4.from_array([
+            minor[(s ^ 16) & 255], minor[(s ^ 32) & 255], minor[(s ^ 64) & 255], minor[(s ^ 128) & 255],
+        ])
+        let sum = std.simd.f64x4.reduce_add(std.simd.f64x4.fma(mlo, v6_lo * flip_lo[ex], mhi * (v6_hi * flip_hi[ex])))
+        let reach = std.simd.f64x4.reduce_add(std.simd.f64x4.abs(mlo) + std.simd.f64x4.abs(mhi))
+        minor[s & 255] = sum
+        buf_a[ex] = magnitude(sum)
+        buf_r[ex] = reach
+        buf_s[ex] = s
+    }
+    lim[6] = select_top_k(buf_a, mut buf_r, buf_s, 8, 8, 194, mut best_all, mut wide_all)
+
+    // Level 7 (popcount 8): single full subset 255.
+    let b7 = b[7]
+    let m7 = minor[255 ^ 128]; let m6 = minor[255 ^ 64]
+    let m5 = minor[255 ^ 32]; let m4 = minor[255 ^ 16]
+    let m3 = minor[255 ^ 8]; let m2 = minor[255 ^ 4]
+    let m1 = minor[255 ^ 2]; let m0 = minor[255 ^ 1]
+    let sum = m7 * b7[7] - m6 * b7[6] + m5 * b7[5] - m4 * b7[4] + m3 * b7[3] - m2 * b7[2] + m1 * b7[1] - m0 * b7[0]
+    minor[255] = sum
+    let asum = magnitude(sum)
+    if asum >= 1.0e-9 {
+        let reach = magnitude(m7) + magnitude(m6) + magnitude(m5) + magnitude(m4)
+            + magnitude(m3) + magnitude(m2) + magnitude(m1) + magnitude(m0)
+        wide_all[202] = reach / asum
+        best_all[202] = 255
+        lim[7] = 1
+    } else {
+        lim[7] = 0
+    }
+}
+
+/// General minor computation for n < 8.
+@overflow(wrap)
+fn compute_minors_gen(
+    b: [[f64; 8]; 8], n: u64, mut minor: [f64; 256],
+    mut best_all: [u64; 203], mut wide_all: [f64; 203], mut lim: [u64; 8],
+) {
+    let reach_m: [f64; 256] = [0.0; 256]
+    let max_minor: [f64; 8] = [0.0; 8]
+    let all = 1u64 << n
+    for s in 1..all {
+        let i = (s.popcount() - 1) & 7
+        let (sum, r): (f64, f64) = (0.0, 0.0)
+        let sign: f64 = if (i & 1) == 0 { 1.0 } else { -1.0 }
+        let rem = s
+        while rem != 0 {
+            let c = rem.trailing_zeros() & 7
+            rem &= rem - 1
+            let m = minor[(s ^ (1u64 << c)) & 255]
+            sum += sign * m * b[i][c]
+            r += magnitude(m)
+            sign = -sign
+        }
+        minor[s & 255] = sum
+        reach_m[s & 255] = r
+        let am = magnitude(sum)
+        if am > max_minor[i] { max_minor[i] = am }
+    }
+
+    let off: [u64; 8] = [0, 8, 36, 92, 162, 178, 194, 202]
+    let lim_hi: [u64; 4] = [16, 16, 8, 1]
+    let cnt_lo: [u64; 4] = [0; 4]
+    let min_w: [f64; 4] = [1.0e300; 4]
+    let min_pos: [u64; 4] = [0; 4]
+    for s in 1..all {
+        let i = (s.popcount() - 1) & 7
+        let am = magnitude(minor[s & 255])
+        let eps = std.num.max(1.0e-9, 1.0e-8 * max_minor[i])
+        if am <= eps { continue }
+        let width = reach_m[s & 255] / am
+        if i < 4 {
+            let pos = off[i] + cnt_lo[i]
+            best_all[pos] = s
+            wide_all[pos] = width
+            if width < min_w[i] { min_w[i] = width; min_pos[i] = pos }
+            cnt_lo[i] += 1
+        } else {
+            let base = off[i]
+            let last_slot = lim_hi[i - 4] - 1
+            if width < wide_all[base + last_slot] {
+                let at = last_slot
+                while at > 0 && wide_all[base + at - 1] > width {
+                    wide_all[base + at] = wide_all[base + at - 1]
+                    best_all[base + at] = best_all[base + at - 1]
+                    at -= 1
+                }
+                wide_all[base + at] = width
+                best_all[base + at] = s
+            }
+        }
+    }
+
+    for i in 0..n {
+        let base = off[i]
+        if i < 4 {
+            let cnt = cnt_lo[i]
+            if cnt > 0 && min_pos[i] != base {
+                let mp = min_pos[i]
+                let ts = best_all[base]; best_all[base] = best_all[mp]; best_all[mp] = ts
+                let tw = wide_all[base]; wide_all[base] = wide_all[mp]; wide_all[mp] = tw
+            }
+            let mul = if i == 0 { 1024.0 } else { 64.0 }
+            let cutoff = mul * wide_all[base]
+            let kept: u64 = 0
+            for f in 0..cnt {
+                if wide_all[base + f] <= cutoff {
+                    best_all[base + kept] = best_all[base + f]
+                    wide_all[base + kept] = wide_all[base + f]
+                    kept += 1
+                }
+            }
+            lim[i] = kept
+        } else {
+            let cap = lim_hi[i - 4]
+            let cutoff = 16.0 * wide_all[base]
+            let kept: u64 = 0
+            while kept < cap && best_all[base + kept] != 0 && wide_all[base + kept] <= cutoff {
+                kept += 1
+            }
+            for f in kept..cap { best_all[base + f] = 0 }
+            lim[i] = kept
+        }
+    }
+}
+
+/// Saved reduced basis and inverse (`count`) from a lattice build, used to warm-start an adjacent
+/// lattice whose adjusted `by` differs only in the top `warm_bits` bits (index-M sublattice).
+@derive(Copy)
+struct WarmSeed {
+    valid: bool
+    high: [u32; 8]
+    by: [u32; 8]
+    scale: [f64; 8]
+    b: [[f64; 8]; 8]
+    count_lo: [simd<f64, 4>; 8]
+    count_hi: [simd<f64, 4>; 8]
+}
+
+fn empty_warm() -> WarmSeed {
+    let z4 = std.simd.f64x4.splat(0.0)
+    WarmSeed {
+        valid: false
+        high: [0; 8]
+        by: [0; 8]
+        scale: [0.0; 8]
+        b: [[0.0; 8]; 8]
+        count_lo: [z4; 8]
+        count_hi: [z4; 8]
+    }
+}
+
+/// Up to 8 lattices sharing the same basis, minors, shift, spans, and turn tables.
+/// Each slot has its own `origin`, `g0`, level-1..3 gate values `f1g`/`f2g`/`f3g`, and `gates[4..7]`.
+struct MultiLat {
+    lat: Lattice
+    origins: [u32; 8]
+    g0s: [[i32; 8]; 8]
+    f1g: [[i32; 28]; 8]
+    f2g: [[i32; 56]; 8]
+    f3g: [[i32; 70]; 8]
+    gates: [[simd<i32, 16>; 4]; 8]
+}
+
+fn empty_multilat() -> MultiLat {
+    let z16 = std.simd.i32x16.splat(0)
+    MultiLat {
+        lat: Lattice {
+            dims: 0, shift: 0, origin: 0
+            g0: [0; 8], sp0: [0; 8], t0: [[0; 8]; 8]
+            n1: 0, f1: [[0; 8]; 28]
+            n2: 0, f2: [[0; 8]; 56]
+            n3: 0, f3: [[0; 6]; 70]
+            gate: [z16; 4], span: [z16; 4], turn: [[z16; 4]; 4]
+            high: [0; 8]
+        }
+        origins: [0; 8]
+        g0s: [[0; 8]; 8]
+        f1g: [[0; 28]; 8]
+        f2g: [[0; 56]; 8]
+        f3g: [[0; 70]; 8]
+        gates: [[z16; 4]; 8]
+    }
+}
+
+/// Builds the walk for windows `w` (1 to [[DIMS]] of them).
+@overflow(wrap)
+pub fn lattice(w: [Window]) -> Lattice {
+    let n = w.len()
+    let w_at: [[u32; 8]; 8] = [[0; 8]; 8]
+    let w_by: [u32; 8] = [0; 8]
+    let w_max: [u32; 8] = [0; 8]
+    for c in 0..n {
+        let cu = c & 7
+        w_at[0][cu] = w[c].at
+        w_by[cu] = w[c].by
+        w_max[cu] = w[c].width
+    }
+    let dummy = empty_warm()
+    let dummy_out = empty_warm()
+    let ml = empty_multilat()
+    lattice_build_into(w_at, w_by, w_max, n, 1, 0, dummy, false, mut dummy_out, mut ml)
+    ml.lat
+}
+
+/// Reduces the lattice basis for `w_by[0..n]` scaled by `1 / (w_max[c] + 1)`, warm-starting from
+/// `warm` when `warm_bits > 0`, and rebuilds every row of `b` from its exact seed step `high[i]`.
+@overflow(wrap)
+fn reduce_basis(
+    w_by: [u32; 8], w_max: [u32; 8], n: u64, warm_bits: u64, warm: WarmSeed,
+    mut b: [[f64; 8]; 8], mut high: [u32; 8], mut scale: [f64; 8],
+) {
+    let inv_scale: [f64; 8] = [0.0; 8]
+    let a0: [f64; 8] = [0.0; 8]
+    let diag: [f64; 8] = [0.0; 8]
+    let d_min: f64 = 1.0e300
+    for c in 0..n {
+        let cu = c & 7
+        let span = w_max[cu].to_f64() + 1.0
+        inv_scale[cu] = span
+        scale[cu] = 1.0 / span
+        let dc = 4294967296.0 * scale[cu]
+        diag[cu] = dc
+        if dc < d_min { d_min = dc }
+    }
+
+    let warm_done = false
+    if warm_bits > 0 && warm.valid && n >= 2 {
+        let m_val = 1u64 << warm_bits
+        let m_mask = m_val - 1
+        let m_half = m_val >> 1
+        let step_shift = (32 - warm_bits).to_u32()
+        let step_mask = (1u32 << step_shift) - 1
+        let k_inv = inverse(w_by[0] * inverse(warm.by[0]))
+        let p: u64 = 8
+        for i in 0..n {
+            let iu = i & 7
+            if (warm.high[iu] & 1) == 1 { p = iu; break }
+        }
+        let can_warm = p < 8
+        let td: [f64; 8] = [0.0; 8]
+        if can_warm {
+            let hp = warm.high[p]
+            for c in 0..n {
+                let cu = c & 7
+                let diff = w_by[cu] * k_inv - warm.by[cu]
+                if (diff & step_mask) != 0 { can_warm = false; break }
+                let d_mul = diff >> step_shift
+                let mult = (hp * d_mul) & m_mask.to_u32()
+                if mult != 0 { td[cu] = mult.to_f64() * 4294967296.0 * warm.scale[cu] }
+            }
+        }
+        if can_warm {
+            let td_lo = std.simd.f64x4.from_array([td[0], td[1], td[2], td[3]])
+            let td_hi = std.simd.f64x4.from_array([td[4], td[5], td[6], td[7]])
+            let u: [i64; 8] = [0; 8]
+            for i in 0..n {
+                let iu = i & 7
+                let dot = std.simd.f64x4.reduce_add(std.simd.f64x4.fma(warm.count_lo[iu], td_lo, warm.count_hi[iu] * td_hi))
+                let ui = std.f64.floor(dot + 0.5)
+                if magnitude(dot - ui) > 0.01 { can_warm = false; break }
+                u[iu] = ui.to_i64()
+            }
+            if can_warm {
+                let inv_hp = inverse(warm.high[p])
+                let qs: [i64; 8] = [0; 8]
+                let c_e: [i64; 8] = [0; 8]
+                let p_acc: i64 = m_val.to_i64() + u[p]
+                for i in 0..n {
+                    let iu = i & 7
+                    if iu != p {
+                        let q_raw = ((warm.high[iu] * inv_hp) & m_mask.to_u32()).to_u64()
+                        let qs_i = if q_raw > m_half { q_raw.to_i64() - m_val.to_i64() } else { q_raw.to_i64() }
+                        qs[iu] = qs_i
+                        c_e[iu] = u[iu]
+                        p_acc += u[iu] * qs_i
+                    }
+                }
+                if (p_acc & m_mask.to_i64()) == 0 {
+                    c_e[p] = p_acc >> warm_bits.to_i64()
+                    let rep: u64 = 8
+                    for i in 0..n {
+                        let iu = i & 7
+                        if (c_e[iu] & 1) != 0 { rep = iu }
+                    }
+                    if rep < 8 {
+                        let s_mul = (inverse(c_e[rep].to_u32()) & m_mask.to_u32()).to_i64()
+                        let ratio: [f64; 8] = [0.0; 8]
+                        for c in 0..n {
+                            let cu = c & 7
+                            ratio[cu] = scale[cu] / warm.scale[cu]
+                        }
+                        let eh: [u32; 8] = [0; 8]
+                        let mf = m_val.to_f64()
+                        for i in 0..n {
+                            let iu = i & 7
+                            if iu == p {
+                                eh[iu] = m_val.to_u32() * warm.high[p]
+                                for c in 0..n {
+                                    let cu = c & 7
+                                    b[iu][cu] = mf * warm.b[p][cu] * ratio[cu]
+                                }
+                            } else {
+                                let qf = qs[iu].to_f64()
+                                eh[iu] = warm.high[iu] - qs[iu].to_u32() * warm.high[p]
+                                for c in 0..n {
+                                    let cu = c & 7
+                                    b[iu][cu] = (warm.b[iu][cu] - qf * warm.b[p][cu]) * ratio[cu]
+                                }
+                            }
+                        }
+                        let vh = s_mul.to_u32() * warm.high[p]
+                        let vb: [f64; 8] = [0.0; 8]
+                        for i in 0..n {
+                            let iu = i & 7
+                            let sc_i = s_mul * c_e[iu]
+                            let r_rem = sc_i & m_mask.to_i64()
+                            let r_i = if r_rem > m_half.to_i64() { r_rem - m_val.to_i64() } else { r_rem }
+                            let q_i = (sc_i - r_i) >> warm_bits.to_i64()
+                            vh -= q_i.to_u32() * eh[iu]
+                            if r_i != 0 {
+                                let rf = r_i.to_f64()
+                                for c in 0..n {
+                                    let cu = c & 7
+                                    vb[cu] += rf * b[iu][cu]
+                                }
+                            }
+                        }
+                        let inv_m = 1.0 / mf
+                        for c in 0..n { b[rep][c & 7] = vb[c & 7] * inv_m }
+                        eh[rep] = vh
+                        for i in 0..n { high[i & 7] = eh[i & 7] * k_inv }
+                        reduce_warm(mut b, mut high, n)
+                        // Exact rebuild of every reduced row from its seed step (no FP drift).
+                        let inv_2p32: f64 = 2.3283064365386963e-10
+                        for i in 0..n {
+                            let iu = i & 7
+                            let hi = high[iu]
+                            for c in 0..n {
+                                let cu = c & 7
+                                let part = centred(hi * w_by[cu])
+                                let whole = std.f64.floor((b[iu][cu] * inv_scale[cu] - part) * inv_2p32 + 0.5)
+                                b[iu][cu] = (part + whole * 4294967296.0) * scale[cu]
+                            }
+                        }
+                        warm_done = true
+                    }
+                }
+            }
+        }
+    }
+
+    if !warm_done {
+        high = [0; 8]
+        high[0] = inverse(w_by[0])
+        for c in 0..n {
+            let cu = c & 7
+            a0[cu] = centred(high[0] * w_by[cu]) * scale[cu]
+        }
+        if reduce_fast(a0, diag, mut high, n, d_min * d_min) {
+            // Exact rebuild: ||b[i]|| < 0.49 * D_c proves whole == 0 for every coordinate.
+            for i in 0..n {
+                let iu = i & 7
+                let hi = high[iu]
+                for c in 0..n {
+                    let cu = c & 7
+                    b[iu][cu] = centred(hi * w_by[cu]) * scale[cu]
+                }
+            }
+        } else {
+            // Rare fallback when a reduced row can wrap 2^32: run full reduction and rebuild exact rows.
+            b = [[0.0; 8]; 8]
+            high = [0; 8]
+            high[0] = inverse(w_by[0])
+            for c in 0..n {
+                let cu = c & 7
+                b[0][cu] = a0[cu]
+                if cu > 0 { b[cu][cu] = diag[cu] }
+            }
+            reduce_with_b(mut b, mut high, n)
+            let inv_2p32: f64 = 2.3283064365386963e-10
+            for i in 0..n {
+                let iu = i & 7
+                let hi = high[iu]
+                for c in 0..n {
+                    let cu = c & 7
+                    let part = centred(hi * w_by[cu])
+                    let whole = std.f64.floor((b[iu][cu] * inv_scale[cu] - part) * inv_2p32 + 0.5)
+                    b[iu][cu] = (part + whole * 4294967296.0) * scale[cu]
+                }
+            }
+        }
+    }
+}
+
+/// Verifies a full 64-bit `seed` against extra draws `draws[from_idx..odd]`.
+@cold @overflow(wrap)
+fn check_extra_draws(seed: u64, draws: [Draw], odd_draws: [OddDraw], from_idx: u64, odd: u64) -> bool {
+    for i in from_idx..odd {
+        let od = odd_draws[i]
+        let st = bloodseed.rng.step(bloodseed.rng.start_salt(seed, od.salt64), 0)
+        let c = bloodseed.rng.step(bloodseed.rng.step(bloodseed.rng.step(st + od.x, od.z), od.x), od.z)
+        if bloodseed.rng.draw(c, draws[i].n.to_i64()).to_u64() != draws[i].want { return false }
+    }
+    true
+}
+
+/// Cold fallback when `sphere_solve_group` hits an ill-conditioned Gram-Schmidt basis.
+@cold @overflow(wrap)
+fn fallback_facet_group(
+    w_at: [[u32; 8]; 8], w_by: [u32; 8], w_max: [u32; 8], dims: u64, cnt: u64,
+    warm_bits: u64, pw: WarmSeed, save_node: bool, mut out_warm: WarmSeed,
+    slot_k: [u64; 8], base_k: u64, k_inv_pow: [u32; 4],
+    lows: [u64; 8], wins_buf: [Window], win_stride: u64,
+    draws: [Draw], odd_draws: [OddDraw], odd: u64, mut out: Vec<u64>,
+) {
+    let ml = empty_multilat()
+    let cand: [u32; 2064] = [0; 2064]
+    lattice_build_into(w_at, w_by, w_max, dims, cnt, warm_bits, pw, save_node, mut out_warm, mut ml)
+    let base_high = ml.lat.high
+    let cur_mul: u32 = 1
+    let n1 = ml.lat.n1
+    let n2 = ml.lat.n2
+    let n3 = ml.lat.n3
+    for sl in 0..cnt {
+        let slu = sl & 7
+        let dq = (slot_k[slu] - base_k) & 3
+        let mul = k_inv_pow[dq]
+        if mul != cur_mul {
+            for j in 0..8u64 { ml.lat.high[j] = base_high[j] * mul }
+            cur_mul = mul
+        }
+        ml.lat.origin = ml.origins[slu] * mul
+        if slu > 0 {
+            ml.lat.g0 = ml.g0s[slu]
+            for f in 0..n1 { ml.lat.f1[f][0] = ml.f1g[slu][f] }
+            for f in 0..n2 { ml.lat.f2[f][0] = ml.f2g[slu][f] }
+            for f in 0..n3 { ml.lat.f3[f][0] = ml.f3g[slu][f] }
+            ml.lat.gate = ml.gates[slu]
+        }
+        let woff = slu * win_stride
+        let before = out.len()
+        ml.lat.walk_into(wins_buf[woff..woff + win_stride], lows[slu], mut cand, mut out)
+        if win_stride < odd && out.len() > before {
+            let write = before
+            for r in before..out.len() {
+                if check_extra_draws(out[r], draws, odd_draws, win_stride, odd) {
+                    out[write] = out[r]
+                    write += 1
+                }
+            }
+            while out.len() > write { let _ = out.pop() ?? 0 }
+        }
+    }
+}
+
+/// Solves a shared group of `cnt` (1 to 8) lower halves directly via exact outward-rounded
+/// Fincke-Pohst sphere enumeration over the circumscribed ball `||p - 0.5||^2 <= n / 4`.
+/// Skips all 2^n minors and facet tables when the lattice determinant is large (e.g. 1/25 windows).
+/// Returns false only if Gram-Schmidt is ill-conditioned, letting the caller fall back to facets.
+@inline(never) @overflow(wrap)
+fn sphere_solve_group(
+    w_at: [[u32; 8]; 8], w_by: [u32; 8], w_max: [u32; 8], n: u64, cnt: u64,
+    warm_bits: u64, warm: WarmSeed, save_warm: bool, mut out_warm: WarmSeed,
+    slot_k: [u64; 8], base_k: u64, k_inv_pow: [u32; 4],
+    lows: [u64; 8], wins_buf: [Window], win_stride: u64,
+    draws: [Draw], odd_draws: [OddDraw], odd: u64, mut out: Vec<u64>,
+) -> bool {
+    let b: [[f64; 8]; 8] = [[0.0; 8]; 8]
+    let high: [u32; 8] = [0; 8]
+    let scale: [f64; 8] = [0.0; 8]
+    reduce_basis(w_by, w_max, n, warm_bits, warm, mut b, mut high, mut scale)
+
+    // Compute exact Gram-Schmidt orthogonalization (o, mu, len) from the rebuilt basis b.
+    let z4 = std.simd.f64x4.splat(0.0)
+    let b_lo: [simd<f64, 4>; 8] = [z4; 8]
+    let b_hi: [simd<f64, 4>; 8] = [z4; 8]
+    let o_lo: [simd<f64, 4>; 8] = [z4; 8]
+    let o_hi: [simd<f64, 4>; 8] = [z4; 8]
+    let inv_o_lo: [simd<f64, 4>; 8] = [z4; 8]
+    let inv_o_hi: [simd<f64, 4>; 8] = [z4; 8]
+    let mu: [[f64; 8]; 8] = [[0.0; 8]; 8]
+    let len: [f64; 8] = [0.0; 8]
+    let inv_len: [f64; 8] = [0.0; 8]
+    for i in 0..n {
+        let iu = i & 7
+        let vlo = std.simd.f64x4.from_array([b[iu][0], b[iu][1], b[iu][2], b[iu][3]])
+        let vhi = std.simd.f64x4.from_array([b[iu][4], b[iu][5], b[iu][6], b[iu][7]])
+        b_lo[iu] = vlo
+        b_hi[iu] = vhi
+        let ulo = vlo
+        let uhi = vhi
+        for j in 0..iu {
+            let dot = std.simd.f64x4.reduce_add(std.simd.f64x4.fma(vlo, o_lo[j], vhi * o_hi[j]))
+            let m = dot * inv_len[j]
+            mu[iu][j] = m
+            let nm = std.simd.f64x4.splat(-m)
+            ulo = std.simd.f64x4.fma(nm, o_lo[j], ulo)
+            uhi = std.simd.f64x4.fma(nm, o_hi[j], uhi)
+        }
+        let l2 = std.simd.f64x4.reduce_add(std.simd.f64x4.fma(ulo, ulo, uhi * uhi))
+        // Guard against near-singular bases where GS orthogonality could lose precision.
+        if !(l2 > 1.0e-5) { return false }
+        let il = 1.0 / l2
+        let ilv = std.simd.f64x4.splat(il)
+        o_lo[iu] = ulo
+        o_hi[iu] = uhi
+        inv_o_lo[iu] = ulo * ilv
+        inv_o_hi[iu] = uhi * ilv
+        len[iu] = l2
+        inv_len[iu] = il
+    }
+
+    // Compute B^{-1} rows `count` from GS in O(n^2) only when saving a WarmSeed or for huge wraps.
+    let need_babai = false
+    for c in 0..n {
+        if 4294967296.0 * scale[c & 7] > 10000.0 { need_babai = true; break }
+    }
+    let count_lo: [simd<f64, 4>; 8] = [z4; 8]
+    let count_hi: [simd<f64, 4>; 8] = [z4; 8]
+    if save_warm || need_babai {
+        for back in 0..n {
+            let i = (n - 1 - back) & 7
+            let clo = inv_o_lo[i]
+            let chi = inv_o_hi[i]
+            for j in i + 1..n {
+                let ju = j & 7
+                let nm = std.simd.f64x4.splat(-mu[ju][i])
+                clo = std.simd.f64x4.fma(nm, count_lo[ju], clo)
+                chi = std.simd.f64x4.fma(nm, count_hi[ju], chi)
+            }
+            count_lo[i] = clo
+            count_hi[i] = chi
+        }
+        if save_warm {
+            out_warm.valid = true
+            out_warm.high = high
+            out_warm.by = w_by
+            out_warm.scale = scale
+            out_warm.b = b
+            out_warm.count_lo = count_lo
+            out_warm.count_hi = count_hi
+        }
+    }
+
+    // Every point p in [0, 1]^n satisfies ||p - 0.5||^2 <= 0.25 * n.
+    // Outward padding 1e-5 on R^2 and 1e-6 on each squared-distance test absorbs all f64 rounding.
+    let r2_max = 0.25 * n.to_f64() + 1.0e-5
+    let magic_s: f64 = 6755399441055744.0
+    let half_v = std.simd.f64x4.splat(0.5)
+    let scale_lo = std.simd.f64x4.from_array([scale[0], scale[1], scale[2], scale[3]])
+    let scale_hi = std.simd.f64x4.from_array([scale[4], scale[5], scale[6], scale[7]])
+
+    // Precompute target coordinates y_all[sl][i] = (0.5 - from_sl) . inv_o[i] for all slots at once.
+    let y_all: [[f64; 8]; 8] = [[0.0; 8]; 8]
+    let origs: [u32; 8] = [0; 8]
+    if !need_babai {
+        let tv0: [simd<f64, 4>; 8] = [z4; 8]
+        let tv1: [simd<f64, 4>; 8] = [z4; 8]
+        for c in 0..n {
+            let cu = c & 7
+            let nsc = std.simd.f64x4.splat(-scale[cu])
+            tv0[cu] = std.simd.f64x4.fma(
+                nsc,
+                std.simd.f64x4.from_array([
+                    w_at[0][cu].to_f64(), w_at[1][cu].to_f64(), w_at[2][cu].to_f64(), w_at[3][cu].to_f64(),
+                ]),
+                half_v,
+            )
+            if cnt > 4 {
+                tv1[cu] = std.simd.f64x4.fma(
+                    nsc,
+                    std.simd.f64x4.from_array([
+                        w_at[4][cu].to_f64(), w_at[5][cu].to_f64(), w_at[6][cu].to_f64(), w_at[7][cu].to_f64(),
+                    ]),
+                    half_v,
+                )
+            }
+        }
+        let lo_cnt = if cnt < 4 { cnt } else { 4 }
+        for i in 0..n {
+            let iu = i & 7
+            let il = std.simd.f64x4.to_array(inv_o_lo[iu])
+            let ih = std.simd.f64x4.to_array(inv_o_hi[iu])
+            let p0 = z4
+            let p1 = z4
+            for c in 0..n {
+                let cu = c & 7
+                let iv = std.simd.f64x4.splat(if cu < 4 { il[cu] } else { ih[cu - 4] })
+                p0 = std.simd.f64x4.fma(iv, tv0[cu], p0)
+                if cnt > 4 { p1 = std.simd.f64x4.fma(iv, tv1[cu], p1) }
+            }
+            let a0 = std.simd.f64x4.to_array(p0)
+            for sl in 0..lo_cnt { y_all[sl & 3][iu] = a0[sl & 3] }
+            if cnt > 4 {
+                let a1 = std.simd.f64x4.to_array(p1)
+                for sl in 4..cnt { y_all[sl & 7][iu] = a1[(sl - 4) & 3] }
+            }
+        }
+    } else {
+        for sl in 0..cnt {
+            let slu = sl & 7
+            let flo = std.simd.f64x4.from_array([
+                w_at[slu][0].to_f64(), w_at[slu][1].to_f64(), w_at[slu][2].to_f64(), w_at[slu][3].to_f64(),
+            ]) * scale_lo
+            let fhi = std.simd.f64x4.from_array([
+                w_at[slu][4].to_f64(), w_at[slu][5].to_f64(), w_at[slu][6].to_f64(), w_at[slu][7].to_f64(),
+            ]) * scale_hi
+            let glo = half_v - flo
+            let ghi = half_v - fhi
+            let orig: u32 = 0
+            for i in 0..n {
+                let iu = i & 7
+                let d = std.simd.f64x4.reduce_add(std.simd.f64x4.fma(count_lo[iu], glo, count_hi[iu] * ghi))
+                let o = std.f64.floor(d + 0.5)
+                orig += o.to_i64().to_u32() * high[iu]
+                let ov = std.simd.f64x4.splat(o)
+                flo = std.simd.f64x4.fma(ov, b_lo[iu], flo)
+                fhi = std.simd.f64x4.fma(ov, b_hi[iu], fhi)
+            }
+            origs[slu] = orig
+            let tlo = half_v - flo
+            let thi = half_v - fhi
+            for i in 0..n {
+                let iu = i & 7
+                y_all[slu][iu] = std.simd.f64x4.reduce_add(std.simd.f64x4.fma(tlo, inv_o_lo[iu], thi * inv_o_hi[iu]))
+            }
+        }
+    }
+
+    // Transpose mu into `mu_t[i][j] = mu[j][i]` so inner DFS reads contiguous rows.
+    let mu_t: [[f64; 8]; 8] = [[0.0; 8]; 8]
+    for j in 0..n {
+        let ju = j & 7
+        for i in 0..ju { mu_t[i][ju] = mu[ju][i] }
+    }
+
+    let h_mul: [u32; 8] = high
+    let cur_mul: u32 = 1
+    let top = n - 1
+    let step0_base = high[0]
+
+    for sl in 0..cnt {
+        let slu = sl & 7
+        let dq = (slot_k[slu] - base_k) & 3
+        let mul = k_inv_pow[dq]
+        if mul != cur_mul {
+            for j in 0..n { h_mul[j & 7] = high[j & 7] * mul }
+            cur_mul = mul
+        }
+        let y = y_all[slu]
+        let orig = origs[slu]
+
+        // Iterative sqrt-free Fincke-Pohst DFS from top down to 0.
+        let woff = slu * win_stride
+        let low = lows[slu]
+        let center: [f64; 8] = [0.0; 8]
+        let rem_r2: [f64; 8] = [0.0; 8]
+        let cur: [i64; 8] = [0; 8]
+        let cur_f: [f64; 8] = [0.0; 8]
+        let last: [i64; 8] = [0; 8]
+        let h_stk: [u32; 8] = [0; 8]
+
+        let top_c = y[top]
+        let top_len = len[top]
+        let top_k0 = std.f64.to_bits(top_c + magic_s).to_u32().to_i32().to_i64()
+        let top_d0 = top_k0.to_f64() - top_c
+        let top_lim = r2_max + 1.0e-6
+        if top_d0 * top_d0 * top_len > top_lim { continue }
+        let top_lo = top_k0
+        while true {
+            let df = (top_lo - 1).to_f64() - top_c
+            if df * df * top_len > top_lim { break }
+            top_lo -= 1
+        }
+        let top_hi = top_k0
+        while true {
+            let df = (top_hi + 1).to_f64() - top_c
+            if df * df * top_len > top_lim { break }
+            top_hi += 1
+        }
+
+        let orig_m = orig * mul
+        let step0 = step0_base * mul
+        if top == 0 {
+            let h = orig_m + top_lo.to_u32() * step0
+            for _ in top_lo..=top_hi {
+                let ok = true
+                for wi in 0..win_stride {
+                    let v = wins_buf[woff + wi]
+                    if v.at + h * v.by > v.width { ok = false; break }
+                }
+                if ok {
+                    let seed = h.to_u64() << 32 | low
+                    if win_stride == odd || check_extra_draws(seed, draws, odd_draws, win_stride, odd) {
+                        out.push(seed)
+                    }
+                }
+                h += step0
+            }
+            continue
+        }
+
+        center[top] = top_c
+        rem_r2[top] = r2_max
+        cur[top] = top_lo
+        cur_f[top] = top_lo.to_f64()
+        last[top] = top_hi
+        h_stk[top] = orig_m + top_lo.to_u32() * h_mul[top]
+        let lvl = top
+
+        while true {
+            let diff = cur_f[lvl] - center[lvl]
+            let nr2 = rem_r2[lvl] - diff * diff * len[lvl]
+            if nr2 >= -1.0e-7 {
+                let cl_r2 = if nr2 > 0.0 { nr2 } else { 0.0 }
+                let nxt = lvl - 1
+                let nc = y[nxt]
+                for j in lvl..n {
+                    let ju = j & 7
+                    nc -= cur_f[ju] * mu_t[nxt][ju]
+                }
+                let nlen = len[nxt]
+                let lim = cl_r2 + 1.0e-6
+                let k0 = std.f64.to_bits(nc + magic_s).to_u32().to_i32().to_i64()
+                let d0 = k0.to_f64() - nc
+                if d0 * d0 * nlen <= lim {
+                    let lo = k0
+                    while true {
+                        let df = (lo - 1).to_f64() - nc
+                        if df * df * nlen > lim { break }
+                        lo -= 1
+                    }
+                    let hi = k0
+                    while true {
+                        let df = (hi + 1).to_f64() - nc
+                        if df * df * nlen > lim { break }
+                        hi += 1
+                    }
+                    if nxt == 0 {
+                        let h = h_stk[1] + lo.to_u32() * step0
+                        for _ in lo..=hi {
+                            let ok = true
+                            for wi in 0..win_stride {
+                                let v = wins_buf[woff + wi]
+                                if v.at + h * v.by > v.width { ok = false; break }
+                            }
+                            if ok {
+                                let seed = h.to_u64() << 32 | low
+                                if win_stride == odd || check_extra_draws(seed, draws, odd_draws, win_stride, odd) {
+                                    out.push(seed)
+                                }
+                            }
+                            h += step0
+                        }
+                    } else {
+                        center[nxt] = nc
+                        rem_r2[nxt] = cl_r2
+                        cur[nxt] = lo
+                        cur_f[nxt] = lo.to_f64()
+                        last[nxt] = hi
+                        h_stk[nxt] = h_stk[lvl] + lo.to_u32() * h_mul[nxt]
+                        lvl = nxt
+                        continue
+                    }
+                }
+            }
+            while lvl <= top && cur[lvl] >= last[lvl] { lvl += 1 }
+            if lvl > top { break }
+            cur[lvl] += 1
+            cur_f[lvl] += 1.0
+            h_stk[lvl] += h_mul[lvl]
+        }
+    }
+    true
+}
+
+/// Builds a shared lattice in place in `ml` for `cnt` (1 to 8) window sets that share the same
+/// lattice geometry: every slot's `by` equals `w_by[c] * K_slot (mod 2^32)` for a slot-only odd
+/// multiplier `K_slot`. Scales by `1 / (w_max[c] + 1)` so all `cnt` boxes lie inside `[0, 1]^n`.
+/// When `warm_bits > 0` (`M = 1 << warm_bits` in `{2, 4, 8, 16}`), warm-starts LLL from the
+/// exact index-M shared sublattice of `warm`.
+@overflow(wrap)
+fn lattice_build_into(
+    w_at: [[u32; 8]; 8], w_by: [u32; 8], w_max: [u32; 8], n: u64, cnt: u64,
+    warm_bits: u64, warm: WarmSeed, save_warm: bool, mut out_warm: WarmSeed, mut ml: MultiLat,
+) {
+    let b: [[f64; 8]; 8] = [[0.0; 8]; 8]
+    let high: [u32; 8] = [0; 8]
+    let scale: [f64; 8] = [0.0; 8]
+    reduce_basis(w_by, w_max, n, warm_bits, warm, mut b, mut high, mut scale)
+    let froms: [[f64; 8]; 8] = [[0.0; 8]; 8]
+    for c in 0..n {
+        let cu = c & 7
+        for s in 0..cnt {
+            let su = s & 7
+            froms[su][cu] = w_at[su][cu].to_f64() * scale[cu]
+        }
+    }
+
+    // minor[S]: determinant of the first |S| rows on the columns in S.
+    let off: [u64; 8] = [0, 8, 36, 92, 162, 178, 194, 202]
+    let minor: [f64; 256] = [0.0; 256]
+    minor[0] = 1.0
+    let best_all: [u64; 203] = [0; 203]
+    let wide_all: [f64; 203] = [1.0e300; 203]
+    let lim: [u64; 8] = [0; 8]
+    if n == 8 {
+        compute_minors_8(b, mut minor, mut best_all, mut wide_all, mut lim)
+    } else {
+        compute_minors_gen(b, n, mut minor, mut best_all, mut wide_all, mut lim)
+    }
+
+    // Transpose b into column vectors for SIMD rise accumulation, and track row max norms.
+    let z4 = std.simd.f64x4.splat(0.0)
+    let bt_lo: [simd<f64, 4>; 8] = [z4; 8]
+    let bt_hi: [simd<f64, 4>; 8] = [z4; 8]
+    for c in 0..8u64 {
+        bt_lo[c] = std.simd.f64x4.from_array([b[0][c], b[1][c], b[2][c], b[3][c]])
+        bt_hi[c] = std.simd.f64x4.from_array([b[4][c], b[5][c], b[6][c], b[7][c]])
+    }
+    let bmax: [f64; 8] = [0.0; 8]
+    for i in 0..n {
+        let iu = i & 7
+        let mx: f64 = 0.0
+        for c in 0..n {
+            let a = magnitude(b[iu][c & 7])
+            if a > mx { mx = a }
+        }
+        bmax[iu] = mx
+    }
+
+    // Start the walk near the middle of the box. count/turns/origin depend only on facet 0.
+    let count_lo: [simd<f64, 4>; 8] = [z4; 8]
+    let count_hi: [simd<f64, 4>; 8] = [z4; 8]
+    let f0_all: [[f64; 8]; 8] = [[0.0; 8]; 8]
+    let f0_sum: [f64; 8] = [0.0; 8]
+    let r0_lo_all: [simd<f64, 4>; 8] = [z4; 8]
+    let r0_hi_all: [simd<f64, 4>; 8] = [z4; 8]
+    let turns: [f64; 8] = [0.0; 8]
+    for back in 0..n {
+        let i = (n - 1 - back) & 7
+        let s = best_all[off[i]]
+        let f0: [f64; 8] = [0.0; 8]
+        let sy0: f64 = 0.0
+        let r0_lo = z4
+        let r0_hi = z4
+        if s != 0 {
+            let inv_m = (if (i & 1) == 0 { 1.0 } else { -1.0 }) / minor[s & 255]
+            let t = s
+            while t != 0 {
+                let c = t.trailing_zeros() & 7
+                t &= t - 1
+                let y = inv_m * minor[(s ^ (1u64 << c)) & 255]
+                inv_m = -inv_m
+                f0[c] = y
+                sy0 += y
+                let yv = std.simd.f64x4.splat(y)
+                r0_lo = std.simd.f64x4.fma(yv, bt_lo[c], r0_lo)
+                r0_hi = std.simd.f64x4.fma(yv, bt_hi[c], r0_hi)
+            }
+        }
+        f0_all[i] = f0
+        f0_sum[i] = sy0
+        r0_lo_all[i] = r0_lo
+        r0_hi_all[i] = r0_hi
+        let clo = std.simd.f64x4.from_array([f0[0], f0[1], f0[2], f0[3]])
+        let chi = std.simd.f64x4.from_array([f0[4], f0[5], f0[6], f0[7]])
+        let r0a = std.simd.f64x4.to_array(r0_lo)
+        let r0b = std.simd.f64x4.to_array(r0_hi)
+        for j in i + 1..n {
+            let ju = j & 7
+            let rj = if ju < 4 { r0a[ju] } else { r0b[ju - 4] }
+            let nrj = std.simd.f64x4.splat(-rj)
+            clo = std.simd.f64x4.fma(nrj, count_lo[ju], clo)
+            chi = std.simd.f64x4.fma(nrj, count_hi[ju], chi)
+        }
+        count_lo[i] = clo
+        count_hi[i] = chi
+        let sum_abs = std.simd.f64x4.reduce_add(std.simd.f64x4.abs(clo) + std.simd.f64x4.abs(chi))
+        turns[i] = 0.5 * sum_abs + 1.0
+    }
+    if save_warm {
+        out_warm.valid = true
+        out_warm.high = high
+        out_warm.by = w_by
+        out_warm.scale = scale
+        out_warm.b = b
+        out_warm.count_lo = count_lo
+        out_warm.count_hi = count_hi
+    }
+
+    let origins: [u32; 8] = [0; 8]
+    let b_lo: [simd<f64, 4>; 8] = [z4; 8]
+    let b_hi: [simd<f64, 4>; 8] = [z4; 8]
+    for i in 0..n {
+        let iu = i & 7
+        b_lo[iu] = std.simd.f64x4.from_array([b[iu][0], b[iu][1], b[iu][2], b[iu][3]])
+        b_hi[iu] = std.simd.f64x4.from_array([b[iu][4], b[iu][5], b[iu][6], b[iu][7]])
+    }
+    let half_v = std.simd.f64x4.splat(0.5)
+    let fdev_v = z4
+    for s in 0..cnt {
+        let su = s & 7
+        let flo = std.simd.f64x4.from_array([froms[su][0], froms[su][1], froms[su][2], froms[su][3]])
+        let fhi = std.simd.f64x4.from_array([froms[su][4], froms[su][5], froms[su][6], froms[su][7]])
+        let glo = half_v - flo
+        let ghi = half_v - fhi
+        let orig: u32 = 0
+        for i in 0..n {
+            let iu = i & 7
+            let d = std.simd.f64x4.reduce_add(std.simd.f64x4.fma(count_lo[iu], glo, count_hi[iu] * ghi))
+            let o = std.f64.floor(d + 0.5)
+            orig += o.to_i64().to_u32() * high[iu]
+            let ov = std.simd.f64x4.splat(o)
+            flo = std.simd.f64x4.fma(ov, b_lo[iu], flo)
+            fhi = std.simd.f64x4.fma(ov, b_hi[iu], fhi)
+        }
+        origins[su] = orig
+        fdev_v = std.simd.f64x4.max(fdev_v, std.simd.f64x4.abs(flo - half_v))
+        fdev_v = std.simd.f64x4.max(fdev_v, std.simd.f64x4.abs(fhi - half_v))
+        let fa = std.simd.f64x4.to_array(flo)
+        let fb = std.simd.f64x4.to_array(fhi)
+        froms[su] = [fa[0], fa[1], fa[2], fa[3], fb[0], fb[1], fb[2], fb[3]]
+    }
+    let fdev = std.simd.f64x4.reduce_max(fdev_v)
+
+    // Pack all 8 shifted origins per coordinate into two f64x4s so 8 slot dots take 2 FMAs.
+    let from_t0: [simd<f64, 4>; 8] = [z4; 8]
+    let from_t1: [simd<f64, 4>; 8] = [z4; 8]
+    for c in 0..8u64 {
+        from_t0[c] = std.simd.f64x4.from_array([froms[0][c], froms[1][c], froms[2][c], froms[3][c]])
+        from_t1[c] = std.simd.f64x4.from_array([froms[4][c], froms[5][c], froms[6][c], froms[7][c]])
+    }
+
+    // Rigorous single-pass excursion bound so g, sp, v, and sp - v stay inside signed i32 (< 2^29):
+    // for any facet with width W = sum |y_c|, |lf - yf| <= W*(0.5 + fdev) and |rise_j| <= W*bmax[j].
+    let reach: f64 = 1.0
+    let slack: [f64; 8] = [2.0; 8]
+    for i in 0..n {
+        let iu = i & 7
+        let bturn: f64 = 0.0
+        for j in i + 1..n {
+            let ju = j & 7
+            slack[iu] += turns[ju]
+            bturn += turns[ju] * bmax[ju]
+        }
+        let ex_mul = 0.5 + fdev + bturn
+        let base = off[iu]
+        let cap = lim[iu]
+        let max_w: f64 = 0.0
+        for f in 0..cap {
+            if wide_all[base + f] > max_w { max_w = wide_all[base + f] }
+        }
+        reach = std.num.max(reach, std.num.max(max_w + turns[iu], max_w * ex_mul))
+    }
+    let shift: i32 = 0
+    let one: f64 = 1.0
+    while shift < 24 && reach * one < 268435456.0 {
+        shift += 1
+        one *= 2.0
+    }
+
+    // IEEE-754 magic constant 1.5 * 2^52 rounds any |x| < 2^51 to nearest-even integer in the low
+    // 32 bits (two's complement i32) with one vector add.
+    // Outward rounding:
+    // - glo_k = round_even((lf - yf_k) * one - slack - 0.5) lies in [(lf - yf_k)*one - slack - 1,
+    //   (lf - yf_k)*one - slack], so it is always <= true lower bound minus slack.
+    // - Shared sp = round_even(-sum_abs - 2*slack - 2.0) <= (lf - hf)*one - 2*slack - 1.5, so
+    //   sp - glo_k <= (yf_k - hf)*one - slack - 0.5 for every slot k (strictly outwards).
+    // - Turn entries round_even(rise * one) have error <= 0.5, covered by slack[i].
+    let magic_s: f64 = 6755399441055744.0
+    let magic_v = std.simd.f64x4.splat(magic_s)
+    let one4 = std.simd.f64x4.splat(one)
+    let lo_cnt = if cnt < 4 { cnt } else { 4 }
+
+    ml.lat.dims = n
+    ml.lat.shift = shift
+    ml.lat.origin = origins[0]
+    ml.lat.high = high
+    ml.origins = origins
+    let n1: u64 = 0
+    let n2: u64 = 0
+    let n3: u64 = 0
+
+    // Level 0 (up to 8 facets; unused slots duplicate facet 0).
+    let cap0 = lim[0]
+    let sl0 = slack[0] + 0.5
+    for f in 0..cap0 {
+        let s = best_all[f]
+        let inv_m = one / minor[s & 255]
+        let sum_y: f64 = 0.0
+        let yd0 = z4
+        let yd1 = z4
+        let rlo = z4
+        let rhi = z4
+        let t = s
+        while t != 0 {
+            let c = t.trailing_zeros() & 7
+            t &= t - 1
+            let y = inv_m * minor[(s ^ (1u64 << c)) & 255]
+            inv_m = -inv_m
+            sum_y += y
+            let yv = std.simd.f64x4.splat(y)
+            yd0 = std.simd.f64x4.fma(yv, from_t0[c], yd0)
+            if cnt > 4 { yd1 = std.simd.f64x4.fma(yv, from_t1[c], yd1) }
+            rlo = std.simd.f64x4.fma(yv, bt_lo[c], rlo)
+            if n > 4 { rhi = std.simd.f64x4.fma(yv, bt_hi[c], rhi) }
+        }
+        let sum_abs = wide_all[f] * one + 1.0e-6
+        let lo_v = std.simd.f64x4.splat(0.5 * (sum_y - sum_abs) - sl0)
+        let la = std.simd.f64x4.to_array((lo_v - yd0) + magic_v)
+        for k in 0..lo_cnt { ml.g0s[k & 3][f] = std.f64.to_bits(la[k & 3]).to_u32().to_i32() }
+        if cnt > 4 {
+            let lb = std.simd.f64x4.to_array((lo_v - yd1) + magic_v)
+            for k in 4..cnt { ml.g0s[k & 7][f] = std.f64.to_bits(lb[(k - 4) & 3]).to_u32().to_i32() }
+        }
+        ml.lat.sp0[f] = std.f64.to_bits((-sum_abs - 2.0 * slack[0] - 2.0) + magic_s).to_u32().to_i32()
+        let ra = std.simd.f64x4.to_array(rlo + magic_v)
+        let n_lo = if n < 4 { n } else { 4 }
+        for j in 1..n_lo { ml.lat.t0[j][f] = -std.f64.to_bits(ra[j]).to_u32().to_i32() }
+        if n > 4 {
+            let rb = std.simd.f64x4.to_array(rhi + magic_v)
+            for j in 4..n { ml.lat.t0[j][f] = -std.f64.to_bits(rb[j - 4]).to_u32().to_i32() }
+        }
+    }
+    for f in cap0..8u64 {
+        for k in 0..cnt { ml.g0s[k & 7][f] = ml.g0s[k & 7][0] }
+        ml.lat.sp0[f] = ml.lat.sp0[0]
+        for j in 1..n { ml.lat.t0[j][f] = ml.lat.t0[j][0] }
+    }
+    ml.lat.g0 = ml.g0s[0]
+
+    // Level 1 (up to 28 active facets packed as [g, sp, t2..t7]).
+    if n > 1 {
+        let base1 = off[1]
+        let cap1 = lim[1]
+        let sl1 = slack[1] + 0.5
+        let n_lo = if n < 4 { n } else { 4 }
+        for f in 0..cap1 {
+            let idx = base1 + f
+            let s = best_all[idx]
+            let sum_y: f64 = 0.0
+            let yd0 = z4
+            let yd1 = z4
+            let rlo = z4
+            let rhi = z4
+            if f == 0 {
+                for c in 0..n {
+                    let y = f0_all[1][c]
+                    if y != 0.0 {
+                        let yv = std.simd.f64x4.splat(y)
+                        yd0 = std.simd.f64x4.fma(yv, from_t0[c], yd0)
+                        if cnt > 4 { yd1 = std.simd.f64x4.fma(yv, from_t1[c], yd1) }
+                    }
+                }
+                yd0 = yd0 * one4
+                if cnt > 4 { yd1 = yd1 * one4 }
+                sum_y = f0_sum[1] * one
+                rlo = r0_lo_all[1] * one4
+                if n > 4 { rhi = r0_hi_all[1] * one4 }
+            } else {
+                let inv_m = -one / minor[s & 255]
+                let t = s
+                while t != 0 {
+                    let c = t.trailing_zeros() & 7
+                    t &= t - 1
+                    let y = inv_m * minor[(s ^ (1u64 << c)) & 255]
+                    inv_m = -inv_m
+                    sum_y += y
+                    let yv = std.simd.f64x4.splat(y)
+                    yd0 = std.simd.f64x4.fma(yv, from_t0[c], yd0)
+                    if cnt > 4 { yd1 = std.simd.f64x4.fma(yv, from_t1[c], yd1) }
+                    if n > 2 { rlo = std.simd.f64x4.fma(yv, bt_lo[c], rlo) }
+                    if n > 4 { rhi = std.simd.f64x4.fma(yv, bt_hi[c], rhi) }
+                }
+            }
+            let sum_abs = wide_all[idx] * one + 1.0e-6
+            let lo_v = std.simd.f64x4.splat(0.5 * (sum_y - sum_abs) - sl1)
+            let la = std.simd.f64x4.to_array((lo_v - yd0) + magic_v)
+            for k in 0..lo_cnt { ml.f1g[k & 3][n1] = std.f64.to_bits(la[k & 3]).to_u32().to_i32() }
+            if cnt > 4 {
+                let lb = std.simd.f64x4.to_array((lo_v - yd1) + magic_v)
+                for k in 4..cnt { ml.f1g[k & 7][n1] = std.f64.to_bits(lb[(k - 4) & 3]).to_u32().to_i32() }
+            }
+            ml.lat.f1[n1][0] = ml.f1g[0][n1]
+            ml.lat.f1[n1][1] = std.f64.to_bits((-sum_abs - 2.0 * slack[1] - 2.0) + magic_s).to_u32().to_i32()
+            if n > 2 {
+                let ra = std.simd.f64x4.to_array(rlo + magic_v)
+                for j in 2..n_lo { ml.lat.f1[n1][j] = -std.f64.to_bits(ra[j]).to_u32().to_i32() }
+            }
+            if n > 4 {
+                let rb = std.simd.f64x4.to_array(rhi + magic_v)
+                for j in 4..n { ml.lat.f1[n1][j] = -std.f64.to_bits(rb[j - 4]).to_u32().to_i32() }
+            }
+            n1 += 1
+        }
+    }
+    ml.lat.n1 = n1
+
+    // Level 2 (up to 56 active facets packed as [g, sp, t3..t7, 0]).
+    if n > 2 {
+        let base2 = off[2]
+        let cap2 = lim[2]
+        let sl2 = slack[2] + 0.5
+        for f in 0..cap2 {
+            let idx = base2 + f
+            let s = best_all[idx]
+            let sum_y: f64 = 0.0
+            let yd0 = z4
+            let yd1 = z4
+            let rlo = z4
+            let rhi = z4
+            if f == 0 {
+                for c in 0..n {
+                    let y = f0_all[2][c]
+                    if y != 0.0 {
+                        let yv = std.simd.f64x4.splat(y)
+                        yd0 = std.simd.f64x4.fma(yv, from_t0[c], yd0)
+                        if cnt > 4 { yd1 = std.simd.f64x4.fma(yv, from_t1[c], yd1) }
+                    }
+                }
+                yd0 = yd0 * one4
+                if cnt > 4 { yd1 = yd1 * one4 }
+                sum_y = f0_sum[2] * one
+                rlo = r0_lo_all[2] * one4
+                if n > 4 { rhi = r0_hi_all[2] * one4 }
+            } else {
+                let inv_m = one / minor[s & 255]
+                let t = s
+                while t != 0 {
+                    let c = t.trailing_zeros() & 7
+                    t &= t - 1
+                    let y = inv_m * minor[(s ^ (1u64 << c)) & 255]
+                    inv_m = -inv_m
+                    sum_y += y
+                    let yv = std.simd.f64x4.splat(y)
+                    yd0 = std.simd.f64x4.fma(yv, from_t0[c], yd0)
+                    if cnt > 4 { yd1 = std.simd.f64x4.fma(yv, from_t1[c], yd1) }
+                    if n > 3 { rlo = std.simd.f64x4.fma(yv, bt_lo[c], rlo) }
+                    if n > 4 { rhi = std.simd.f64x4.fma(yv, bt_hi[c], rhi) }
+                }
+            }
+            let sum_abs = wide_all[idx] * one + 1.0e-6
+            let lo_v = std.simd.f64x4.splat(0.5 * (sum_y - sum_abs) - sl2)
+            let la = std.simd.f64x4.to_array((lo_v - yd0) + magic_v)
+            for k in 0..lo_cnt { ml.f2g[k & 3][n2] = std.f64.to_bits(la[k & 3]).to_u32().to_i32() }
+            if cnt > 4 {
+                let lb = std.simd.f64x4.to_array((lo_v - yd1) + magic_v)
+                for k in 4..cnt { ml.f2g[k & 7][n2] = std.f64.to_bits(lb[(k - 4) & 3]).to_u32().to_i32() }
+            }
+            ml.lat.f2[n2][0] = ml.f2g[0][n2]
+            ml.lat.f2[n2][1] = std.f64.to_bits((-sum_abs - 2.0 * slack[2] - 2.0) + magic_s).to_u32().to_i32()
+            if n > 3 {
+                let ra = std.simd.f64x4.to_array(rlo + magic_v)
+                ml.lat.f2[n2][2] = -std.f64.to_bits(ra[3]).to_u32().to_i32()
+            }
+            if n > 4 {
+                let rb = std.simd.f64x4.to_array(rhi + magic_v)
+                for j in 4..n { ml.lat.f2[n2][j - 1] = -std.f64.to_bits(rb[j - 4]).to_u32().to_i32() }
+            }
+            n2 += 1
+        }
+    }
+    ml.lat.n2 = n2
+
+    // Level 3 (up to 70 active facets packed as [g, sp, t4..t7]).
+    if n > 3 {
+        let base3 = off[3]
+        let cap3 = lim[3]
+        let sl3 = slack[3] + 0.5
+        for f in 0..cap3 {
+            let idx = base3 + f
+            let s = best_all[idx]
+            let sum_y: f64 = 0.0
+            let yd0 = z4
+            let yd1 = z4
+            let rhi = z4
+            if f == 0 {
+                for c in 0..n {
+                    let y = f0_all[3][c]
+                    if y != 0.0 {
+                        let yv = std.simd.f64x4.splat(y)
+                        yd0 = std.simd.f64x4.fma(yv, from_t0[c], yd0)
+                        if cnt > 4 { yd1 = std.simd.f64x4.fma(yv, from_t1[c], yd1) }
+                    }
+                }
+                yd0 = yd0 * one4
+                if cnt > 4 { yd1 = yd1 * one4 }
+                sum_y = f0_sum[3] * one
+                if n > 4 { rhi = r0_hi_all[3] * one4 }
+            } else {
+                let inv_m = -one / minor[s & 255]
+                let t = s
+                while t != 0 {
+                    let c = t.trailing_zeros() & 7
+                    t &= t - 1
+                    let y = inv_m * minor[(s ^ (1u64 << c)) & 255]
+                    inv_m = -inv_m
+                    sum_y += y
+                    let yv = std.simd.f64x4.splat(y)
+                    yd0 = std.simd.f64x4.fma(yv, from_t0[c], yd0)
+                    if cnt > 4 { yd1 = std.simd.f64x4.fma(yv, from_t1[c], yd1) }
+                    if n > 4 { rhi = std.simd.f64x4.fma(yv, bt_hi[c], rhi) }
+                }
+            }
+            let sum_abs = wide_all[idx] * one + 1.0e-6
+            let lo_v = std.simd.f64x4.splat(0.5 * (sum_y - sum_abs) - sl3)
+            let la = std.simd.f64x4.to_array((lo_v - yd0) + magic_v)
+            for k in 0..lo_cnt { ml.f3g[k & 3][n3] = std.f64.to_bits(la[k & 3]).to_u32().to_i32() }
+            if cnt > 4 {
+                let lb = std.simd.f64x4.to_array((lo_v - yd1) + magic_v)
+                for k in 4..cnt { ml.f3g[k & 7][n3] = std.f64.to_bits(lb[(k - 4) & 3]).to_u32().to_i32() }
+            }
+            ml.lat.f3[n3][0] = ml.f3g[0][n3]
+            ml.lat.f3[n3][1] = std.f64.to_bits((-sum_abs - 2.0 * slack[3] - 2.0) + magic_s).to_u32().to_i32()
+            if n > 4 {
+                let rb = std.simd.f64x4.to_array(rhi + magic_v)
+                for j in 4..n { ml.lat.f3[n3][j - 2] = -std.f64.to_bits(rb[j - 4]).to_u32().to_i32() }
+            }
+            n3 += 1
+        }
+    }
+    ml.lat.n3 = n3
+
+    // Levels 4..n-1: up to 16 facets each, unused slots duplicate facet 0.
+    for i in 4..n {
+        let iu = i & 7
+        let i4 = (i - 4) & 3
+        let base = off[iu]
+        let cap = lim[iu]
+        let sl = slack[iu] + 0.5
+        let start_sign: f64 = if (iu & 1) == 0 { one } else { -one }
+        let gs: [[i32; 16]; 8] = [[0; 16]; 8]
+        let sp: [i32; 16] = [0; 16]
+        let r: [[i32; 16]; 4] = [[0; 16]; 4]
+        for f in 0..cap {
+            let idx = base + f
+            let s = best_all[idx]
+            let sum_y: f64 = 0.0
+            let yd0 = z4
+            let yd1 = z4
+            let rhi = z4
+            if f == 0 {
+                for c in 0..n {
+                    let y = f0_all[iu][c]
+                    if y != 0.0 {
+                        let yv = std.simd.f64x4.splat(y)
+                        yd0 = std.simd.f64x4.fma(yv, from_t0[c], yd0)
+                        if cnt > 4 { yd1 = std.simd.f64x4.fma(yv, from_t1[c], yd1) }
+                    }
+                }
+                yd0 = yd0 * one4
+                if cnt > 4 { yd1 = yd1 * one4 }
+                sum_y = f0_sum[iu] * one
+                if i + 1 < n { rhi = r0_hi_all[iu] * one4 }
+            } else {
+                let inv_m = start_sign / minor[s & 255]
+                let t = s
+                while t != 0 {
+                    let c = t.trailing_zeros() & 7
+                    t &= t - 1
+                    let y = inv_m * minor[(s ^ (1u64 << c)) & 255]
+                    inv_m = -inv_m
+                    sum_y += y
+                    let yv = std.simd.f64x4.splat(y)
+                    yd0 = std.simd.f64x4.fma(yv, from_t0[c], yd0)
+                    if cnt > 4 { yd1 = std.simd.f64x4.fma(yv, from_t1[c], yd1) }
+                    if i + 1 < n { rhi = std.simd.f64x4.fma(yv, bt_hi[c], rhi) }
+                }
+            }
+            let sum_abs = wide_all[idx] * one + 1.0e-6
+            let lo_v = std.simd.f64x4.splat(0.5 * (sum_y - sum_abs) - sl)
+            let la = std.simd.f64x4.to_array((lo_v - yd0) + magic_v)
+            for k in 0..lo_cnt { gs[k & 3][f] = std.f64.to_bits(la[k & 3]).to_u32().to_i32() }
+            if cnt > 4 {
+                let lb = std.simd.f64x4.to_array((lo_v - yd1) + magic_v)
+                for k in 4..cnt { gs[k & 7][f] = std.f64.to_bits(lb[(k - 4) & 3]).to_u32().to_i32() }
+            }
+            sp[f] = std.f64.to_bits((-sum_abs - 2.0 * slack[iu] - 2.0) + magic_s).to_u32().to_i32()
+            if i + 1 < n {
+                let rb = std.simd.f64x4.to_array(rhi + magic_v)
+                for j in i + 1..n {
+                    let j4 = (j - 4) & 3
+                    r[j4][f] = -std.f64.to_bits(rb[j4]).to_u32().to_i32()
+                }
+            }
+        }
+        for f in cap..16u64 {
+            for k in 0..cnt { gs[k & 7][f] = gs[k & 7][0] }
+            sp[f] = sp[0]
+            for j in i + 1..n {
+                let j4 = (j - 4) & 3
+                r[j4][f] = r[j4][0]
+            }
+        }
+        for k in 0..cnt { ml.gates[k & 7][i4] = std.simd.i32x16.from_array(gs[k & 7]) }
+        ml.lat.span[i4] = std.simd.i32x16.from_array(sp)
+        for j in i + 1..n {
+            let j4 = (j - 4) & 3
+            ml.lat.turn[j4][i4] = std.simd.i32x16.from_array(r[j4])
+        }
+    }
+    ml.lat.gate = ml.gates[0]
+}
+
+@derive(Copy)
+struct Range { first: i32, last: i32 }
+
+/// Reduces 16 lower-bound and 16 upper-bound fixed-point lanes to an integer count range.
+@inline(always) @overflow(wrap)
+fn reduce_open(lo16: simd<i32, 16>, hi16: simd<i32, 16>, shift: i32) -> Range {
+    let g = std.simd.i32x16.to_array(lo16)
+    let h = std.simd.i32x16.to_array(hi16)
+    let lo8 = std.simd.i32x8.max(
+        std.simd.i32x8.from_array([g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7]]),
+        std.simd.i32x8.from_array([g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]]),
+    )
+    let hi8 = std.simd.i32x8.max(
+        std.simd.i32x8.from_array([h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]]),
+        std.simd.i32x8.from_array([h[8], h[9], h[10], h[11], h[12], h[13], h[14], h[15]]),
+    )
+    let la = std.simd.i32x8.to_array(lo8)
+    let ha = std.simd.i32x8.to_array(hi8)
+    let m1 = std.simd.i32x8.max(
+        std.simd.i32x8.from_array([la[0], la[1], la[2], la[3], ha[0], ha[1], ha[2], ha[3]]),
+        std.simd.i32x8.from_array([la[4], la[5], la[6], la[7], ha[4], ha[5], ha[6], ha[7]]),
+    )
+    let a = std.simd.i32x8.to_array(m1)
+    let m2 = std.simd.i32x4.max(
+        std.simd.i32x4.from_array([a[0], a[1], a[4], a[5]]),
+        std.simd.i32x4.from_array([a[2], a[3], a[6], a[7]]),
+    )
+    let b = std.simd.i32x4.to_array(m2)
+    let lo = if b[0] > b[1] { b[0] } else { b[1] }
+    let hi = if b[2] > b[3] { b[2] } else { b[3] }
+    Range { first: (lo + (1i32 << shift) - 1) >> shift, last: -hi >> shift }
+}
+
+/// The counts a 16-facet gate leaves open. Empty when `last < first`.
+@inline(always) @overflow(wrap)
+fn open16(gate: simd<i32, 16>, span: simd<i32, 16>, shift: i32) -> Range {
+    reduce_open(gate, span - gate, shift)
+}
+
+/// Casts 16 `i32` lanes to `u32` lanes bit-for-bit (compiles to a no-op).
+@inline(always) @overflow(wrap)
+fn i32x16_to_u32x16(v: simd<i32, 16>) -> simd<u32, 16> {
+    let a = std.simd.i32x16.to_array(v)
+    std.simd.u32x16.from_array([
+        a[0].to_u32(), a[1].to_u32(), a[2].to_u32(), a[3].to_u32(),
+        a[4].to_u32(), a[5].to_u32(), a[6].to_u32(), a[7].to_u32(),
+        a[8].to_u32(), a[9].to_u32(), a[10].to_u32(), a[11].to_u32(),
+        a[12].to_u32(), a[13].to_u32(), a[14].to_u32(), a[15].to_u32(),
+    ])
+}
+
+/// Appends `buf[0..count]` to `out` in a single reserve + bulk copy.
+@inline(always) @overflow(wrap)
+fn append_u64_slice(mut out: Vec<u64>, buf: [u64; 272], count: u64) {
+    let used = out.len()
+    out.items.reserve(count)
+    out.items.copy_from_slice(used, buf, 0, count)
+}
+
+/// Verifies all `ccnt` packed candidate upper halves in `cand[0..ccnt]` against the base windows
+/// `w[0..min(dims, w.len())]` (extra windows `dims..` were already checked in `flush_l1_leaf`)
+/// and appends surviving full seeds `(high << 32) | low` to `out`.
+@inline(never) @overflow(wrap)
+fn verify_cand_buf(
+    mut cand: [u32; 2064], ccnt: u64, dims: u64, w: [Window], low: u64, mut out: Vec<u64>,
+) {
+    let nw = w.len()
+    let n_base = std.num.min(dims, nw)
+    let sbuf: [u64; 272] = [0; 272]
+    let sn: u64 = 0
+    let i: u64 = 0
+    while i < ccnt {
+        let rem = ccnt - i
+        let valid: u32 = if rem >= 16 { 65535u32 } else { (1u32 << rem.to_u32()) - 1 }
+        let bi = i & 2047
+        let h = std.simd.u32x16.from_array([
+            cand[bi], cand[bi + 1], cand[bi + 2], cand[bi + 3],
+            cand[bi + 4], cand[bi + 5], cand[bi + 6], cand[bi + 7],
+            cand[bi + 8], cand[bi + 9], cand[bi + 10], cand[bi + 11],
+            cand[bi + 12], cand[bi + 13], cand[bi + 14], cand[bi + 15],
+        ])
+        let m = valid
+        let k: u64 = 0
+        while k < n_base {
+            let v = w[k]
+            m = m & std.simd.boolx16.bitmask(
+                std.simd.u32x16.splat(v.at) + h * std.simd.u32x16.splat(v.by) <= std.simd.u32x16.splat(v.width)
+            )
+            k += 1
+        }
+        if m != 0 {
+            if sn >= 256 {
+                append_u64_slice(mut out, sbuf, sn)
+                sn = 0
+            }
+            let ha = std.simd.u32x16.to_array(h)
+            if m == 65535u32 {
+                let base = sn & 255
+                sbuf[base] = ha[0].to_u64() << 32 | low
+                sbuf[base + 1] = ha[1].to_u64() << 32 | low
+                sbuf[base + 2] = ha[2].to_u64() << 32 | low
+                sbuf[base + 3] = ha[3].to_u64() << 32 | low
+                sbuf[base + 4] = ha[4].to_u64() << 32 | low
+                sbuf[base + 5] = ha[5].to_u64() << 32 | low
+                sbuf[base + 6] = ha[6].to_u64() << 32 | low
+                sbuf[base + 7] = ha[7].to_u64() << 32 | low
+                sbuf[base + 8] = ha[8].to_u64() << 32 | low
+                sbuf[base + 9] = ha[9].to_u64() << 32 | low
+                sbuf[base + 10] = ha[10].to_u64() << 32 | low
+                sbuf[base + 11] = ha[11].to_u64() << 32 | low
+                sbuf[base + 12] = ha[12].to_u64() << 32 | low
+                sbuf[base + 13] = ha[13].to_u64() << 32 | low
+                sbuf[base + 14] = ha[14].to_u64() << 32 | low
+                sbuf[base + 15] = ha[15].to_u64() << 32 | low
+                sn = base + 16
+            } else {
+                while m != 0 {
+                    let lane = m.trailing_zeros().to_u64() & 15
+                    sbuf[sn] = ha[lane].to_u64() << 32 | low
+                    sn += 1
+                    m = m & (m - 1)
+                }
+            }
+        }
+        i += 16
+    }
+    if sn > 0 { append_u64_slice(mut out, sbuf, sn) }
+}
+
+/// Call-free AVX-512 leaf kernel: expands up to 16 level-1 nodes -> level-0 lines -> extra-window
+/// filter (`w[dims..]`), packing surviving upper halves into `cand[0..2048]`. Returns false only
+/// if `cand` fills (`ccnt >= 2032`), saving `(rem_cur1, rem_cur0)` so the caller can flush and resume.
+@inline(never) @overflow(wrap)
+fn flush_l1_leaf(
+    l: Lattice,
+    vh: simd<i32, 16>,
+    vn2: simd<i32, 16>, vn3: simd<i32, 16>, vn4: simd<i32, 16>,
+    vn5: simd<i32, 16>, vn6: simd<i32, 16>, vn7: simd<i32, 16>,
+    valid_mask: u32, w: [Window],
+    resuming: bool, mut rem_cur1: [i32; 16], mut rem_cur0: [i32; 16],
+    mut cand: [u32; 2064], mut ccnt: u64, mut steps: u64,
+) -> bool {
+    let dims = l.dims
+    let n1 = l.n1
+
+    // Step 1: evaluate all active level-1 facets (2x unrolled over contiguous 32B facets).
+    let lo1 = std.simd.i32x16.splat(-2147483648)
+    let hi1 = std.simd.i32x16.splat(-2147483648)
+    let lo1b = lo1
+    let hi1b = hi1
+    if dims == 8 {
+        let f: u64 = 0
+        while f + 1 < n1 {
+            let va = std.simd.i32x16.splat(l.f1[f][0])
+                + vn2 * std.simd.i32x16.splat(l.f1[f][2])
+                + vn3 * std.simd.i32x16.splat(l.f1[f][3])
+                + vn4 * std.simd.i32x16.splat(l.f1[f][4])
+                + vn5 * std.simd.i32x16.splat(l.f1[f][5])
+                + vn6 * std.simd.i32x16.splat(l.f1[f][6])
+                + vn7 * std.simd.i32x16.splat(l.f1[f][7])
+            let vb = std.simd.i32x16.splat(l.f1[f + 1][0])
+                + vn2 * std.simd.i32x16.splat(l.f1[f + 1][2])
+                + vn3 * std.simd.i32x16.splat(l.f1[f + 1][3])
+                + vn4 * std.simd.i32x16.splat(l.f1[f + 1][4])
+                + vn5 * std.simd.i32x16.splat(l.f1[f + 1][5])
+                + vn6 * std.simd.i32x16.splat(l.f1[f + 1][6])
+                + vn7 * std.simd.i32x16.splat(l.f1[f + 1][7])
+            lo1 = std.simd.i32x16.max(lo1, va)
+            hi1 = std.simd.i32x16.max(hi1, std.simd.i32x16.splat(l.f1[f][1]) - va)
+            lo1b = std.simd.i32x16.max(lo1b, vb)
+            hi1b = std.simd.i32x16.max(hi1b, std.simd.i32x16.splat(l.f1[f + 1][1]) - vb)
+            f += 2
+        }
+        if f < n1 {
+            let v = std.simd.i32x16.splat(l.f1[f][0])
+                + vn2 * std.simd.i32x16.splat(l.f1[f][2])
+                + vn3 * std.simd.i32x16.splat(l.f1[f][3])
+                + vn4 * std.simd.i32x16.splat(l.f1[f][4])
+                + vn5 * std.simd.i32x16.splat(l.f1[f][5])
+                + vn6 * std.simd.i32x16.splat(l.f1[f][6])
+                + vn7 * std.simd.i32x16.splat(l.f1[f][7])
+            lo1 = std.simd.i32x16.max(lo1, v)
+            hi1 = std.simd.i32x16.max(hi1, std.simd.i32x16.splat(l.f1[f][1]) - v)
+        }
+    } else if dims == 6 {
+        let f: u64 = 0
+        while f + 1 < n1 {
+            let va = std.simd.i32x16.splat(l.f1[f][0])
+                + vn2 * std.simd.i32x16.splat(l.f1[f][2])
+                + vn3 * std.simd.i32x16.splat(l.f1[f][3])
+                + vn4 * std.simd.i32x16.splat(l.f1[f][4])
+                + vn5 * std.simd.i32x16.splat(l.f1[f][5])
+            let vb = std.simd.i32x16.splat(l.f1[f + 1][0])
+                + vn2 * std.simd.i32x16.splat(l.f1[f + 1][2])
+                + vn3 * std.simd.i32x16.splat(l.f1[f + 1][3])
+                + vn4 * std.simd.i32x16.splat(l.f1[f + 1][4])
+                + vn5 * std.simd.i32x16.splat(l.f1[f + 1][5])
+            lo1 = std.simd.i32x16.max(lo1, va)
+            hi1 = std.simd.i32x16.max(hi1, std.simd.i32x16.splat(l.f1[f][1]) - va)
+            lo1b = std.simd.i32x16.max(lo1b, vb)
+            hi1b = std.simd.i32x16.max(hi1b, std.simd.i32x16.splat(l.f1[f + 1][1]) - vb)
+            f += 2
+        }
+        if f < n1 {
+            let v = std.simd.i32x16.splat(l.f1[f][0])
+                + vn2 * std.simd.i32x16.splat(l.f1[f][2])
+                + vn3 * std.simd.i32x16.splat(l.f1[f][3])
+                + vn4 * std.simd.i32x16.splat(l.f1[f][4])
+                + vn5 * std.simd.i32x16.splat(l.f1[f][5])
+            lo1 = std.simd.i32x16.max(lo1, v)
+            hi1 = std.simd.i32x16.max(hi1, std.simd.i32x16.splat(l.f1[f][1]) - v)
+        }
+    } else {
+        for f in 0..n1 {
+            let v = std.simd.i32x16.splat(l.f1[f][0])
+            if dims > 2 { v = v + vn2 * std.simd.i32x16.splat(l.f1[f][2]) }
+            if dims > 3 { v = v + vn3 * std.simd.i32x16.splat(l.f1[f][3]) }
+            if dims > 4 { v = v + vn4 * std.simd.i32x16.splat(l.f1[f][4]) }
+            if dims > 5 { v = v + vn5 * std.simd.i32x16.splat(l.f1[f][5]) }
+            if dims > 6 { v = v + vn6 * std.simd.i32x16.splat(l.f1[f][6]) }
+            if dims > 7 { v = v + vn7 * std.simd.i32x16.splat(l.f1[f][7]) }
+            lo1 = std.simd.i32x16.max(lo1, v)
+            hi1 = std.simd.i32x16.max(hi1, std.simd.i32x16.splat(l.f1[f][1]) - v)
+        }
+    }
+    lo1 = std.simd.i32x16.max(lo1, lo1b)
+    hi1 = std.simd.i32x16.max(hi1, hi1b)
+
+    let shv = std.simd.i32x16.splat(l.shift)
+    let round_v = std.simd.i32x16.splat((1i32 << l.shift) - 1)
+    let cur1 = if resuming { std.simd.i32x16.from_array(rem_cur1) } else { (lo1 + round_v) >> shv }
+    let last1 = (-hi1) >> shv
+    let mask1 = std.simd.boolx16.bitmask(cur1 <= last1) & valid_mask
+    if mask1 == 0 { return true }
+
+    // Step 2: reconstruct all 8 level-0 facet vectors in ZMM registers, shifted by cur1.
+    let g0_0 = std.simd.i32x16.splat(l.g0[0]) + cur1 * std.simd.i32x16.splat(l.t0[1][0])
+        + vn2 * std.simd.i32x16.splat(l.t0[2][0]) + vn3 * std.simd.i32x16.splat(l.t0[3][0])
+        + vn4 * std.simd.i32x16.splat(l.t0[4][0]) + vn5 * std.simd.i32x16.splat(l.t0[5][0])
+        + vn6 * std.simd.i32x16.splat(l.t0[6][0]) + vn7 * std.simd.i32x16.splat(l.t0[7][0])
+    let g0_1 = std.simd.i32x16.splat(l.g0[1]) + cur1 * std.simd.i32x16.splat(l.t0[1][1])
+        + vn2 * std.simd.i32x16.splat(l.t0[2][1]) + vn3 * std.simd.i32x16.splat(l.t0[3][1])
+        + vn4 * std.simd.i32x16.splat(l.t0[4][1]) + vn5 * std.simd.i32x16.splat(l.t0[5][1])
+        + vn6 * std.simd.i32x16.splat(l.t0[6][1]) + vn7 * std.simd.i32x16.splat(l.t0[7][1])
+    let g0_2 = std.simd.i32x16.splat(l.g0[2]) + cur1 * std.simd.i32x16.splat(l.t0[1][2])
+        + vn2 * std.simd.i32x16.splat(l.t0[2][2]) + vn3 * std.simd.i32x16.splat(l.t0[3][2])
+        + vn4 * std.simd.i32x16.splat(l.t0[4][2]) + vn5 * std.simd.i32x16.splat(l.t0[5][2])
+        + vn6 * std.simd.i32x16.splat(l.t0[6][2]) + vn7 * std.simd.i32x16.splat(l.t0[7][2])
+    let g0_3 = std.simd.i32x16.splat(l.g0[3]) + cur1 * std.simd.i32x16.splat(l.t0[1][3])
+        + vn2 * std.simd.i32x16.splat(l.t0[2][3]) + vn3 * std.simd.i32x16.splat(l.t0[3][3])
+        + vn4 * std.simd.i32x16.splat(l.t0[4][3]) + vn5 * std.simd.i32x16.splat(l.t0[5][3])
+        + vn6 * std.simd.i32x16.splat(l.t0[6][3]) + vn7 * std.simd.i32x16.splat(l.t0[7][3])
+    let g0_4 = std.simd.i32x16.splat(l.g0[4]) + cur1 * std.simd.i32x16.splat(l.t0[1][4])
+        + vn2 * std.simd.i32x16.splat(l.t0[2][4]) + vn3 * std.simd.i32x16.splat(l.t0[3][4])
+        + vn4 * std.simd.i32x16.splat(l.t0[4][4]) + vn5 * std.simd.i32x16.splat(l.t0[5][4])
+        + vn6 * std.simd.i32x16.splat(l.t0[6][4]) + vn7 * std.simd.i32x16.splat(l.t0[7][4])
+    let g0_5 = std.simd.i32x16.splat(l.g0[5]) + cur1 * std.simd.i32x16.splat(l.t0[1][5])
+        + vn2 * std.simd.i32x16.splat(l.t0[2][5]) + vn3 * std.simd.i32x16.splat(l.t0[3][5])
+        + vn4 * std.simd.i32x16.splat(l.t0[4][5]) + vn5 * std.simd.i32x16.splat(l.t0[5][5])
+        + vn6 * std.simd.i32x16.splat(l.t0[6][5]) + vn7 * std.simd.i32x16.splat(l.t0[7][5])
+    let g0_6 = std.simd.i32x16.splat(l.g0[6]) + cur1 * std.simd.i32x16.splat(l.t0[1][6])
+        + vn2 * std.simd.i32x16.splat(l.t0[2][6]) + vn3 * std.simd.i32x16.splat(l.t0[3][6])
+        + vn4 * std.simd.i32x16.splat(l.t0[4][6]) + vn5 * std.simd.i32x16.splat(l.t0[5][6])
+        + vn6 * std.simd.i32x16.splat(l.t0[6][6]) + vn7 * std.simd.i32x16.splat(l.t0[7][6])
+    let g0_7 = std.simd.i32x16.splat(l.g0[7]) + cur1 * std.simd.i32x16.splat(l.t0[1][7])
+        + vn2 * std.simd.i32x16.splat(l.t0[2][7]) + vn3 * std.simd.i32x16.splat(l.t0[3][7])
+        + vn4 * std.simd.i32x16.splat(l.t0[4][7]) + vn5 * std.simd.i32x16.splat(l.t0[5][7])
+        + vn6 * std.simd.i32x16.splat(l.t0[6][7]) + vn7 * std.simd.i32x16.splat(l.t0[7][7])
+
+    let step_h1 = std.simd.i32x16.splat(l.high[1].to_i32())
+    let h1 = vh + cur1 * step_h1
+    let step_h0 = std.simd.i32x16.splat(l.high[0].to_i32())
+    let step_u0 = std.simd.u32x16.splat(l.high[0])
+    let one = std.simd.i32x16.splat(1)
+    let nw = w.len()
+    let use_rem0 = resuming
+
+    // Step 3: call-free lockstep expansion of level 1 -> level 0 -> extra-window filter -> cand[].
+    while mask1 != 0 {
+        if !use_rem0 { steps += mask1.popcount().to_u64() }
+        let lo0 = std.simd.i32x16.max(
+            std.simd.i32x16.max(std.simd.i32x16.max(g0_0, g0_1), std.simd.i32x16.max(g0_2, g0_3)),
+            std.simd.i32x16.max(std.simd.i32x16.max(g0_4, g0_5), std.simd.i32x16.max(g0_6, g0_7)),
+        )
+        let hi0 = std.simd.i32x16.max(
+            std.simd.i32x16.max(
+                std.simd.i32x16.max(std.simd.i32x16.splat(l.sp0[0]) - g0_0, std.simd.i32x16.splat(l.sp0[1]) - g0_1),
+                std.simd.i32x16.max(std.simd.i32x16.splat(l.sp0[2]) - g0_2, std.simd.i32x16.splat(l.sp0[3]) - g0_3),
+            ),
+            std.simd.i32x16.max(
+                std.simd.i32x16.max(std.simd.i32x16.splat(l.sp0[4]) - g0_4, std.simd.i32x16.splat(l.sp0[5]) - g0_5),
+                std.simd.i32x16.max(std.simd.i32x16.splat(l.sp0[6]) - g0_6, std.simd.i32x16.splat(l.sp0[7]) - g0_7),
+            ),
+        )
+        let cur0 = (lo0 + round_v) >> shv
+        if use_rem0 {
+            cur0 = std.simd.i32x16.max(cur0, std.simd.i32x16.from_array(rem_cur0))
+            use_rem0 = false
+        }
+        let last0 = (-hi0) >> shv
+        let bits0 = std.simd.boolx16.bitmask(cur0 <= last0) & mask1
+        if bits0 != 0 {
+            let h = i32x16_to_u32x16(h1 + cur0 * step_h0)
+            while bits0 != 0 {
+                let m = bits0
+                let wi = dims
+                while wi < nw && m != 0 {
+                    let v = w[wi]
+                    m = m & std.simd.boolx16.bitmask(
+                        std.simd.u32x16.splat(v.at) + h * std.simd.u32x16.splat(v.by) <= std.simd.u32x16.splat(v.width)
+                    )
+                    wi += 1
+                }
+                if m != 0 {
+                    if ccnt >= 2032 {
+                        rem_cur1 = std.simd.i32x16.to_array(cur1)
+                        rem_cur0 = std.simd.i32x16.to_array(cur0)
+                        return false
+                    }
+                    let ha = std.simd.u32x16.to_array(h)
+                    if m == 65535u32 {
+                        let bi = ccnt & 2047
+                        cand[bi] = ha[0]; cand[bi + 1] = ha[1]; cand[bi + 2] = ha[2]; cand[bi + 3] = ha[3]
+                        cand[bi + 4] = ha[4]; cand[bi + 5] = ha[5]; cand[bi + 6] = ha[6]; cand[bi + 7] = ha[7]
+                        cand[bi + 8] = ha[8]; cand[bi + 9] = ha[9]; cand[bi + 10] = ha[10]; cand[bi + 11] = ha[11]
+                        cand[bi + 12] = ha[12]; cand[bi + 13] = ha[13]; cand[bi + 14] = ha[14]; cand[bi + 15] = ha[15]
+                        ccnt = bi + 16
+                    } else {
+                        // Branchless 4-quarter compress avoids loop-exit branch mispredicts.
+                        let c0 = ccnt
+                        let c1 = ccnt + (m & 15u32).popcount().to_u64()
+                        let c2 = ccnt + (m & 255u32).popcount().to_u64()
+                        let c3 = ccnt + (m & 4095u32).popcount().to_u64()
+                        let cend = ccnt + m.popcount().to_u64()
+                        cand[c0 & 2047] = ha[0]; c0 += (m & 1u32).to_u64()
+                        cand[c0 & 2047] = ha[1]; c0 += ((m >> 1) & 1u32).to_u64()
+                        cand[c0 & 2047] = ha[2]; c0 += ((m >> 2) & 1u32).to_u64()
+                        cand[c0 & 2047] = ha[3]
+                        cand[c1 & 2047] = ha[4]; c1 += ((m >> 4) & 1u32).to_u64()
+                        cand[c1 & 2047] = ha[5]; c1 += ((m >> 5) & 1u32).to_u64()
+                        cand[c1 & 2047] = ha[6]; c1 += ((m >> 6) & 1u32).to_u64()
+                        cand[c1 & 2047] = ha[7]
+                        cand[c2 & 2047] = ha[8]; c2 += ((m >> 8) & 1u32).to_u64()
+                        cand[c2 & 2047] = ha[9]; c2 += ((m >> 9) & 1u32).to_u64()
+                        cand[c2 & 2047] = ha[10]; c2 += ((m >> 10) & 1u32).to_u64()
+                        cand[c2 & 2047] = ha[11]
+                        cand[c3 & 2047] = ha[12]; c3 += ((m >> 12) & 1u32).to_u64()
+                        cand[c3 & 2047] = ha[13]; c3 += ((m >> 13) & 1u32).to_u64()
+                        cand[c3 & 2047] = ha[14]; c3 += ((m >> 14) & 1u32).to_u64()
+                        cand[c3 & 2047] = ha[15]
+                        ccnt = cend
+                    }
+                }
+                cur0 = cur0 + one
+                h = h + step_u0
+                bits0 = std.simd.boolx16.bitmask(cur0 <= last0) & mask1
+            }
+        }
+        cur1 = cur1 + one
+        h1 = h1 + step_h1
+        g0_0 = g0_0 + std.simd.i32x16.splat(l.t0[1][0]); g0_1 = g0_1 + std.simd.i32x16.splat(l.t0[1][1])
+        g0_2 = g0_2 + std.simd.i32x16.splat(l.t0[1][2]); g0_3 = g0_3 + std.simd.i32x16.splat(l.t0[1][3])
+        g0_4 = g0_4 + std.simd.i32x16.splat(l.t0[1][4]); g0_5 = g0_5 + std.simd.i32x16.splat(l.t0[1][5])
+        g0_6 = g0_6 + std.simd.i32x16.splat(l.t0[1][6]); g0_7 = g0_7 + std.simd.i32x16.splat(l.t0[1][7])
+        mask1 = std.simd.boolx16.bitmask(cur1 <= last1) & valid_mask
+    }
+    true
+}
+
+/// Runs `flush_l1_leaf` to completion, flushing `cand` into `verify_cand_buf` only when half full.
+@inline(never) @overflow(wrap)
+fn flush_l1_into(
+    l: Lattice,
+    vh: simd<i32, 16>,
+    vn2: simd<i32, 16>, vn3: simd<i32, 16>, vn4: simd<i32, 16>,
+    vn5: simd<i32, 16>, vn6: simd<i32, 16>, vn7: simd<i32, 16>,
+    valid_mask: u32, w: [Window], low: u64,
+    mut cand: [u32; 2064], mut ccnt: u64, mut out: Vec<u64>, mut steps: u64,
+) {
+    let rem_cur1: [i32; 16] = [0; 16]
+    let rem_cur0: [i32; 16] = [0; 16]
+    let resuming = false
+    while !flush_l1_leaf(
+        l, vh, vn2, vn3, vn4, vn5, vn6, vn7, valid_mask, w,
+        resuming, mut rem_cur1, mut rem_cur0, mut cand, mut ccnt, mut steps,
+    ) {
+        verify_cand_buf(mut cand, ccnt, l.dims, w, low, mut out)
+        ccnt = 0
+        resuming = true
+    }
+    if ccnt >= 1024 {
+        verify_cand_buf(mut cand, ccnt, l.dims, w, low, mut out)
+        ccnt = 0
+    }
+}
+
+/// Evaluates up to 16 level-2 nodes in parallel with AVX-512 and feeds their level-1 children
+/// into the level-1 batch (or straight to `flush_l1_into` when all 16 lanes are active).
+@inline(never) @overflow(wrap)
+fn flush_l2_into(
+    l: Lattice,
+    vh: simd<i32, 16>,
+    vn3: simd<i32, 16>, vn4: simd<i32, 16>, vn5: simd<i32, 16>, vn6: simd<i32, 16>, vn7: simd<i32, 16>,
+    valid2: u32, w: [Window], low: u64,
+    mut b1h: [i32; 16], mut b1n2: [i32; 16], mut b1n3: [i32; 16], mut b1n4: [i32; 16],
+    mut b1n5: [i32; 16], mut b1n6: [i32; 16], mut b1n7: [i32; 16], mut b1cnt: u64,
+    mut cand: [u32; 2064], mut ccnt: u64, mut out: Vec<u64>, mut steps: u64,
+) {
+    let dims = l.dims
+    let n2 = l.n2
+
+    let lo2 = std.simd.i32x16.splat(-2147483648)
+    let hi2 = std.simd.i32x16.splat(-2147483648)
+    let lo2b = lo2
+    let hi2b = hi2
+    if dims == 8 {
+        let f: u64 = 0
+        while f + 1 < n2 {
+            let va = std.simd.i32x16.splat(l.f2[f][0])
+                + vn3 * std.simd.i32x16.splat(l.f2[f][2])
+                + vn4 * std.simd.i32x16.splat(l.f2[f][3])
+                + vn5 * std.simd.i32x16.splat(l.f2[f][4])
+                + vn6 * std.simd.i32x16.splat(l.f2[f][5])
+                + vn7 * std.simd.i32x16.splat(l.f2[f][6])
+            let vb = std.simd.i32x16.splat(l.f2[f + 1][0])
+                + vn3 * std.simd.i32x16.splat(l.f2[f + 1][2])
+                + vn4 * std.simd.i32x16.splat(l.f2[f + 1][3])
+                + vn5 * std.simd.i32x16.splat(l.f2[f + 1][4])
+                + vn6 * std.simd.i32x16.splat(l.f2[f + 1][5])
+                + vn7 * std.simd.i32x16.splat(l.f2[f + 1][6])
+            lo2 = std.simd.i32x16.max(lo2, va)
+            hi2 = std.simd.i32x16.max(hi2, std.simd.i32x16.splat(l.f2[f][1]) - va)
+            lo2b = std.simd.i32x16.max(lo2b, vb)
+            hi2b = std.simd.i32x16.max(hi2b, std.simd.i32x16.splat(l.f2[f + 1][1]) - vb)
+            f += 2
+        }
+        if f < n2 {
+            let v = std.simd.i32x16.splat(l.f2[f][0])
+                + vn3 * std.simd.i32x16.splat(l.f2[f][2])
+                + vn4 * std.simd.i32x16.splat(l.f2[f][3])
+                + vn5 * std.simd.i32x16.splat(l.f2[f][4])
+                + vn6 * std.simd.i32x16.splat(l.f2[f][5])
+                + vn7 * std.simd.i32x16.splat(l.f2[f][6])
+            lo2 = std.simd.i32x16.max(lo2, v)
+            hi2 = std.simd.i32x16.max(hi2, std.simd.i32x16.splat(l.f2[f][1]) - v)
+        }
+    } else if dims == 6 {
+        let f: u64 = 0
+        while f + 1 < n2 {
+            let va = std.simd.i32x16.splat(l.f2[f][0])
+                + vn3 * std.simd.i32x16.splat(l.f2[f][2])
+                + vn4 * std.simd.i32x16.splat(l.f2[f][3])
+                + vn5 * std.simd.i32x16.splat(l.f2[f][4])
+            let vb = std.simd.i32x16.splat(l.f2[f + 1][0])
+                + vn3 * std.simd.i32x16.splat(l.f2[f + 1][2])
+                + vn4 * std.simd.i32x16.splat(l.f2[f + 1][3])
+                + vn5 * std.simd.i32x16.splat(l.f2[f + 1][4])
+            lo2 = std.simd.i32x16.max(lo2, va)
+            hi2 = std.simd.i32x16.max(hi2, std.simd.i32x16.splat(l.f2[f][1]) - va)
+            lo2b = std.simd.i32x16.max(lo2b, vb)
+            hi2b = std.simd.i32x16.max(hi2b, std.simd.i32x16.splat(l.f2[f + 1][1]) - vb)
+            f += 2
+        }
+        if f < n2 {
+            let v = std.simd.i32x16.splat(l.f2[f][0])
+                + vn3 * std.simd.i32x16.splat(l.f2[f][2])
+                + vn4 * std.simd.i32x16.splat(l.f2[f][3])
+                + vn5 * std.simd.i32x16.splat(l.f2[f][4])
+            lo2 = std.simd.i32x16.max(lo2, v)
+            hi2 = std.simd.i32x16.max(hi2, std.simd.i32x16.splat(l.f2[f][1]) - v)
+        }
+    } else {
+        for f in 0..n2 {
+            let v = std.simd.i32x16.splat(l.f2[f][0])
+            if dims > 3 { v = v + vn3 * std.simd.i32x16.splat(l.f2[f][2]) }
+            if dims > 4 { v = v + vn4 * std.simd.i32x16.splat(l.f2[f][3]) }
+            if dims > 5 { v = v + vn5 * std.simd.i32x16.splat(l.f2[f][4]) }
+            if dims > 6 { v = v + vn6 * std.simd.i32x16.splat(l.f2[f][5]) }
+            if dims > 7 { v = v + vn7 * std.simd.i32x16.splat(l.f2[f][6]) }
+            lo2 = std.simd.i32x16.max(lo2, v)
+            hi2 = std.simd.i32x16.max(hi2, std.simd.i32x16.splat(l.f2[f][1]) - v)
+        }
+    }
+    lo2 = std.simd.i32x16.max(lo2, lo2b)
+    hi2 = std.simd.i32x16.max(hi2, hi2b)
+
+    let shv = std.simd.i32x16.splat(l.shift)
+    let round_v = std.simd.i32x16.splat((1i32 << l.shift) - 1)
+    let cur2 = (lo2 + round_v) >> shv
+    let last2 = (-hi2) >> shv
+    let mask2 = std.simd.boolx16.bitmask(cur2 <= last2) & valid2
+    if mask2 == 0 { return }
+
+    let step_h2 = std.simd.i32x16.splat(l.high[2].to_i32())
+    let h2 = vh + cur2 * step_h2
+    let one = std.simd.i32x16.splat(1)
+    while mask2 != 0 {
+        steps += mask2.popcount().to_u64()
+        if mask2 == 65535u32 {
+            flush_l1_into(l, h2, cur2, vn3, vn4, vn5, vn6, vn7, 65535u32, w, low, mut cand, mut ccnt, mut out, mut steps)
+        } else {
+            let ha = std.simd.i32x16.to_array(h2)
+            let ca = std.simd.i32x16.to_array(cur2)
+            let a3 = std.simd.i32x16.to_array(vn3)
+            let a4 = std.simd.i32x16.to_array(vn4)
+            let a5 = std.simd.i32x16.to_array(vn5)
+            let a6 = std.simd.i32x16.to_array(vn6)
+            let a7 = std.simd.i32x16.to_array(vn7)
+            let m = mask2
+            while m != 0 {
+                let lane = m.trailing_zeros().to_u64() & 15
+                let idx = b1cnt & 15
+                b1h[idx] = ha[lane]
+                b1n2[idx] = ca[lane]
+                b1n3[idx] = a3[lane]; b1n4[idx] = a4[lane]; b1n5[idx] = a5[lane]
+                b1n6[idx] = a6[lane]; b1n7[idx] = a7[lane]
+                b1cnt += 1
+                if b1cnt == 16 {
+                    flush_l1_into(
+                        l,
+                        std.simd.i32x16.from_array(b1h), std.simd.i32x16.from_array(b1n2),
+                        std.simd.i32x16.from_array(b1n3), std.simd.i32x16.from_array(b1n4),
+                        std.simd.i32x16.from_array(b1n5), std.simd.i32x16.from_array(b1n6),
+                        std.simd.i32x16.from_array(b1n7),
+                        65535u32, w, low, mut cand, mut ccnt, mut out, mut steps,
+                    )
+                    b1cnt = 0
+                }
+                m = m & (m - 1)
+            }
+        }
+        cur2 = cur2 + one
+        h2 = h2 + step_h2
+        mask2 = std.simd.boolx16.bitmask(cur2 <= last2) & valid2
+    }
+}
+
+/// Evaluates up to 16 level-3 nodes in parallel with AVX-512 (up to 70 facets) and feeds their
+/// level-2 children into the level-2 batch (or straight to `flush_l2_into` when all 16 are active).
+@inline(never) @overflow(wrap)
+fn flush_l3_into(
+    l: Lattice,
+    b3h: [i32; 16],
+    b3n4: [i32; 16], b3n5: [i32; 16], b3n6: [i32; 16], b3n7: [i32; 16],
+    valid3: u32, w: [Window], low: u64,
+    mut b2h: [i32; 16], mut b2n3: [i32; 16], mut b2n4: [i32; 16],
+    mut b2n5: [i32; 16], mut b2n6: [i32; 16], mut b2n7: [i32; 16], mut b2cnt: u64,
+    mut b1h: [i32; 16], mut b1n2: [i32; 16], mut b1n3: [i32; 16], mut b1n4: [i32; 16],
+    mut b1n5: [i32; 16], mut b1n6: [i32; 16], mut b1n7: [i32; 16], mut b1cnt: u64,
+    mut cand: [u32; 2064], mut ccnt: u64, mut out: Vec<u64>, mut steps: u64,
+) {
+    let vn4 = std.simd.i32x16.from_array(b3n4)
+    let vn5 = std.simd.i32x16.from_array(b3n5)
+    let vn6 = std.simd.i32x16.from_array(b3n6)
+    let vn7 = std.simd.i32x16.from_array(b3n7)
+    let dims = l.dims
+    let n3 = l.n3
+
+    let lo3 = std.simd.i32x16.splat(-2147483648)
+    let hi3 = std.simd.i32x16.splat(-2147483648)
+    let lo3b = lo3
+    let hi3b = hi3
+    if dims == 8 {
+        let f: u64 = 0
+        while f + 1 < n3 {
+            let va = std.simd.i32x16.splat(l.f3[f][0])
+                + vn4 * std.simd.i32x16.splat(l.f3[f][2])
+                + vn5 * std.simd.i32x16.splat(l.f3[f][3])
+                + vn6 * std.simd.i32x16.splat(l.f3[f][4])
+                + vn7 * std.simd.i32x16.splat(l.f3[f][5])
+            let vb = std.simd.i32x16.splat(l.f3[f + 1][0])
+                + vn4 * std.simd.i32x16.splat(l.f3[f + 1][2])
+                + vn5 * std.simd.i32x16.splat(l.f3[f + 1][3])
+                + vn6 * std.simd.i32x16.splat(l.f3[f + 1][4])
+                + vn7 * std.simd.i32x16.splat(l.f3[f + 1][5])
+            lo3 = std.simd.i32x16.max(lo3, va)
+            hi3 = std.simd.i32x16.max(hi3, std.simd.i32x16.splat(l.f3[f][1]) - va)
+            lo3b = std.simd.i32x16.max(lo3b, vb)
+            hi3b = std.simd.i32x16.max(hi3b, std.simd.i32x16.splat(l.f3[f + 1][1]) - vb)
+            f += 2
+        }
+        if f < n3 {
+            let v = std.simd.i32x16.splat(l.f3[f][0])
+                + vn4 * std.simd.i32x16.splat(l.f3[f][2])
+                + vn5 * std.simd.i32x16.splat(l.f3[f][3])
+                + vn6 * std.simd.i32x16.splat(l.f3[f][4])
+                + vn7 * std.simd.i32x16.splat(l.f3[f][5])
+            lo3 = std.simd.i32x16.max(lo3, v)
+            hi3 = std.simd.i32x16.max(hi3, std.simd.i32x16.splat(l.f3[f][1]) - v)
+        }
+    } else if dims == 6 {
+        let f: u64 = 0
+        while f + 1 < n3 {
+            let va = std.simd.i32x16.splat(l.f3[f][0])
+                + vn4 * std.simd.i32x16.splat(l.f3[f][2])
+                + vn5 * std.simd.i32x16.splat(l.f3[f][3])
+            let vb = std.simd.i32x16.splat(l.f3[f + 1][0])
+                + vn4 * std.simd.i32x16.splat(l.f3[f + 1][2])
+                + vn5 * std.simd.i32x16.splat(l.f3[f + 1][3])
+            lo3 = std.simd.i32x16.max(lo3, va)
+            hi3 = std.simd.i32x16.max(hi3, std.simd.i32x16.splat(l.f3[f][1]) - va)
+            lo3b = std.simd.i32x16.max(lo3b, vb)
+            hi3b = std.simd.i32x16.max(hi3b, std.simd.i32x16.splat(l.f3[f + 1][1]) - vb)
+            f += 2
+        }
+        if f < n3 {
+            let v = std.simd.i32x16.splat(l.f3[f][0])
+                + vn4 * std.simd.i32x16.splat(l.f3[f][2])
+                + vn5 * std.simd.i32x16.splat(l.f3[f][3])
+            lo3 = std.simd.i32x16.max(lo3, v)
+            hi3 = std.simd.i32x16.max(hi3, std.simd.i32x16.splat(l.f3[f][1]) - v)
+        }
+    } else {
+        for f in 0..n3 {
+            let v = std.simd.i32x16.splat(l.f3[f][0])
+            if dims > 4 { v = v + vn4 * std.simd.i32x16.splat(l.f3[f][2]) }
+            if dims > 5 { v = v + vn5 * std.simd.i32x16.splat(l.f3[f][3]) }
+            if dims > 6 { v = v + vn6 * std.simd.i32x16.splat(l.f3[f][4]) }
+            if dims > 7 { v = v + vn7 * std.simd.i32x16.splat(l.f3[f][5]) }
+            lo3 = std.simd.i32x16.max(lo3, v)
+            hi3 = std.simd.i32x16.max(hi3, std.simd.i32x16.splat(l.f3[f][1]) - v)
+        }
+    }
+    lo3 = std.simd.i32x16.max(lo3, lo3b)
+    hi3 = std.simd.i32x16.max(hi3, hi3b)
+
+    let shv = std.simd.i32x16.splat(l.shift)
+    let round_v = std.simd.i32x16.splat((1i32 << l.shift) - 1)
+    let cur3 = (lo3 + round_v) >> shv
+    let last3 = (-hi3) >> shv
+    let mask3 = std.simd.boolx16.bitmask(cur3 <= last3) & valid3
+    if mask3 == 0 { return }
+
+    let step_h3 = std.simd.i32x16.splat(l.high[3].to_i32())
+    let h3 = std.simd.i32x16.from_array(b3h) + cur3 * step_h3
+    let one = std.simd.i32x16.splat(1)
+    while mask3 != 0 {
+        steps += mask3.popcount().to_u64()
+        if mask3 == 65535u32 {
+            flush_l2_into(
+                l, h3, cur3, vn4, vn5, vn6, vn7, 65535u32, w, low,
+                mut b1h, mut b1n2, mut b1n3, mut b1n4, mut b1n5, mut b1n6, mut b1n7, mut b1cnt,
+                mut cand, mut ccnt, mut out, mut steps,
+            )
+        } else {
+            let ha = std.simd.i32x16.to_array(h3)
+            let ca = std.simd.i32x16.to_array(cur3)
+            let m = mask3
+            while m != 0 {
+                let lane = m.trailing_zeros().to_u64() & 15
+                let idx = b2cnt & 15
+                b2h[idx] = ha[lane]
+                b2n3[idx] = ca[lane]
+                b2n4[idx] = b3n4[lane]; b2n5[idx] = b3n5[lane]
+                b2n6[idx] = b3n6[lane]; b2n7[idx] = b3n7[lane]
+                b2cnt += 1
+                if b2cnt == 16 {
+                    flush_l2_into(
+                        l,
+                        std.simd.i32x16.from_array(b2h), std.simd.i32x16.from_array(b2n3),
+                        std.simd.i32x16.from_array(b2n4), std.simd.i32x16.from_array(b2n5),
+                        std.simd.i32x16.from_array(b2n6), std.simd.i32x16.from_array(b2n7),
+                        65535u32, w, low,
+                        mut b1h, mut b1n2, mut b1n3, mut b1n4, mut b1n5, mut b1n6, mut b1n7, mut b1cnt,
+                        mut cand, mut ccnt, mut out, mut steps,
+                    )
+                    b2cnt = 0
+                }
+                m = m & (m - 1)
+            }
+        }
+        cur3 = cur3 + one
+        h3 = h3 + step_h3
+        mask3 = std.simd.boolx16.bitmask(cur3 <= last3) & valid3
+    }
+}
+
+/// Walks the lattice and appends every verified full seed `(high << 32) | low` directly to `out`.
+/// When `w` is empty, appends every candidate `(high << 32) | low` without window checks.
+@inline(never) @overflow(wrap)
+fn Lattice.walk_into(l: Lattice, w: [Window], low: u64, mut cand: [u32; 2064], mut out: Vec<u64>) -> u64 {
+    if l.dims == 1 {
+        let r = Range {
+            first: (l.g0[0] + (1i32 << l.shift) - 1) >> l.shift,
+            last: -(l.sp0[0] - l.g0[0]) >> l.shift,
+        }
+        let h = l.origin + r.first.to_u32() * l.high[0]
+        for _ in r.first..=r.last {
+            let ok = true
+            for v in w { if v.at + h * v.by > v.width { ok = false; break } }
+            if ok { out.push(h.to_u64() << 32 | low) }
+            h += l.high[0]
+        }
+        return 1
+    }
+    // Fast reject before allocating walk buffers when the top level is already empty.
+    if l.dims >= 5 {
+        let top4 = l.dims - 5
+        let r0 = open16(l.gate[top4], l.span[top4], l.shift)
+        if r0.first > r0.last { return 1 }
+    }
+    let ccnt: u64 = 0
+    let steps: u64 = 0
+    let b1h: [i32; 16] = [0; 16]
+    let b1n2: [i32; 16] = [0; 16]
+    let b1n3: [i32; 16] = [0; 16]
+    let b1n4: [i32; 16] = [0; 16]
+    let b1n5: [i32; 16] = [0; 16]
+    let b1n6: [i32; 16] = [0; 16]
+    let b1n7: [i32; 16] = [0; 16]
+    let b1cnt: u64 = 0
+    if l.dims == 2 {
+        b1h[0] = l.origin.to_i32()
+        steps = 1
+        let z = std.simd.i32x16.splat(0)
+        flush_l1_into(l, std.simd.i32x16.from_array(b1h), z, z, z, z, z, z, 1u32, w, low, mut cand, mut ccnt, mut out, mut steps)
+        if ccnt > 0 { verify_cand_buf(mut cand, ccnt, l.dims, w, low, mut out) }
+        return steps
+    }
+    let b2h: [i32; 16] = [0; 16]
+    let b2n3: [i32; 16] = [0; 16]
+    let b2n4: [i32; 16] = [0; 16]
+    let b2n5: [i32; 16] = [0; 16]
+    let b2n6: [i32; 16] = [0; 16]
+    let b2n7: [i32; 16] = [0; 16]
+    let b2cnt: u64 = 0
+    if l.dims == 3 {
+        b2h[0] = l.origin.to_i32()
+        steps = 1
+        let z = std.simd.i32x16.splat(0)
+        flush_l2_into(
+            l, std.simd.i32x16.from_array(b2h), z, z, z, z, z, 1u32, w, low,
+            mut b1h, mut b1n2, mut b1n3, mut b1n4, mut b1n5, mut b1n6, mut b1n7, mut b1cnt,
+            mut cand, mut ccnt, mut out, mut steps,
+        )
+        if b1cnt > 0 {
+            flush_l1_into(
+                l,
+                std.simd.i32x16.from_array(b1h), std.simd.i32x16.from_array(b1n2),
+                std.simd.i32x16.from_array(b1n3), std.simd.i32x16.from_array(b1n4),
+                std.simd.i32x16.from_array(b1n5), std.simd.i32x16.from_array(b1n6),
+                std.simd.i32x16.from_array(b1n7),
+                (1u32 << b1cnt.to_u32()) - 1, w, low, mut cand, mut ccnt, mut out, mut steps,
+            )
+        }
+        if ccnt > 0 { verify_cand_buf(mut cand, ccnt, l.dims, w, low, mut out) }
+        return steps
+    }
+    let b3h: [i32; 16] = [0; 16]
+    let b3n4: [i32; 16] = [0; 16]
+    let b3n5: [i32; 16] = [0; 16]
+    let b3n6: [i32; 16] = [0; 16]
+    let b3n7: [i32; 16] = [0; 16]
+    let b3cnt: u64 = 0
+    if l.dims == 4 {
+        b3h[0] = l.origin.to_i32()
+        steps = 1
+        flush_l3_into(
+            l, b3h, b3n4, b3n5, b3n6, b3n7, 1u32, w, low,
+            mut b2h, mut b2n3, mut b2n4, mut b2n5, mut b2n6, mut b2n7, mut b2cnt,
+            mut b1h, mut b1n2, mut b1n3, mut b1n4, mut b1n5, mut b1n6, mut b1n7, mut b1cnt,
+            mut cand, mut ccnt, mut out, mut steps,
+        )
+        if b2cnt > 0 {
+            flush_l2_into(
+                l,
+                std.simd.i32x16.from_array(b2h), std.simd.i32x16.from_array(b2n3),
+                std.simd.i32x16.from_array(b2n4), std.simd.i32x16.from_array(b2n5),
+                std.simd.i32x16.from_array(b2n6), std.simd.i32x16.from_array(b2n7),
+                (1u32 << b2cnt.to_u32()) - 1, w, low,
+                mut b1h, mut b1n2, mut b1n3, mut b1n4, mut b1n5, mut b1n6, mut b1n7, mut b1cnt,
+                mut cand, mut ccnt, mut out, mut steps,
+            )
+        }
+        if b1cnt > 0 {
+            flush_l1_into(
+                l,
+                std.simd.i32x16.from_array(b1h), std.simd.i32x16.from_array(b1n2),
+                std.simd.i32x16.from_array(b1n3), std.simd.i32x16.from_array(b1n4),
+                std.simd.i32x16.from_array(b1n5), std.simd.i32x16.from_array(b1n6),
+                std.simd.i32x16.from_array(b1n7),
+                (1u32 << b1cnt.to_u32()) - 1, w, low, mut cand, mut ccnt, mut out, mut steps,
+            )
+        }
+        if ccnt > 0 { verify_cand_buf(mut cand, ccnt, l.dims, w, low, mut out) }
+        return steps
+    }
+    // Outer DFS tracks only levels 4..dims-1; levels 3, 2, 1, 0 run in 16-wide SoA AVX-512 batches.
+    let gates: [[simd<i32, 16>; 4]; 4] = [[std.simd.i32x16.splat(0); 4]; 4]
+    let high: [u32; 8] = [0; 8]
+    let left: [i32; 8] = [0; 8]
+    let cnt: [i32; 8] = [0; 8]
+    let top = l.dims - 1
+    let i = l.dims
+    let gate = l.gate[top - 4]
+    let above = l.origin
+    let hi4 = l.high[4]
+    while true {
+        steps += 1
+        let j = i - 1
+        let r = open16(gate, l.span[j - 4], l.shift)
+        if j == 4 {
+            if r.first <= r.last {
+                let h4 = above + r.first.to_u32() * hi4
+                let (c5, c6, c7) = (cnt[5], cnt[6], cnt[7])
+                for n4 in r.first..=r.last {
+                    steps += 1
+                    let idx = b3cnt & 15
+                    b3h[idx] = h4.to_i32()
+                    b3n4[idx] = n4
+                    b3n5[idx] = c5; b3n6[idx] = c6; b3n7[idx] = c7
+                    b3cnt += 1
+                    if b3cnt == 16 {
+                        flush_l3_into(
+                            l, b3h, b3n4, b3n5, b3n6, b3n7, 65535u32, w, low,
+                            mut b2h, mut b2n3, mut b2n4, mut b2n5, mut b2n6, mut b2n7, mut b2cnt,
+                            mut b1h, mut b1n2, mut b1n3, mut b1n4, mut b1n5, mut b1n6, mut b1n7, mut b1cnt,
+                            mut cand, mut ccnt, mut out, mut steps,
+                        )
+                        b3cnt = 0
+                    }
+                    h4 += hi4
+                }
+            }
+        } else if r.first <= r.last {
+            let n = std.simd.i32x16.splat(r.first)
+            for k in 4..j {
+                gates[j - 4][k - 4] = (if i > top { l.gate[k - 4] } else { gates[i - 4][k - 4] })
+                    + n * l.turn[j - 4][k - 4]
+            }
+            cnt[j] = r.first
+            high[j] = above + r.first.to_u32() * l.high[j]
+            left[j] = r.last - r.first
+            i = j
+            gate = gates[i - 4][i - 5]
+            above = high[i]
+            continue
+        }
+        while i <= top && left[i] == 0 { i += 1 }
+        if i > top { break }
+        left[i] -= 1
+        cnt[i] += 1
+        high[i] += l.high[i]
+        for k in 4..i { gates[i - 4][k - 4] = gates[i - 4][k - 4] + l.turn[i - 4][k - 4] }
+        gate = gates[i - 4][i - 5]
+        above = high[i]
+    }
+    if b3cnt > 0 {
+        flush_l3_into(
+            l, b3h, b3n4, b3n5, b3n6, b3n7, (1u32 << b3cnt.to_u32()) - 1, w, low,
+            mut b2h, mut b2n3, mut b2n4, mut b2n5, mut b2n6, mut b2n7, mut b2cnt,
+            mut b1h, mut b1n2, mut b1n3, mut b1n4, mut b1n5, mut b1n6, mut b1n7, mut b1cnt,
+            mut cand, mut ccnt, mut out, mut steps,
+        )
+    }
+    if b2cnt > 0 {
+        flush_l2_into(
+            l,
+            std.simd.i32x16.from_array(b2h), std.simd.i32x16.from_array(b2n3),
+            std.simd.i32x16.from_array(b2n4), std.simd.i32x16.from_array(b2n5),
+            std.simd.i32x16.from_array(b2n6), std.simd.i32x16.from_array(b2n7),
+            (1u32 << b2cnt.to_u32()) - 1, w, low,
+            mut b1h, mut b1n2, mut b1n3, mut b1n4, mut b1n5, mut b1n6, mut b1n7, mut b1cnt,
+            mut cand, mut ccnt, mut out, mut steps,
+        )
+    }
+    if b1cnt > 0 {
+        flush_l1_into(
+            l,
+            std.simd.i32x16.from_array(b1h), std.simd.i32x16.from_array(b1n2),
+            std.simd.i32x16.from_array(b1n3), std.simd.i32x16.from_array(b1n4),
+            std.simd.i32x16.from_array(b1n5), std.simd.i32x16.from_array(b1n6),
+            std.simd.i32x16.from_array(b1n7),
+            (1u32 << b1cnt.to_u32()) - 1, w, low, mut cand, mut ccnt, mut out, mut steps,
+        )
+    }
+    if ccnt > 0 { verify_cand_buf(mut cand, ccnt, l.dims, w, low, mut out) }
+    steps
+}
+
+/// Lower halves come in parts: part `p` holds the 128 even numbers `2p + t * 2^25`. The odd ones
+/// are twins of even ones and give the same layers, so parts 0 to 2^24 - 1 cover every world.
+pub const PARTS: u64 = 16777216
+
+/// Precomputed even draw for the bit-24 (part) and bit-24..25 (low26) sieves, grouped by salt.
+@derive(Copy)
+struct SieveDraw {
+    salt32: u32
+    x32: u32
+    z32: u32
+    want_bit24: u32
+    mask26: u32
+    want26: u32
+    new_salt: bool
+}
+
+/// Precomputed odd-draw metadata for fast window generation across lower halves.
+struct OddDraw {
+    salt64: u64
+    x: u64
+    z: u64
+    inv: u32
+    // Exact multiplier for by(low + 2^29) / by(low) mod 2^32: 0x40000001 if salt64 is odd, else 0xc0000001.
+    k16: u32
+    // Indexed by byte = (state.at >> 24) & 255: at_off = -r * inv - first, width = last - first.
+    at_off: [u32; 256]
+    width: [u32; 256]
+}
+
+/// Lists the seeds with all wanted draws. Parts are independent, so any split over threads or
+/// machines gives the same result.
+pub struct Solver {
+    draws: Vec<Draw>
+    odd: u64
+    dims: u64
+    use_sphere: bool
+    odd_draws: Vec<OddDraw>
+    sieve: Vec<SieveDraw>
+    tz_draws: Vec<Draw>
+    tz3_draws: Vec<Draw>
+    same_salt_parity: bool
+    k16_base: u32
+    at_cur: Vec<u64>
+    at_d1: Vec<u64>
+    at_d2: Vec<u64>
+    by_cur: Vec<u32>
+    by_d1: Vec<u32>
+    // Flattened 8 * odd window buffer (slot s occupies s * odd .. (s + 1) * odd).
+    wins_buf: Vec<Window>
+}
+
+/// Draws with the largest odd parts come first, as they rule out the most. No draw may be there twice.
+@overflow(wrap)
+pub fn Solver.new(move draws: Vec<Draw>) -> Solver {
+    draws.sort_by({ (a: Draw, b: Draw) -> Ordering => odd_part(b.n).cmp(odd_part(a.n)) })
+    let odd: u64 = 0
+    while odd < draws.len() && odd_part(draws[odd].n) > 1 { odd += 1 }
+
+    // Precompute layer salt, modular inverse, and 256-entry byte LUT for each odd draw.
+    let odd_draws: Vec<OddDraw> = []
+    for i in 0..odd {
+        let d = draws[i]
+        let m = odd_part(d.n).to_i64()
+        let inv = inverse(m.to_u32())
+        let at_off: [u32; 256] = [0; 256]
+        let width: [u32; 256] = [0; 256]
+        for b in 0..256u64 {
+            let r = (d.want.to_i64() - b.to_i64()) % m
+            if r < 0 { r += m }
+            for _ in 0..8 { r = (r + (r & 1) * m) >> 1 }
+            let first = -((2147483648 + r) / m)
+            let last = (2147483647 - r) / m
+            at_off[b] = (0u32 - r.to_u32()) * inv - first.to_u32()
+            width[b] = (last - first).to_u32()
+        }
+        let salt64 = bloodseed.rng.layer_salt(d.salt)
+        let k16: u32 = if (salt64 & 1) == 1 { 0x40000001u32 } else { 0xc0000001u32 }
+        odd_draws.push(OddDraw {
+            salt64
+            x: d.x.to_u64()
+            z: d.z.to_u64()
+            inv
+            k16
+            at_off
+            width
+        })
+    }
+    // Check whether Fincke-Pohst sphere enumeration over the circumscribed ball ||p - 0.5||^2 <= d/4
+    // has <= 8 expected points per lower half (V_sphere(d, sqrt(d)/2) * 2^32 / prod(m_i) <= 8).
+    // When true, we skip all 2^d minors and facet tables completely.
+    let sphere_thresh: [u64; 9] = [
+        0, 536870912, 843314880, 1460680000, 2649394000,
+        4939000000, 9363000000, 18050000000, 34864000000,
+    ]
+    let max_dims = std.num.min(odd, DIMS)
+    let use_sphere = false
+    let dims = max_dims
+    let prod: u64 = 1
+    for i in 0..max_dims {
+        let m = odd_part(draws[i].n)
+        if prod <= 1000000000000000u64 / m { prod = prod * m } else { prod = 1000000000000000u64 }
+        if prod >= sphere_thresh[i + 1] {
+            use_sphere = true
+            dims = i + 1
+            break
+        }
+    }
+    if !use_sphere {
+        // Otherwise cap facet dimensions once expected box volume 2^32 / prod <= ~29 points/low.
+        let p2: u64 = 1
+        dims = 0
+        while dims < max_dims {
+            let m = odd_part(draws[dims].n)
+            dims += 1
+            if p2 <= 1000000000000u64 / m { p2 = p2 * m } else { p2 = 1000000000000u64 }
+            if p2 >= 150000000u64 { break }
+        }
+    }
+    let same_salt_parity = dims > 0
+    let k16_base: u32 = if dims > 0 { odd_draws[0].k16 } else { 0x40000001u32 }
+    for i in 1..dims {
+        if odd_draws[i].k16 != k16_base { same_salt_parity = false }
+    }
+
+    // Group even draws by salt so the 4-step layer base is shared across draws in the same layer.
+    let even: Vec<Draw> = []
+    let tz_draws: Vec<Draw> = []
+    let tz3_draws: Vec<Draw> = []
+    for d in draws {
+        let tz = d.n.trailing_zeros()
+        if tz >= 1 { even.push(d) }
+        if tz >= 2 { tz_draws.push(d) }
+        if tz >= 3 { tz3_draws.push(d) }
+    }
+    let counts: Vec<u64> = Vec.filled(even.len(), 0)
+    for i in 0..even.len() {
+        let c: u64 = 0
+        for j in 0..even.len() { if even[j].salt == even[i].salt { c += 1 } }
+        counts[i] = c
+    }
+    let used: Vec<bool> = Vec.filled(even.len(), false)
+    let sieve: Vec<SieveDraw> = []
+    while sieve.len() < even.len() {
+        let best_i: u64 = 0
+        let best_c: u64 = 0
+        for i in 0..even.len() {
+            if !used[i] && counts[i] > best_c {
+                best_c = counts[i]
+                best_i = i
+            }
+        }
+        let grp_salt = even[best_i].salt
+        let salt32 = bloodseed.rng.layer_salt(grp_salt).to_u32()
+        let first_in_grp = true
+        for i in 0..even.len() {
+            if !used[i] && even[i].salt == grp_salt {
+                used[i] = true
+                let d = even[i]
+                let tz = d.n.trailing_zeros()
+                let m26: u32 = if tz >= 2 { 3u32 << 24 } else { 1u32 << 24 }
+                let w26: u32 = ((d.want & (if tz >= 2 { 3u64 } else { 1u64 })) << 24).to_u32()
+                sieve.push(SieveDraw {
+                    salt32
+                    x32: d.x.to_u64().to_u32()
+                    z32: d.z.to_u64().to_u32()
+                    want_bit24: ((d.want & 1) << 24).to_u32()
+                    mask26: m26
+                    want26: w26
+                    new_salt: first_in_grp
+                })
+                first_in_grp = false
+            }
+        }
+    }
+    Solver {
+        draws, odd, dims, use_sphere, odd_draws, sieve, tz_draws, tz3_draws, same_salt_parity, k16_base
+        at_cur: Vec.filled(odd, 0)
+        at_d1: Vec.filled(odd, 0)
+        at_d2: Vec.filled(odd, 0)
+        by_cur: Vec.filled(odd, 0)
+        by_d1: Vec.filled(odd, 0)
+        wins_buf: Vec.filled(8 * odd, Window { at: 0, by: 0, width: 0 })
+    }
+}
+
+@inline(always) @overflow(wrap)
+fn step_u32(s: u32, salt: u32) -> u32 {
+    s * (s * bloodseed.rng.A.to_u32() + bloodseed.rng.B.to_u32()) + salt
+}
+
+@inline(always) @overflow(wrap)
+fn step_u32x16(s: simd<u32, 16>, salt: simd<u32, 16>) -> simd<u32, 16> {
+    let a = std.simd.u32x16.splat(bloodseed.rng.A.to_u32())
+    let b = std.simd.u32x16.splat(bloodseed.rng.B.to_u32())
+    s * (s * a + b) + salt
+}
+
+/// Solves a block of lower halves in sphere mode (no 20KB MultiLat/cand stack allocation and lazy
+/// extra-window checks on only the rare survivors of the first `dims` windows).
+@inline(never) @overflow(wrap)
+fn Solver.solve_lows_sphere(mut s: Solver, base_low: u64, is_low26: bool, mut out: Vec<u64>) {
+    let odd = s.odd
+    let dims = s.dims
+    let has_tz = if is_low26 { s.tz3_draws.len() > 0 } else { s.tz_draws.len() > 0 }
+    let step_shift: u64 = if is_low26 { 26 } else { 25 }
+    let step_one: u64 = 1u64 << step_shift
+    let flip32: u32 = 0x80000001u32
+
+    // Only compute finite-difference state and windows for the `dims` sphere draws;
+    // draws `dims..odd` are checked directly only when a candidate passes all `dims` windows (~0.03/low).
+    for i in 0..dims {
+        let salt64 = s.odd_draws[i].salt64
+        let x = s.odd_draws[i].x
+        let z = s.odd_draws[i].z
+        let inv = s.odd_draws[i].inv
+        let s0 = state_fast(base_low, salt64, x, z)
+        let s1 = state_fast(base_low + step_one, salt64, x, z)
+        let s2 = state_fast(base_low + (step_one << 1), salt64, x, z)
+        let d1 = s1.at - s0.at
+        let d2 = (s2.at - s1.at) - d1
+        s.at_cur[i] = s0.at
+        s.at_d1[i] = d1
+        s.at_d2[i] = d2
+        let b0 = s0.by.to_u32() * inv
+        let b1 = s1.by.to_u32() * inv
+        s.by_cur[i] = b0
+        s.by_d1[i] = b1 - b0
+    }
+
+    let trees: u64 = if s.same_salt_parity || is_low26 { 1 } else { 2 }
+    let groups: u64 = if s.same_salt_parity && is_low26 { 8 } else { 16 }
+    let gsize: u64 = if s.same_salt_parity { 8 } else { 4 }
+    let low_step: u64 = if s.same_salt_parity { 1u64 << 29 } else { 1u64 << 30 }
+    let stride_d1: u64 = low_step >> step_shift
+    let k1 = if s.same_salt_parity { s.k16_base } else { flip32 }
+    let k_inv_pow: [u32; 4] = if s.same_salt_parity {
+        [1u32, k1 * flip32, flip32, k1]
+    } else {
+        [1u32, flip32, 1u32, flip32]
+    }
+    let bitrev4: [u64; 16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15]
+    let ws: [WarmSeed; 4] = [empty_warm(), empty_warm(), empty_warm(), empty_warm()]
+
+    for root in 0..trees {
+        for j in 0..4u64 { ws[j].valid = false }
+        for idx in 0..groups {
+            let t = if is_low26 {
+                if s.same_salt_parity { bitrev4[idx] >> 1 } else { bitrev4[idx] }
+            } else if s.same_salt_parity {
+                bitrev4[idx]
+            } else {
+                root + (bitrev4[idx] << 1)
+            }
+            let low0 = base_low + (t << step_shift)
+            let lows: [u64; 8] = [0; 8]
+            let slot_k: [u64; 8] = [0; 8]
+            let cnt: u64 = 0
+            if !has_tz {
+                cnt = gsize
+                for k in 0..gsize {
+                    let ku = k & 7
+                    lows[ku] = low0 + k * low_step
+                    slot_k[ku] = ku
+                }
+            } else {
+                let tz_list = if is_low26 { s.tz3_draws.view_of() } else { s.tz_draws.view_of() }
+                for k in 0..gsize {
+                    let lw = low0 + k * low_step
+                    let ok = true
+                    for d in tz_list {
+                        if !low_fits(lw, d) { ok = false; break }
+                    }
+                    if ok {
+                        let cu = cnt & 7
+                        lows[cu] = lw
+                        slot_k[cu] = k
+                        cnt += 1
+                    }
+                }
+            }
+
+            let depth = idx.popcount()
+            let save_node = (idx & 1) == 0
+            if cnt > 0 {
+                let w_at: [[u32; 8]; 8] = [[0; 8]; 8]
+                let w_by: [u32; 8] = [0; 8]
+                let w_max: [u32; 8] = [0; 8]
+                let base_k = slot_k[0]
+                let t_tri = (t * (t - 1)) >> 1
+                for i in 0..dims {
+                    let iu = i & 7
+                    let inv = s.odd_draws[i].inv
+                    let ki = if s.same_salt_parity { s.odd_draws[i].k16 } else { flip32 }
+                    let d1_0 = s.at_d1[i]
+                    let d2 = s.at_d2[i]
+                    let a_base = s.at_cur[i] + t * d1_0 + t_tri * d2
+                    let d1 = d1_0 + t * d2
+                    let by0 = s.by_cur[i] + t.to_u32() * s.by_d1[i]
+                    let kpows: [u32; 4] = if s.same_salt_parity {
+                        [by0, by0 * ki, by0 * flip32, by0 * (ki * flip32)]
+                    } else {
+                        [by0, by0 * flip32, by0, by0 * flip32]
+                    }
+                    let wmax: u32 = 0
+                    w_by[iu] = kpows[base_k & 3]
+                    if !has_tz {
+                        let a = a_base
+                        let sa = stride_d1 * d1 + ((stride_d1 * (stride_d1 - 1)) >> 1) * d2
+                        let sd = stride_d1 * stride_d1 * d2
+                        let widx = i
+                        for sl in 0..cnt {
+                            let slu = sl & 7
+                            let byte = (a >> 24) & 255
+                            let at_v = (a >> 32).to_u32() * inv + s.odd_draws[i].at_off[byte]
+                            let wd_v = s.odd_draws[i].width[byte]
+                            s.wins_buf[widx] = Window { at: at_v, by: kpows[slu & 3], width: wd_v }
+                            w_at[slu][iu] = at_v
+                            if wd_v > wmax { wmax = wd_v }
+                            a += sa
+                            sa += sd
+                            widx += dims
+                        }
+                        w_max[iu] = wmax
+                    } else {
+                        let widx = i
+                        for sl in 0..cnt {
+                            let slu = sl & 7
+                            let k = slot_k[slu]
+                            let m = k * stride_d1
+                            let a = a_base + m * d1 + ((m * (m - 1)) >> 1) * d2
+                            let byte = (a >> 24) & 255
+                            let at_v = (a >> 32).to_u32() * inv + s.odd_draws[i].at_off[byte]
+                            let wd_v = s.odd_draws[i].width[byte]
+                            s.wins_buf[widx] = Window { at: at_v, by: kpows[k & 3], width: wd_v }
+                            w_at[slu][iu] = at_v
+                            if wd_v > wmax { wmax = wd_v }
+                            widx += dims
+                        }
+                        w_max[iu] = wmax
+                    }
+                }
+
+                let warm_bits: u64 = if idx == 0 { 0 } else { 1 + idx.trailing_zeros() }
+                let parent_slot = if depth > 0 { (depth - 1) & 3 } else { 0 }
+                let save_slot = depth & 3
+                let pw = ws[parent_slot]
+                if !sphere_solve_group(
+                    w_at, w_by, w_max, dims, cnt, warm_bits, pw, save_node, mut ws[save_slot],
+                    slot_k, base_k, k_inv_pow, lows, s.wins_buf.view_of(), dims,
+                    s.draws.view_of(), s.odd_draws.view_of(), odd, mut out,
+                ) {
+                    fallback_facet_group(
+                        w_at, w_by, w_max, dims, cnt, warm_bits, pw, save_node, mut ws[save_slot],
+                        slot_k, base_k, k_inv_pow, lows, s.wins_buf.view_of(), dims,
+                        s.draws.view_of(), s.odd_draws.view_of(), odd, mut out,
+                    )
+                }
+            } else if save_node {
+                ws[depth & 3].valid = false
+            }
+        }
+    }
+}
+
+/// Solves a block of lower halves starting at `base_low`:
+/// - `is_low26 == false`: 128 halves `base_low + t * 2^25` (one part).
+/// - `is_low26 == true`: 64 halves `base_low + t * 2^26` (one fixed low26).
+///
+/// Shares one reduced lattice per octet (`+ k * 2^29`, k = 0..7) when all lattice draws share
+/// `layer_salt & 1`, or per quad (`+ k * 2^30`, k = 0..3) otherwise, and warm-starts LLL across
+/// groups in bit-reversed DFS order.
+@inline(never) @overflow(wrap)
+fn Solver.solve_lows(mut s: Solver, base_low: u64, is_low26: bool, mut out: Vec<u64>) {
+    if s.use_sphere {
+        s.solve_lows_sphere(base_low, is_low26, mut out)
+        return
+    }
+    let odd = s.odd
+    let dims = s.dims
+    let has_tz = if is_low26 { s.tz3_draws.len() > 0 } else { s.tz_draws.len() > 0 }
+    let step_shift: u64 = if is_low26 { 26 } else { 25 }
+    let step_one: u64 = 1u64 << step_shift
+    let flip32: u32 = 0x80000001u32
+
+    // Since (t * 2^25)^3 == 0 mod 2^64, state.at(t) is an exact quadratic in t mod 2^64
+    // and state.by(t) is an exact linear function of t mod 2^32.
+    for i in 0..odd {
+        let salt64 = s.odd_draws[i].salt64
+        let x = s.odd_draws[i].x
+        let z = s.odd_draws[i].z
+        let inv = s.odd_draws[i].inv
+        let s0 = state_fast(base_low, salt64, x, z)
+        let s1 = state_fast(base_low + step_one, salt64, x, z)
+        let s2 = state_fast(base_low + (step_one << 1), salt64, x, z)
+        let d1 = s1.at - s0.at
+        let d2 = (s2.at - s1.at) - d1
+        s.at_cur[i] = s0.at
+        s.at_d1[i] = d1
+        s.at_d2[i] = d2
+        let b0 = s0.by.to_u32() * inv
+        let b1 = s1.by.to_u32() * inv
+        s.by_cur[i] = b0
+        s.by_d1[i] = b1 - b0
+    }
+
+    let trees: u64 = if s.same_salt_parity || is_low26 { 1 } else { 2 }
+    let groups: u64 = if s.same_salt_parity && is_low26 { 8 } else { 16 }
+    let gsize: u64 = if s.same_salt_parity { 8 } else { 4 }
+    let low_step: u64 = if s.same_salt_parity { 1u64 << 29 } else { 1u64 << 30 }
+    let stride_d1: u64 = low_step >> step_shift
+    // Powers of K_base^{-1} for slot phase dq in 0..3.
+    let k1 = if s.same_salt_parity { s.k16_base } else { flip32 }
+    let k_inv_pow: [u32; 4] = if s.same_salt_parity {
+        [1u32, k1 * flip32, flip32, k1]
+    } else {
+        [1u32, flip32, 1u32, flip32]
+    }
+    let bitrev4: [u64; 16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15]
+    let ws: [WarmSeed; 4] = [empty_warm(), empty_warm(), empty_warm(), empty_warm()]
+    let ml = empty_multilat()
+    let cand: [u32; 2064] = [0; 2064]
+
+    for root in 0..trees {
+        for j in 0..4u64 { ws[j].valid = false }
+        for idx in 0..groups {
+            let t = if is_low26 {
+                if s.same_salt_parity { bitrev4[idx] >> 1 } else { bitrev4[idx] }
+            } else if s.same_salt_parity {
+                bitrev4[idx]
+            } else {
+                root + (bitrev4[idx] << 1)
+            }
+            let low0 = base_low + (t << step_shift)
+            let lows: [u64; 8] = [0; 8]
+            let slot_k: [u64; 8] = [0; 8]
+            let cnt: u64 = 0
+            if !has_tz {
+                cnt = gsize
+                for k in 0..gsize {
+                    let ku = k & 7
+                    lows[ku] = low0 + k * low_step
+                    slot_k[ku] = ku
+                }
+            } else {
+                let tz_list = if is_low26 { s.tz3_draws.view_of() } else { s.tz_draws.view_of() }
+                for k in 0..gsize {
+                    let lw = low0 + k * low_step
+                    let ok = true
+                    for d in tz_list {
+                        if !low_fits(lw, d) { ok = false; break }
+                    }
+                    if ok {
+                        let cu = cnt & 7
+                        lows[cu] = lw
+                        slot_k[cu] = k
+                        cnt += 1
+                    }
+                }
+            }
+
+            let depth = idx.popcount()
+            let save_node = (idx & 1) == 0
+            if cnt > 0 {
+                let w_at: [[u32; 8]; 8] = [[0; 8]; 8]
+                let w_by: [u32; 8] = [0; 8]
+                let w_max: [u32; 8] = [0; 8]
+                let base_k = slot_k[0]
+                let t_tri = (t * (t - 1)) >> 1
+                for i in 0..odd {
+                    let inv = s.odd_draws[i].inv
+                    let ki = if s.same_salt_parity { s.odd_draws[i].k16 } else { flip32 }
+                    let d1_0 = s.at_d1[i]
+                    let d2 = s.at_d2[i]
+                    let a_base = s.at_cur[i] + t * d1_0 + t_tri * d2
+                    let d1 = d1_0 + t * d2
+                    let by0 = s.by_cur[i] + t.to_u32() * s.by_d1[i]
+                    let kpows: [u32; 4] = if s.same_salt_parity {
+                        [by0, by0 * ki, by0 * flip32, by0 * (ki * flip32)]
+                    } else {
+                        [by0, by0 * flip32, by0, by0 * flip32]
+                    }
+                    let wmax: u32 = 0
+                    if i < dims { w_by[i & 7] = kpows[base_k & 3] }
+                    if !has_tz {
+                        let a = a_base
+                        let sa = stride_d1 * d1 + ((stride_d1 * (stride_d1 - 1)) >> 1) * d2
+                        let sd = stride_d1 * stride_d1 * d2
+                        let widx = i
+                        if i < dims {
+                            let iu = i & 7
+                            for sl in 0..cnt {
+                                let slu = sl & 7
+                                let byte = (a >> 24) & 255
+                                let at_v = (a >> 32).to_u32() * inv + s.odd_draws[i].at_off[byte]
+                                let wd_v = s.odd_draws[i].width[byte]
+                                s.wins_buf[widx] = Window { at: at_v, by: kpows[slu & 3], width: wd_v }
+                                w_at[slu][iu] = at_v
+                                if wd_v > wmax { wmax = wd_v }
+                                a += sa
+                                sa += sd
+                                widx += odd
+                            }
+                            w_max[iu] = wmax
+                        } else {
+                            for sl in 0..cnt {
+                                let byte = (a >> 24) & 255
+                                let at_v = (a >> 32).to_u32() * inv + s.odd_draws[i].at_off[byte]
+                                let wd_v = s.odd_draws[i].width[byte]
+                                s.wins_buf[widx] = Window { at: at_v, by: kpows[sl & 3], width: wd_v }
+                                a += sa
+                                sa += sd
+                                widx += odd
+                            }
+                        }
+                    } else {
+                        let widx = i
+                        for sl in 0..cnt {
+                            let slu = sl & 7
+                            let k = slot_k[slu]
+                            let m = k * stride_d1
+                            let a = a_base + m * d1 + ((m * (m - 1)) >> 1) * d2
+                            let byte = (a >> 24) & 255
+                            let at_v = (a >> 32).to_u32() * inv + s.odd_draws[i].at_off[byte]
+                            let wd_v = s.odd_draws[i].width[byte]
+                            let by_v = kpows[k & 3]
+                            s.wins_buf[widx] = Window { at: at_v, by: by_v, width: wd_v }
+                            if i < dims {
+                                w_at[slu][i & 7] = at_v
+                                if wd_v > wmax { wmax = wd_v }
+                            }
+                            widx += odd
+                        }
+                        if i < dims { w_max[i & 7] = wmax }
+                    }
+                }
+
+                let warm_bits: u64 = if idx == 0 { 0 } else { 1 + idx.trailing_zeros() }
+                let parent_slot = if depth > 0 { (depth - 1) & 3 } else { 0 }
+                let save_slot = depth & 3
+                let pw = ws[parent_slot]
+                lattice_build_into(w_at, w_by, w_max, dims, cnt, warm_bits, pw, save_node, mut ws[save_slot], mut ml)
+                let base_high = ml.lat.high
+                let cur_mul: u32 = 1
+                let n1 = ml.lat.n1
+                let n2 = ml.lat.n2
+                let n3 = ml.lat.n3
+                for sl in 0..cnt {
+                    let slu = sl & 7
+                    let dq = (slot_k[slu] - base_k) & 3
+                    let mul = k_inv_pow[dq]
+                    if mul != cur_mul {
+                        for j in 0..8u64 { ml.lat.high[j] = base_high[j] * mul }
+                        cur_mul = mul
+                    }
+                    ml.lat.origin = ml.origins[slu] * mul
+                    if slu > 0 {
+                        ml.lat.g0 = ml.g0s[slu]
+                        for f in 0..n1 { ml.lat.f1[f][0] = ml.f1g[slu][f] }
+                        for f in 0..n2 { ml.lat.f2[f][0] = ml.f2g[slu][f] }
+                        for f in 0..n3 { ml.lat.f3[f][0] = ml.f3g[slu][f] }
+                        ml.lat.gate = ml.gates[slu]
+                    }
+                    let woff = slu * odd
+                    ml.lat.walk_into(s.wins_buf.view_of()[woff..woff + odd], lows[slu], mut cand, mut out)
+                }
+            } else if save_node {
+                ws[depth & 3].valid = false
+            }
+        }
+    }
+}
+
+/// Appends every seed whose low 26 bits are `low26` (an even number) and which has all wanted
+/// draws, each once. Uses the same octet/quad lattice sharing and warm-start tree as `run`.
+@overflow(wrap)
+pub fn Solver.run_low(mut s: Solver, low26: u64, mut out: Vec<u64>) {
+    // Bits 24 and 25 of state.at depend only on low26, so check all even draws once upfront.
+    let sieve_len = s.sieve.len()
+    if sieve_len > 0 {
+        let low32 = low26.to_u32()
+        let base: u32 = 0
+        for i in 0..sieve_len {
+            let sd = s.sieve[i]
+            if sd.new_salt {
+                base = step_u32(step_u32(step_u32(step_u32(low32, sd.salt32), sd.salt32), sd.salt32), 0u32)
+            }
+            let st = step_u32(step_u32(step_u32(base + sd.x32, sd.z32), sd.x32), sd.z32)
+            if (st & sd.mask26) != sd.want26 { return }
+        }
+    }
+    s.solve_lows(low26, true, mut out)
+}
+
+/// Appends every even seed of parts `from` to `to - 1` that has all wanted draws, each once.
+@overflow(wrap)
+pub fn Solver.run(mut s: Solver, from: u64, to: u64, mut out: Vec<u64>) {
+    let off0 = std.simd.u32x16.from_array([0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30])
+    let off1 = std.simd.u32x16.from_array([32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62])
+    let off2 = std.simd.u32x16.from_array([64, 66, 68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88, 90, 92, 94])
+    let off3 = std.simd.u32x16.from_array([96, 98, 100, 102, 104, 106, 108, 110, 112, 114, 116, 118, 120, 122, 124, 126])
+    let zero16 = std.simd.u32x16.splat(0u32)
+    let bit24_mask = std.simd.u32x16.splat(1u32 << 24)
+    let sieve_len = s.sieve.len()
+    let p = from
+
+    // 4-chain u32x16 sieve: 64 parts per iteration to saturate AVX-512 multiply ports.
+    while p + 64 <= to {
+        let alive0: u32 = 0xFFFFu32
+        let alive1: u32 = 0xFFFFu32
+        let alive2: u32 = 0xFFFFu32
+        let alive3: u32 = 0xFFFFu32
+        if sieve_len > 0 {
+            let base_p = std.simd.u32x16.splat((2 * p).to_u32())
+            let low0 = base_p + off0
+            let low1 = base_p + off1
+            let low2 = base_p + off2
+            let low3 = base_p + off3
+            let base0 = zero16
+            let base1 = zero16
+            let base2 = zero16
+            let base3 = zero16
+            for i in 0..sieve_len {
+                let sd = s.sieve[i]
+                if sd.new_salt {
+                    let sv = std.simd.u32x16.splat(sd.salt32)
+                    base0 = step_u32x16(step_u32x16(step_u32x16(step_u32x16(low0, sv), sv), sv), zero16)
+                    base1 = step_u32x16(step_u32x16(step_u32x16(step_u32x16(low1, sv), sv), sv), zero16)
+                    base2 = step_u32x16(step_u32x16(step_u32x16(step_u32x16(low2, sv), sv), sv), zero16)
+                    base3 = step_u32x16(step_u32x16(step_u32x16(step_u32x16(low3, sv), sv), sv), zero16)
+                }
+                let xv = std.simd.u32x16.splat(sd.x32)
+                let zv = std.simd.u32x16.splat(sd.z32)
+                let wv = std.simd.u32x16.splat(sd.want_bit24)
+                let st0 = step_u32x16(step_u32x16(step_u32x16(base0 + xv, zv), xv), zv)
+                let st1 = step_u32x16(step_u32x16(step_u32x16(base1 + xv, zv), xv), zv)
+                let st2 = step_u32x16(step_u32x16(step_u32x16(base2 + xv, zv), xv), zv)
+                let st3 = step_u32x16(step_u32x16(step_u32x16(base3 + xv, zv), xv), zv)
+                alive0 &= std.simd.boolx16.bitmask((st0 & bit24_mask) == wv)
+                alive1 &= std.simd.boolx16.bitmask((st1 & bit24_mask) == wv)
+                alive2 &= std.simd.boolx16.bitmask((st2 & bit24_mask) == wv)
+                alive3 &= std.simd.boolx16.bitmask((st3 & bit24_mask) == wv)
+                if (alive0 | alive1 | alive2 | alive3) == 0 { break }
+            }
+        }
+        let alive_lo = alive0.to_u64() | (alive1.to_u64() << 16)
+        let alive_hi = alive2.to_u64() | (alive3.to_u64() << 16)
+        let alive = alive_lo | (alive_hi << 32)
+        while alive != 0 {
+            let lane = alive.trailing_zeros()
+            alive &= alive - 1
+            s.solve_lows(2 * (p + lane), false, mut out)
+        }
+        p += 64
+    }
+
+    // Tail of fewer than 64 parts (16 at a time).
+    while p < to {
+        let rem = to - p
+        let alive: u32 = if rem >= 16 { 0xFFFFu32 } else { (1u32 << rem.to_u32()) - 1 }
+        if sieve_len > 0 {
+            let low0 = std.simd.u32x16.splat((2 * p).to_u32()) + off0
+            let base = zero16
+            for i in 0..sieve_len {
+                let sd = s.sieve[i]
+                if sd.new_salt {
+                    let sv = std.simd.u32x16.splat(sd.salt32)
+                    base = step_u32x16(step_u32x16(step_u32x16(step_u32x16(low0, sv), sv), sv), zero16)
+                }
+                let xv = std.simd.u32x16.splat(sd.x32)
+                let zv = std.simd.u32x16.splat(sd.z32)
+                let st = step_u32x16(step_u32x16(step_u32x16(base + xv, zv), xv), zv)
+                alive &= std.simd.boolx16.bitmask((st & bit24_mask) == std.simd.u32x16.splat(sd.want_bit24))
+                if alive == 0 { break }
+            }
+        }
+        while alive != 0 {
+            let lane = alive.trailing_zeros().to_u64()
+            alive &= alive - 1
+            s.solve_lows(2 * (p + lane), false, mut out)
+        }
+        p += 16
+    }
+}
+
+/// Appends all seeds with the lower half `low` that lie in all `windows`, each once. For conditions that are
+/// not a plain [[Draw]] but still linear in the upper half. Put the narrowest windows first.
+pub fn list(windows: [Window], low: u64, mut out: Vec<u64>) {
+    let cand: [u32; 2064] = [0; 2064]
+    let _ = lattice(windows[0..std.num.min(windows.len(), DIMS)]).walk_into(windows, low, mut cand, mut out)
+}

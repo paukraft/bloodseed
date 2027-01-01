@@ -1,0 +1,95 @@
+/// How warm the oceans are from 1.13 on: one layer of smooth noise at 1:256.
+namespace bloodseed.sea
+
+/// The noise of one world.
+pub struct Noise {
+    /// Where the noise starts.
+    priv x: f64 = 0.0
+    priv y: f64 = 0.0
+    priv z: f64 = 0.0
+    /// The numbers 0 to 255 in random order.
+    priv mix: [u8; 256] = [0; 256]
+}
+
+/// Java's own random numbers, which only this layer uses.
+@overflow(wrap)
+priv fn next(mut s: u64, bits: u64) -> u64 {
+    s = (s * 0x5deece66d + 11) & 0xffff_ffff_ffff
+    s >> (48 - bits)
+}
+
+priv fn share(mut s: u64) -> f64 {
+    let high = next(mut s, 26) << 27
+    (high + next(mut s, 27)).to_f64() / 9007199254740992.0
+}
+
+/// `Random.nextInt(n)` of Java.
+priv fn below(mut s: u64, n: u64) -> u64 {
+    if n & (n - 1) == 0 { return (n * next(mut s, 31)) >> 31 }
+    while true {
+        let r = next(mut s, 31)
+        if r - r % n + n <= 1 << 31 { return r % n }
+    }
+    0
+}
+
+pub fn Noise.new(seed: u64) -> Noise {
+    let s = (seed ^ 0x5deece66d) & 0xffff_ffff_ffff
+    let n = Noise { x: share(mut s) * 256.0, y: share(mut s) * 256.0, z: share(mut s) * 256.0 }
+    for i in 0..256u64 { n.mix[i] = i.to_u8() }
+    for i in 0..256u64 {
+        let j = i + below(mut s, 256 - i)
+        let old = n.mix[i]
+        n.mix[i] = n.mix[j]
+        n.mix[j] = old
+    }
+    move n
+}
+
+/// Perlin noise at a cell of 256 blocks, from about -1 to 1.
+pub fn Noise.at(n: Noise, x: i64, z: i64) -> f64 {
+    // The noise has three dimensions. The map is a flat cut through it.
+    let (px, py) = (x.to_f64() / 8.0 + n.x, z.to_f64() / 8.0 + n.y)
+    let (ix, iy, iz) = (std.f64.floor(px), std.f64.floor(py), std.f64.floor(n.z))
+    let (dx, dy, dz) = (px - ix, py - iy, n.z - iz)
+    let (tx, ty, tz) = (ease(dx), ease(dy), ease(dz))
+    let layers: [f64; 2] = [0.0; 2]
+    for k in 0..2u64 {
+        let rows: [f64; 2] = [0.0; 2]
+        for j in 0..2u64 {
+            let ends: [f64; 2] = [0.0; 2]
+            for i in 0..2u64 {
+                let a = n.pick(ix.to_i64() + i.to_i64()) + iy.to_i64() + j.to_i64()
+                let h = n.pick(n.pick(a) + iz.to_i64() + k.to_i64())
+                ends[i] = slope(h, dx - i.to_f64(), dy - j.to_f64(), dz - k.to_f64())
+            }
+            rows[j] = blend(tx, ends[0], ends[1])
+        }
+        layers[k] = blend(ty, rows[0], rows[1])
+    }
+    blend(tz, layers[0], layers[1])
+}
+
+priv fn Noise.pick(n: Noise, i: i64) -> i64 { n.mix[(i & 255).to_u64()].to_i64() }
+
+priv fn ease(d: f64) -> f64 { d * d * d * (d * (d * 6.0 - 15.0) + 10.0) }
+
+priv fn blend(t: f64, a: f64, b: f64) -> f64 { a + t * (b - a) }
+
+/// The height above a corner whose slope points in one of twelve directions.
+priv fn slope(h: i64, x: f64, y: f64, z: f64) -> f64 {
+    match h & 15 {
+        0 | 12 => x + y
+        1 | 14 => -x + y
+        2 => x - y
+        3 => -x - y
+        4 => x + z
+        5 => -x + z
+        6 => x - z
+        7 => -x - z
+        8 => y + z
+        9 | 13 => -y + z
+        10 => y - z
+        _ => -y - z
+    }
+}

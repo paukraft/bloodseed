@@ -1,0 +1,67 @@
+/// `bloodseed bench`: the three engines on one core.
+namespace bloodseed.cli
+
+@derive(std.Json)
+struct Speed { name: str, per_second: f64, unit: str }
+
+/// Calls `f` for some seconds. Returns the sum of its results per second in the fastest hundredth of
+/// a second, which other programs on the machine disturb least.
+@inline
+fn rate(seconds: u64, f: |u64| -> f64) -> f64 {
+    let start = std.perf.now_ns()
+    let (best, sum, round): (f64, f64, u64) = (0.0, 0.0, 0)
+    let (since, now) = (start, start)
+    while now - start < seconds * 1000000000 || best == 0.0 {
+        sum += f(round)
+        round += 1
+        now = std.perf.now_ns()
+        if now - since < 10000000 { continue }
+        best = std.f64.max(best, sum * 1.0e9 / (now - since).to_f64())
+        sum = 0.0
+        since = now
+    }
+    best
+}
+
+fn bench(seconds: u64, json: bool) needs { std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    if seconds == 0 { fail Stop { message: "--seconds must be at least 1" } }
+    let speeds: Vec<Speed> = []
+    let seeds: Vec<u64> = []
+    let solver = bloodseed.solve.Solver.new([bloodseed.solve.Draw { salt: 3, x: k, z: 0, n: 25 } for k in 0..4i64])
+    speeds.push(Speed { name: "solver, 4 draws of 1 in 25", unit: "seeds listed", per_second: rate(seconds) { part =>
+        seeds.clear()
+        solver.run(part, part + 1, mut seeds)
+        seeds.len().to_f64()
+    } })
+    solver = bloodseed.solve.Solver.new([bloodseed.solve.Draw { salt: 2, x: k % 4, z: k / 4, n: 5 } for k in 0..12i64])
+    speeds.push(Speed { name: "solver, 12 draws of 1 in 5", unit: "seeds settled", per_second: rate(seconds) { part =>
+        seeds.clear()
+        solver.run(part, part + 1, mut seeds)
+        1099511627776.0
+    } })
+    let strings = bloodseed.sweep.Strings.none(5)
+    let cells = [bloodseed.sweep.Cell { x: k % 5, z: k / 5 } for k in 0..13i64]
+    speeds.push(Speed { name: "sweep, 13 cells", unit: "pictures", per_second: rate(seconds) { place =>
+        seeds.clear()
+        strings.find(cells, 5 * place.to_i64(), 0, mut seeds)
+        33554432.0
+    } })
+    let grid = bloodseed.gen.Grid {}
+    for (game, layer, side) in [("1.6.4", "biome:256", 1u64), ("1.12.2", "biome:256", 1), ("1.6.4", "zoom:64", 64), ("1.12.2", "zoom:64", 64)] {
+        let v = version(game)?
+        let g = bloodseed.gen.Generator.new(v, layer) catch { bloodseed.version.UnknownLayer { message } => fail Stop { message } }
+        speeds.push(Speed { name: "generator, $game $layer, $side x $side cells", unit: "maps", per_second: rate(seconds) { seed =>
+            g.fill(seed, 100, 100, side, side, mut grid)
+            1.0
+        } })
+    }
+    if json {
+        std.sys.Stdio.write_out("${std.json.encode(speeds)}\n")?
+        return
+    }
+    for s in speeds {
+        let line = ""
+        std.text.push_pad_end(mut line, s.name, 46, std.text.Char(32))
+        std.sys.Stdio.write_out("$line${std.text.fmt_f64_sci(s.per_second, 2)} ${s.unit} per second\n")?
+    }
+}

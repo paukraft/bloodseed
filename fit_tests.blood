@@ -1,0 +1,57 @@
+namespace bloodseed.fit
+
+test "the quick score is that of the two zooms cell by cell, and the large map that of the game" {
+    let p = bloodseed.picture.added(40, 30, [(i % 40 > 8 || i / 40 > 20) && i / 40 != 14 for i in 0..1200u64])
+    let g = Goal.new(p, 21.0, 1.0, 1.5, 2.25)
+    let none: [u64; 48] = [0; 48]
+    let place = Place { first: Draws { down: none, right: none, one: none, two: none }, next: Draws { down: none, right: none, one: none, two: none }, kinds: none, ox: 3, oz: 2 }
+    let salts = (bloodseed.rng.layer_salt(1000), bloodseed.rng.layer_salt(1001))
+    let (half, full): (Vec<u8>, Vec<u8>) = ([], [])
+    for n in 0..200u64 {
+        let low = bloodseed.island.scramble(n) & 0x3ff_ffff
+        let (x, z) = (n.to_i64() * 977 - 90000, 55555 - n.to_i64() * 1013)
+        place.first.fill(low, salts.0, x, z, g.nx + PLAY, g.nz + PLAY)
+        place.next.fill(low, salts.1, 2 * x, 2 * z, 2 * (g.nx + PLAY), 2 * (g.nz + PLAY))
+        let salt = bloodseed.rng.start_salt(low, salts.0)
+        let start = bloodseed.rng.step(salt, 0)
+        for j in 0..g.nz + PLAY {
+            place.kinds[j] = 0
+            for i in 0..g.nx + PLAY { if kind(start, salt, x + i.to_i64(), z + j.to_i64()) { place.kinds[j] |= 1 << i } }
+        }
+        let cells: Vec<u8> = []
+        for j in 0..g.nz { for i in 0..g.nx { cells.push(if g.ink[j] >> i & 1 == 0 { 0 } else if place.kinds[j + 2] >> (i + 3) & 1 == 1 { 4 } else { 1 }) } }
+        zoom(cells, g.nx, g.nz, x + 3, z + 2, low, salts.0, mut half)
+        for v in mut half { v = std.num.min(v, 1) }
+        zoom(half, 2 * g.nx - 2, 2 * g.nz - 2, 2 * (x + 3), 2 * (z + 2), low, salts.1, mut full)
+        let sum: f64 = 0.0
+        let w = 4 * g.nx - 6
+        for i in 0..full.len() { if full[i] != 0 {
+            let q: u64 = 0
+            for k in 0..4u64 { q |= (g.planes[k][i / w] >> (i % w) & 1) << k }
+            sum += q.to_f64() / 3.75 - 2.0
+        } }
+        assert std.f64.abs(sum / g.full - place.score(g, g.ink)) < 1.0e-9
+    }
+}
+
+test "the map of a fit is the map of the game, where no river runs" {
+    let p = bloodseed.picture.added(40, 30, [(i % 40 > 8 || i / 40 > 20) && i / 40 != 14 for i in 0..1200u64])
+    let goals = [Goal.new(p, 16.0, 1.0, 1.5, 2.25)]
+    let (hits, _) = bloodseed.islet.search(goals, 9, std.perf.now_ns() + 6000000000, 1000, 8)
+    assert hits.len() > 0
+    let sheet = Sheet.new()
+    let (w, h) = (16 * goals[0].nx - 30, 16 * goals[0].nz - 30)
+    let same: u64 = 0
+    for hit in hits {
+        let g = bloodseed.fine.map(.V1_7, hit.seed, "hills:64", hit.x, hit.z, goals[0].nx, goals[0].nz)?
+        let ink: [u64; 16] = [0; 16]
+        for j in 0..g.h { for i in 0..g.w { if !bloodseed.fine.is_water(g.at(i, j)) { ink[j] |= 1 << i } } }
+        sheet.fill(goals[0], ink, hit.seed & 0x3ff_ffff, hit.x, hit.z)
+        let m = bloodseed.fine.map(.V1_7, hit.seed, "smooth:4", 16 * hit.x, 16 * hit.z, w, h)?
+        let wrong: u64 = 0
+        for j in 24..h - 24 { for i in 24..w - 24 { if (sheet.full[j * w + i] == 0) != bloodseed.fine.is_water(m.at(i, j)) { wrong += 1 } } }
+        if wrong == 0 { same += 1 }
+    }
+    // Rare biomes and islets beside the pattern are not in the fit.
+    assert same * 10 > hits.len() * 7
+}

@@ -1,0 +1,23 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: blood test
+      - run: blood build -o build/bloodseed
+      - name: Compare the maps with the real game
+        run: truth/verify.sh
+      - name: One search
+        run: build/bloodseed find --mushroom 0,0 --land 1,0 --seconds 10

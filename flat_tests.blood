@@ -1,0 +1,30 @@
+namespace bloodseed.flat
+
+test "a curve that grows with the logarithm of time is flat after the time that its slope says" {
+    let c = Curve.new(0.5)
+    let stopped: f64 = 0.0
+    for k in 1..=60u64 {
+        let t = 50.0 * k.to_f64()
+        // Each doubling brings 0.01 of about 0.7, so one more minute brings 0.5 % after some four minutes.
+        c.add(t, [0.6 + 0.01 * std.f64.log2(t), 0.1])
+        if c.is_flat() && stopped == 0.0 { stopped = t }
+    }
+    assert stopped == 0.0 || stopped >= 200.0
+    let d = Curve.new(0.5)
+    for k in 1..=60u64 {
+        let t = 50.0 * k.to_f64()
+        d.add(t, [0.6 + 0.01 * std.f64.log2(t) for _ in 0..20u64])
+        if d.is_flat() { stopped = t; break }
+    }
+    assert stopped >= 200.0 && stopped <= 300.0
+}
+
+test "it never stops without a limit, without finds, or while it is too early to tell" {
+    let (never, empty, early) = (Curve.new(0.0), Curve.new(5.0), Curve.new(5.0))
+    for k in 1..20u64 {
+        never.add(k.to_f64(), [0.5])
+        empty.add(k.to_f64(), [])
+        if k < 4 { early.add(k.to_f64(), [0.5]) }
+        assert !never.is_flat() && !empty.is_flat() && !early.is_flat()
+    }
+}

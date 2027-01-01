@@ -1,0 +1,12 @@
+namespace bloodseed.hunt
+
+fn cells_of(seed: i64, game: str, x: i64, z: i64, id: u16) -> u64 fails { bloodseed.version.UnknownVersion, bloodseed.version.UnknownLayer } {
+    let g = bloodseed.gen.map(bloodseed.version.Version.parse(game)?, seed.to_u64(), "zoom:64", x / 64 - 20, z / 64 - 20, 40, 40)?
+    g.cells.filter { c => c == id }.len()
+}
+
+test "the boats of New Year's Eve 2026 are still there" {
+    // Sand sails and hull at sea, and the first boat made of mushroom islands.
+    assert cells_of(8369744330290590948, "1.0", 7970944, -21294656, bloodseed.gen.DESERT)? > 200
+    assert cells_of(-4470282407891518892, "1.6.4", 19629632, 8210624, bloodseed.gen.MUSHROOM_FIELDS)? > 150
+}

@@ -1,0 +1,253 @@
+/// Whether every continent of Earth is on a map and the oceans between them are open. The score of
+/// `score` hardly notices a missing Australia, but people do.
+namespace bloodseed.parts
+
+/// A continent as boxes of degrees: west, south, east, north. An ocean's box has to be free of land.
+struct Region { name: str, boxes: Vec<(f64, f64, f64, f64)>, ocean: bool }
+
+fn regions() -> Vec<Region> {
+    [
+        Region { name: "north america", boxes: [(-170.0, 15.0, -52.0, 75.0)], ocean: false },
+        Region { name: "south america", boxes: [(-82.0, -56.0, -34.0, 12.0)], ocean: false },
+        Region { name: "africa", boxes: [(-18.0, -35.0, 34.0, 35.0), (34.0, -35.0, 52.0, 12.0)], ocean: false },
+        Region { name: "eurasia", boxes: [(-10.0, 37.0, 180.0, 78.0), (60.0, 8.0, 145.0, 37.0)], ocean: false },
+        Region { name: "australia", boxes: [(112.0, -39.0, 154.0, -11.0)], ocean: false },
+        Region { name: "antarctica", boxes: [(-180.0, -90.0, 180.0, -65.0)], ocean: false },
+        Region { name: "atlantic", boxes: [(-50.0, 5.0, -20.0, 50.0), (-32.0, -50.0, 5.0, 3.0)], ocean: true },
+        Region { name: "indian ocean", boxes: [(55.0, -55.0, 100.0, 3.0)], ocean: true },
+    ]
+}
+
+/// Whether a place lies in a box as in `Region`.
+fn inside(b: (f64, f64, f64, f64), east: f64, north: f64) -> bool { east > b.0 && north > b.1 && east < b.2 && north < b.3 }
+
+/// How much more a place counts for the look of a map than its surface. People know Earth by the shapes of
+/// Africa, South America and Australia, and hardly look at the poles.
+pub fn care(east: f64, north: f64) -> f64 {
+    if north < -62.0 || north > 73.0 { 0.5 } else if inside((105.0, -46.0, 160.0, -8.0), east, north) { 2.5 }
+    else if inside((-90.0, -58.0, -30.0, 14.0), east, north) { 1.8 } else if inside((-22.0, -40.0, 54.0, 36.0), east, north) { 1.5 } else { 1.0 }
+}
+
+/// All regions at one placement, for masks as in `score`.
+pub struct Parts {
+    names: Vec<str>
+    ocean: Vec<bool>
+    /// One mask for each region: Earth's land in a continent, Earth's sea in an ocean.
+    masks: Vec<Vec<u64>>
+    weight: Vec<u64>
+    /// For every cell what land there adds to the land shared with Earth, and to the land of either.
+    shared: Vec<f32>
+    extra: Vec<f32>
+    /// All of Earth's land. These three count with `care`.
+    whole: f64
+    /// For every cell its tile in each of four shifted grids, and for every tile the land it should have and the
+    /// most that can be outside. With `hole` tiles that miss nearly all of it count worse.
+    tile: Vec<u16>
+    land: Vec<f64>
+    room: Vec<f64>
+    hole: f64
+    /// One mask for each piece of the figure, and the rows of a mask.
+    pieces: Vec<Vec<u64>>
+    height: u64
+    /// The land of the figure, empty for Earth.
+    figure: Vec<u64>
+}
+
+/// Cells along a tile, and tiles along a grid.
+const TILE: u64 = 6
+const TILES: u64 = 40
+
+/// The share of a continent that has to be land to count as there.
+const ENOUGH: f64 = 0.6
+
+/// The parts of a map in the window `cx..cx + cw`, `cz..cz + ch` in continent cells.
+pub fn Parts.new(f: bloodseed.figure.Figure, p: bloodseed.earth.Placement, t: bloodseed.score.Target, cx: i64, cz: i64, cw: u64, ch: u64) -> Parts {
+    let out = Parts { names: [], ocean: [], masks: [], weight: t.weight.clone(), shared: Vec.filled(t.words * 64, 0.0), extra: Vec.filled(t.words * 64, 0.0), whole: 0.0, tile: Vec.filled(t.words * 64 * 4, 0), land: Vec.filled(4 * TILES * TILES, 0.0), room: Vec.filled(4 * TILES * TILES, 1.0e-9), hole: f.hole, pieces: [], height: ch * 16, figure: [] }
+    let g = bloodseed.earth.Grid { x: cx * 4096, z: cz * 4096, side: 256, width: cw * 16, height: ch * 16 }
+    let share = f.land_share(p, g)
+    let degrees = 360.0 / (p.scale * bloodseed.earth.CONTINENT)
+    for z in 0..g.height {
+        let north = 90.0 - (g.z - p.z + z.to_i64() * 256 + 128).to_f64() * degrees
+        for x in 0..g.width {
+            let east = (g.x - p.x + x.to_i64() * 256 + 128).to_f64() * degrees - 180.0
+            let word = (x >> 6) * g.height + z
+            if std.f64.abs(east) >= 180.0 || std.f64.abs(north) >= 90.0 { continue }
+            let across = (east + 180.0) / 360.0
+            let (surface, e) = (t.weight[word].to_f64(), share[z * g.width + x])
+            let (missing, outside) = f.weighs(across, (90.0 - north) / 180.0)
+            let at = word * 64 + (x & 63)
+            out.shared[at] = (missing * surface * e).to_f32()
+            out.extra[at] = (outside * surface * (1.0 - e)).to_f32()
+            out.whole += missing * surface * e
+            for k in 0..4u64 {
+                let n = (k * TILES + (z + k / 2 * TILE / 2) / TILE) * TILES + (x + k % 2 * TILE / 2) / TILE
+                out.tile[at * 4 + k] = n.to_u16()
+                out.land[n] += missing * surface * e
+                out.room[n] += outside * surface
+            }
+        }
+    }
+    if !f.globe {
+        out.figure = Vec.filled(t.words, 0)
+        for z in 0..g.height { for x in 0..g.width { if share[z * g.width + x] > 0.0 { out.figure[(x >> 6) * g.height + z] |= 1 << (x & 63) } } }
+    }
+    for rows in f.pieces {
+        let own = bloodseed.figure.share_of(rows, p, g)
+        let mask: Vec<u64> = Vec.filled(t.words, 0)
+        for z in 0..g.height { for x in 0..g.width { if own[z * g.width + x] >= 0.5 { mask[(x >> 6) * g.height + z] |= 1 << (x & 63) } } }
+        out.pieces.push(move mask)
+    }
+    // Only Earth has continents that must not be missing.
+    if !f.globe { return out }
+    for r in regions() {
+        let mask: Vec<u64> = Vec.filled(t.words, 0)
+        for z in 0..g.height {
+            let north = 90.0 - (g.z - p.z + z.to_i64() * 256 + 128).to_f64() * degrees
+            for x in 0..g.width {
+                let east = (g.x - p.x + x.to_i64() * 256 + 128).to_f64() * degrees - 180.0
+                let within = false
+                for b in r.boxes { within = within || inside(b, east, north) }
+                if within && (share[z * g.width + x] >= 0.5) != r.ocean { mask[(x >> 6) * g.height + z] |= 1 << (x & 63) }
+            }
+        }
+        out.names.push(r.name.clone())
+        out.ocean.push(r.ocean)
+        out.masks.push(mask)
+    }
+    move out
+}
+
+/// Like `score`, but places count as people look at them: see `care` and `figure`. One large hole is seen at once,
+/// the same gaps along the coast are not, so tiles count worse the more of them is missing. The same holds outside.
+pub fn Parts.looks(p: Parts, map: [u64]) -> f64 {
+    let n = 4 * TILES * TILES
+    let (hit, out): (Vec<f64>, Vec<f64>) = (Vec.filled(n, 0.0), Vec.filled(n, 0.0))
+    for i in 0..map.len() {
+        let m = map[i]
+        while m != 0 {
+            let at = i * 64 + m.trailing_zeros()
+            m &= m - 1
+            for k in 0..4u64 {
+                let t = p.tile[at * 4 + k].to_u64()
+                hit[t] += p.shared[at].to_f64()
+                out[t] += p.extra[at].to_f64()
+            }
+        }
+    }
+    let (good, more): (f64, f64) = (0.0, 0.0)
+    for t in 0..n {
+        if p.land[t] > 0.0 {
+            let gone = 1.0 - hit[t] / p.land[t]
+            good += hit[t] - p.hole * p.land[t] * gone * gone * gone
+        }
+        let over = out[t] / p.room[t]
+        more += out[t] * (1.0 + p.hole * over * over)
+    }
+    std.num.max(0.0, good / (4.0 * p.whole + more))
+}
+
+/// The share of each region that is as on Earth.
+pub fn Parts.shares(p: Parts, map: [u64]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for k in 0..p.masks.len() {
+        let (here, all): (u64, u64) = (0, 0)
+        for i in 0..map.len() {
+            here += (p.masks[k][i] & map[i]).popcount() * p.weight[i]
+            all += p.masks[k][i].popcount() * p.weight[i]
+        }
+        let land = here.to_f64() / std.num.max(1, all).to_f64()
+        out.push(if p.ocean[k] { 1.0 - land } else { land })
+    }
+    move out
+}
+
+/// One if every continent is there and every ocean is open, else how much of the worst one is.
+pub fn Parts.least(p: Parts, map: [u64]) -> f64 {
+    let least: f64 = 1.0
+    let shares = p.shares(map)
+    for k in 0..shares.len() {
+        // An ocean that is one third land is closed.
+        let v = if p.ocean[k] { 3.0 * shares[k] - 2.0 } else { shares[k] }
+        least = std.num.min(least, v / ENOUGH)
+    }
+    std.num.max(0.0, least)
+}
+
+/// One for a figure that stands alone in the sea, less when its land goes on outside. Somewhat ragged coasts are
+/// free. Other islands do not count here.
+pub fn Parts.alone(p: Parts, map: [u64]) -> f64 {
+    if p.figure.len() == 0 { return 1.0 }
+    let whole: u64 = 0
+    for m in p.figure { whole += m.popcount() }
+    let seen: Vec<u64> = Vec.filled(map.len(), 0)
+    let beyond: u64 = 0
+    for i in 0..map.len() {
+        let open = p.figure[i] & map[i] & ~seen[i]
+        while open != 0 {
+            let island = p.flood(map, i, open & (~open + 1))
+            for j in 0..map.len() {
+                seen[j] |= island[j]
+                beyond += (island[j] & ~p.figure[j]).popcount()
+            }
+            open = p.figure[i] & map[i] & ~seen[i]
+        }
+    }
+    let part = beyond.to_f64() / std.num.max(1, whole).to_f64()
+    1.0 / (1.0 + 5.0 * std.num.max(0.0, part - 0.08))
+}
+
+/// Whether the pieces of the figure are islands of their own. Land that touches at a corner is connected.
+pub fn Parts.apart(p: Parts, map: [u64]) -> bool {
+    if p.pieces.len() < 2 { return true }
+    let taken: Vec<u64> = Vec.filled(map.len(), 0)
+    for k in 0..p.pieces.len() {
+        // The largest island on this piece must not reach land that another piece has already, nor leave half of it out.
+        let seen: Vec<u64> = Vec.filled(map.len(), 0)
+        let (best, most): (Vec<u64>, u64) = ([], 0)
+        let whole: u64 = 0
+        for i in 0..map.len() {
+            whole += p.pieces[k][i].popcount()
+            let open = p.pieces[k][i] & map[i] & ~seen[i]
+            while open != 0 {
+                let island = p.flood(map, i, open & (~open + 1))
+                let n: u64 = 0
+                for j in 0..map.len() {
+                    seen[j] |= island[j]
+                    n += (island[j] & p.pieces[k][j]).popcount()
+                }
+                if n > most { most = n; best = move island }
+                open = p.pieces[k][i] & map[i] & ~seen[i]
+            }
+        }
+        if 2 * most < whole { return false }
+        for j in 0..map.len() {
+            if best[j] & taken[j] != 0 { return false }
+            taken[j] |= best[j]
+        }
+    }
+    true
+}
+
+/// All land connected with the bits `from` of word `at`.
+fn Parts.flood(p: Parts, map: [u64], at: u64, from: u64) -> Vec<u64> {
+    let (h, n) = (p.height, map.len())
+    let out: Vec<u64> = Vec.filled(n, 0)
+    out[at] = from
+    let todo: Vec<u64> = [at]
+    while todo.len() > 0 {
+        let i = todo.pop() ?? 0
+        let row = i % h
+        // Three rows of the word and the edges of the words beside it.
+        for r in row.saturating_sub(1)..std.num.min(h, row + 2) {
+            for side in 0..3u64 {
+                if (side == 0 && i < h) || (side == 2 && i + h >= n) { continue }
+                let j = i - row + r + side * h - h
+                let m = out[i]
+                let reach = if side == 0 { m << 63 } else if side == 2 { m >> 63 } else { m | m << 1 | m >> 1 }
+                let more = reach & map[j] & ~out[j]
+                if more != 0 { out[j] |= more; todo.push(j) }
+            }
+        }
+    }
+    move out
+}

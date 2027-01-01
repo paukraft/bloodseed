@@ -1,0 +1,10 @@
+9 Boat machines of type large, one round each, 01 January 2027, 12:25 UTC
+bloodseed and benchmark sources: sha256 80871a801a79882e
+      9 openjdk version "11.0.33.1" 2026-11-17
+      9 Model name:                              AMD EPYC
+      9 Model:                                   68
+      9 Linux 7.0.0-44-generic
+      9 gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+      9 CPU(s):                                  8
+      8 L3 cache:                                32 MiB (1 instance)
+      1 L3 cache:                                96 MiB (1 instance)

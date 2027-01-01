@@ -1,0 +1,89 @@
+/// How much a world looks like Earth: the land they share divided by the land of either, measured
+/// in true surface area (intersection over union). 1 is a perfect copy, 0 has nothing in common.
+///
+/// A flat map draws the poles far too large, so every row counts with the area it has on the
+/// globe. A cell at 1:256 is only partly land on Earth, so Earth's side of the comparison is a
+/// share in fifteenths. That keeps scores of maps with different scales comparable.
+///
+/// Masks have the layout of `land.Land.to_256`: `z` counts rows, `x` columns, and the cell is bit
+/// `x % 64` of word `(x / 64) * rows + z`.
+namespace bloodseed.score
+
+/// Blocks per cell.
+const SIDE: i64 = 256
+const PER_CONTINENT: u64 = 16
+/// Earth's land share is stored in this many steps, which fit in `PLANES` bits.
+const STEPS: u64 = 15
+const PLANES: u64 = 4
+/// Weight of the whole globe. All sums stay below `STEPS` times this.
+const GLOBE: f64 = 1099511627776.0
+
+/// Earth at one placement, ready to be compared with land masks of one window.
+pub struct Target {
+    /// Words per mask.
+    priv words: u64
+    /// Earth's land share, one mask per binary digit, the lowest first.
+    priv earth: Vec<u64>
+    /// The cells of the map.
+    priv inside: Vec<u64>
+    /// Surface of one cell, for every word of a mask.
+    priv weight: Vec<u64>
+    /// Surface of Earth's land in `STEPS` parts.
+    priv land: u64
+    /// How often land outside of the figure counts.
+    priv outside: u64
+}
+
+/// The target for masks of the window `cx..cx + cw`, `cz..cz + ch` in continent cells. The map
+/// must lie in it and fit the cells: `p.x` and `p.z` are multiples of 256, `p.scale` of 1/8.
+pub fn Target.new(f: bloodseed.figure.Figure, p: bloodseed.earth.Placement, cx: i64, cz: i64, cw: u64, ch: u64) -> Target
+    requires p.x % SIDE == 0 && p.z % SIDE == 0
+{
+    let block = PER_CONTINENT.to_i64() * SIDE
+    let g = bloodseed.earth.Grid { x: cx * block, z: cz * block, side: SIDE, width: cw * PER_CONTINENT, height: ch * PER_CONTINENT }
+    let share = f.land_share(p, g)
+    let across = p.scale * PER_CONTINENT.to_f64()
+    let words = ((g.width + 63) >> 6) * g.height
+    let t = Target { words, earth: Vec.filled(words * PLANES, 0), inside: Vec.filled(words, 0), weight: Vec.filled(words, 0), land: 0, outside: f.outside }
+    for i in 0..words {
+        let top = g.z + (i % g.height).to_i64() * SIDE
+        let north = f.surface_north(p, top)
+        t.weight[i] = ((f.surface_north(p, top + SIDE) - north) / across * GLOBE + 0.5).to_u64()
+    }
+    for z in 0..g.height {
+        for x in 0..g.width {
+            let (at, bit) = ((x >> 6) * g.height + z, x & 63)
+            let east = g.x + x.to_i64() * SIDE - p.x
+            let middle = (east + SIDE / 2).to_f64() / (across * SIDE.to_f64())
+            if t.weight[at] == 0 || middle < f.left || middle > f.right { continue }
+            t.inside[at] |= 1 << bit
+            let steps = (share[z * g.width + x] * STEPS.to_f64() + 0.5).to_u64()
+            for k in 0..PLANES { t.earth[k * words + at] |= ((steps >> k) & 1) << bit }
+            t.land += steps * t.weight[at]
+        }
+    }
+    t
+}
+
+/// The score of a land mask, 0 to 1.
+@inline @overflow(wrap)
+pub fn Target.score(t: Target, mask: [u64]) -> f64 requires mask.len() == t.words {
+    let both = std.simd.u64x8.splat(0)
+    let land = std.simd.u64x8.splat(0)
+    let i: u64 = 0
+    while i < t.words {
+        let m = std.simd.u64x8.load_slice(mask, i)
+        let steps = std.simd.u64x8.splat(0)
+        for k in 0..PLANES {
+            let e = std.simd.u64x8.load_slice(t.earth, k * t.words + i)
+            steps = steps + (std.simd.u64x8.popcount(m & e) << std.simd.u64x8.splat(k))
+        }
+        let w = std.simd.u64x8.load_slice(t.weight, i)
+        both = both + steps * w
+        land = land + std.simd.u64x8.popcount(m & std.simd.u64x8.load_slice(t.inside, i)) * w
+        i += 8
+    }
+    let common = std.simd.u64x8.reduce_add(both)
+    let either = t.land + t.outside * (STEPS * std.simd.u64x8.reduce_add(land) - common)
+    common.to_f64() / either.to_f64()
+}

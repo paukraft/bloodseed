@@ -1,0 +1,413 @@
+/// Fits a pattern of islets to a picture for one seed's own coasts.
+///
+/// The low 26 seed bits and the place decide how every cell of 64 blocks grows into a coast, before any land is
+/// there. So many places are tried, the pattern is changed until its coast follows the picture, and only the
+/// best of them are worth solving for the upper seed bits.
+namespace bloodseed.fit
+
+/// Most rows of a pattern, and of the region that a place offers.
+const ROWS: u64 = 16
+const REGION: u64 = 24
+/// The pattern can lie at so many cells of a place, in both directions.
+const PLAY: u64 = 7
+/// What land counts outside of the figure and in its gaps, where land inside counts one.
+const OUTSIDE: f64 = 1.0
+const GAP: f64 = 2.0
+/// The most that land of a small piece counts.
+const MOST: f64 = 2.0
+/// Half the width of the neighbourhood that tells narrow parts, as a part of the picture's width.
+const NEAR: f64 = 0.08
+/// How many of the places are worth changing the pattern, and how many of these are worth the map of the player: one
+/// in so many.
+const TUNED: f64 = 60.0
+const DRAWN: f64 = 40.0
+/// With so many cells nearly every pattern has a seed. Each one more makes it nine times rarer, and costs so much of
+/// the score.
+const FREE: u64 = 12
+const PRICE: f64 = 0.012
+/// What a cell has to bring to the score in any case.
+const LITTLE: f64 = 0.003
+
+/// A picture at one size and position, and the pattern to start from.
+pub struct Goal {
+    pub nx: u64
+    pub nz: u64
+    /// The picture's box in cells of 16 blocks, as in `bloodseed.ink.Plan`.
+    pub box: bloodseed.match.Fit
+    ink: [u64; 16]
+    /// What land counts, for every cell of 16 blocks: four bits of `3.75 * (value + 2)`.
+    planes: [[u64; 64]; 4]
+    full: f64
+    /// The same for cells of 4 blocks as plain values, then the pieces of the figure there.
+    fine: Vec<f32>
+    fine_full: f64
+    parts: Vec<Vec<f32>>
+}
+
+/// A pattern whose coast follows the picture.
+pub struct Found {
+    pub goal: u64
+    pub low: u64
+    pub x: i64
+    pub z: i64
+    pub ink: [u64; 16]
+    pub cells: u64
+    /// How well the map of the player shows the picture, at most one, and that less the price of the cells.
+    pub rank: f64
+    pub worth: f64
+}
+
+pub fn Found.has(f: Found, i: u64, j: u64) -> bool { f.ink[j] >> i & 1 == 1 }
+
+/// Whether a cell or one that touches it, also at a corner, is land.
+pub fn Found.near(f: Found, i: u64, j: u64) -> bool {
+    let rows = f.ink[j] | f.ink[std.num.max(j, 1) - 1] | f.ink[std.num.min(j, 14) + 1]
+    (rows << 1) >> i & 7 != 0
+}
+
+/// The value of land in every cell of a map, and the most that a map can reach. Each piece of the figure counts the
+/// same as a whole, or a small sail would hardly matter beside a large hull, and narrow parts such as its tip count more,
+/// since they make the shape. The gaps come last in `pieces`.
+fn values(p: bloodseed.picture.Picture, pieces: [bloodseed.picture.Picture], b: bloodseed.match.Fit, w: u64, h: u64) -> (Vec<f32>, f64) {
+    let shares = [bloodseed.ink.spread(p, b.x, b.z, b.w, b.h, w, h) for p in pieces]
+    let n = pieces.len() - 1
+    let areas = [s.fold(0.0f64) { (a: f64, v: f32) -> f64 => a + v.to_f64() } for s in shares]
+    let all: f64 = 0.0
+    for k in 0..n { all += areas[k] }
+    let (out, full): (Vec<f32>, f64) = ([], 0.0)
+    for i in 0..w * h {
+        let (inside, worth): (f64, f64) = (0.0, 0.0)
+        // How much of the neighbourhood is land.
+        let (mx, my) = (((i % w).to_f64() + 0.5 - b.x) / b.w, ((i / w).to_f64() + 0.5 - b.z) / b.h)
+        let (rx, ry) = (NEAR, NEAR * b.w / b.h)
+        let care = std.num.clamp(1.0 + 2.0 * (0.5 - p.share(mx - rx, my - ry, mx + rx, my + ry)), 1.0, 1.7)
+        for k in 0..n {
+            let s = shares[k][i].to_f64()
+            inside += s
+            worth += s * std.num.clamp(care * all / n.to_f64() / areas[k], 0.5, MOST)
+        }
+        let v = std.num.max(-GAP, worth - (1.0 - inside) * OUTSIDE - shares[n][i].to_f64() * (GAP - OUTSIDE))
+        full += std.num.max(0.0, v)
+        out.push(v.to_f32())
+    }
+    (out, full)
+}
+
+/// The picture `w` cells of 16 blocks wide, with its box (`dx`, `dz`) of them into the pattern.
+pub fn Goal.new(p: bloodseed.picture.Picture, w: f64, stretch: f64, dx: f64, dz: f64) -> Goal {
+    let h = stretch * w * p.h.to_f64() / p.w.to_f64()
+    let box = bloodseed.match.Fit { x: 4.0 + dx, z: 4.0 + dz, w, h }
+    let nx = std.f64.ceil((box.x + w) / 4.0).to_u64() + 2
+    let nz = std.f64.ceil((box.z + h) / 4.0).to_u64() + 2
+    let pieces = bloodseed.ink.pieces(p)
+    let ink: [u64; 16] = [0; 16]
+    for j in 1..nz - 1 { for i in 1..nx - 1 {
+        let (x0, y0) = ((4.0 * i.to_f64() - 1.5 - box.x) / w, (4.0 * j.to_f64() - 1.5 - box.z) / h)
+        if p.share(x0, y0, x0 + 4.0 / w, y0 + 4.0 / h) > 0.5 { ink[j] |= 1 << i }
+    } }
+    let (fw, fh) = (4 * nx - 6, 4 * nz - 6)
+    let (coarse, full) = values(p, pieces, box, fw, fh)
+    let planes: [[u64; 64]; 4] = [[0; 64]; 4]
+    for j in 0..fh { for i in 0..fw {
+        let q = std.f64.round(3.75 * (coarse[j * fw + i].to_f64() + 2.0)).to_u64()
+        for k in 0..4u64 { if q >> k & 1 == 1 { planes[k][j] |= 1 << i } }
+    } }
+    let near = nearer(box)
+    let (mw, mh) = (16 * nx - 30, 16 * nz - 30)
+    let (fine, fine_full) = values(p, pieces, near, mw, mh)
+    let parts = [bloodseed.ink.spread(pieces[k], near.x, near.z, near.w, near.h, mw, mh) for k in 0..pieces.len() - 1]
+    Goal { nx, nz, box, ink, planes, full, fine, fine_full, parts }
+}
+
+/// A box of cells of 16 blocks in cells of 4. A zoom moves all shapes by half of its cells to the north west, two
+/// zooms by one and a half.
+pub fn nearer(b: bloodseed.match.Fit) -> bloodseed.match.Fit {
+    bloodseed.match.Fit { x: 4.0 * b.x - 1.5, z: 4.0 * b.z - 1.5, w: 4.0 * b.w, h: 4.0 * b.h }
+}
+
+/// What one zoom draws for a region: a bit per cell of the map before it.
+struct Draws { down: [u64; 48], right: [u64; 48], one: [u64; 48], two: [u64; 48] }
+
+const COUNT: [u32; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+@inline(always) @overflow(wrap)
+fn step(s: simd<u32, 16>, salt: simd<u32, 16>) -> simd<u32, 16> {
+    s * (s * std.simd.u32x16.splat(bloodseed.rng.A.to_u32()) + std.simd.u32x16.splat(bloodseed.rng.B.to_u32())) + salt
+}
+
+@inline(always)
+fn bits(s: simd<u32, 16>, n: u32) -> u64 {
+    let one = std.simd.u32x16.splat(1 << n)
+    ((s & one) == one).bitmask().to_u64()
+}
+
+/// The draws for the cells from (`x`, `z`) on.
+@overflow(wrap)
+fn Draws.fill(mut d: Draws, low: u64, layer: u64, x: i64, z: i64, w: u64, h: u64) requires w <= 64 && h <= 48 {
+    let salt = bloodseed.rng.start_salt(low, layer)
+    let start = bloodseed.rng.step(salt, 0).to_u32()
+    let (salts, twos) = (std.simd.u32x16.splat(salt.to_u32()), std.simd.u32x16.splat(2))
+    for j in 0..h {
+        let zs = std.simd.u32x16.splat((2 * (z + j.to_i64())).to_u32())
+        let (down, right, one, two): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        for b in 0..(w + 15) / 16 {
+            let xs = (std.simd.u32x16.from_array(COUNT) + std.simd.u32x16.splat((x + (16 * b).to_i64()).to_u32())) * twos
+            let s = step(step(step(xs + std.simd.u32x16.splat(start), zs), xs), zs)
+            let t = step(s, salts)
+            let u = step(t, salts)
+            down |= bits(s, 24) << (16 * b)
+            right |= bits(t, 24) << (16 * b)
+            one |= bits(u, 24) << (16 * b)
+            two |= bits(u, 25) << (16 * b)
+        }
+        d.down[j] = down
+        d.right[j] = right
+        d.one[j] = one
+        d.two[j] = two
+    }
+}
+
+/// Moves bit `i` to bit `2 * i`.
+@inline(always)
+fn spread(v: u64) -> u64 {
+    let x = v & 0xffff_ffff
+    x = (x | x << 16) & 0x0000_ffff_0000_ffff
+    x = (x | x << 8) & 0x00ff_00ff_00ff_00ff
+    x = (x | x << 4) & 0x0f0f_0f0f_0f0f_0f0f
+    x = (x | x << 2) & 0x3333_3333_3333_3333
+    (x | x << 1) & 0x5555_5555_5555_5555
+}
+
+/// The two rows that a zoom makes of the rows `a` and `d`. Of two cells of land only the same kind wins.
+@inline(always)
+fn grow(a: u64, d: u64, ka: u64, kd: u64, down: u64, right: u64, one: u64, two: u64, mask: u64) -> (u64, u64) {
+    let (r, c, kr, kc) = (a >> 1, d >> 1, ka >> 1, kd >> 1)
+    let most = (a & r & (d | c)) | (d & c & (a | r))
+    let pick = (~one & ~two & a) | (one & ~two & r) | (~one & two & d) | (one & two & c)
+    let pair = (a & r) | (a & d) | (a & c) | (r & d) | (r & c) | (d & c)
+    let mixed = ((a & ka) | (r & kr) | (d & kd) | (c & kc)) & ((a & ~ka) | (r & ~kr) | (d & ~kd) | (c & ~kc))
+    let corner = most | (pair & pick & ~mixed)
+    let east = (right & r) | (~right & a)
+    let south = (down & d) | (~down & a)
+    (spread(a & mask) | spread(east & mask) << 1, spread(south & mask) | spread(corner & mask) << 1)
+}
+
+/// The draws of one place, for both zooms, and the kind of land in every cell.
+struct Place { first: Draws, next: Draws, kinds: [u64; 48], ox: u64, oz: u64 }
+
+/// How well a pattern shows the picture in cells of 16 blocks, at most one.
+fn Place.score(p: Place, g: Goal, ink: [u64; 16]) -> f64 {
+    let half: [u64; 32] = [0; 32]
+    let (ox, oz) = (p.ox, p.oz)
+    let mask = (1u64 << (g.nx - 1)) - 1
+    for j in 0..g.nz - 1 {
+        if ink[j] | ink[j + 1] == 0 { continue }
+        let at = oz + j
+        let (up, lo) = grow(ink[j], ink[j + 1], p.kinds[at] >> ox, p.kinds[at + 1] >> ox, p.first.down[at] >> ox, p.first.right[at] >> ox, p.first.one[at] >> ox, p.first.two[at] >> ox, mask)
+        half[2 * j] = up
+        half[2 * j + 1] = lo
+    }
+    let wide = (1u64 << (2 * g.nx - 3)) - 1
+    let (sum, land): (u64, u64) = (0, 0)
+    for j in 0..2 * g.nz - 3 {
+        if half[j] | half[j + 1] == 0 { continue }
+        let (at, by) = (2 * oz + j, 2 * ox)
+        let (up, lo) = grow(half[j], half[j + 1], 0, 0, p.next.down[at] >> by, p.next.right[at] >> by, p.next.one[at] >> by, p.next.two[at] >> by, wide)
+        land += up.popcount() + lo.popcount()
+        for k in 0..4u64 { sum += ((g.planes[k][2 * j] & up).popcount() + (g.planes[k][2 * j + 1] & lo).popcount()) << k }
+    }
+    (sum.to_f64() / 3.75 - 2.0 * land.to_f64()) / g.full
+}
+
+fn cells(ink: [u64; 16]) -> u64 {
+    let n: u64 = 0
+    for r in ink { n += r.popcount() }
+    n
+}
+
+fn price(cells: u64) -> f64 { LITTLE * cells.to_f64() + PRICE * cells.saturating_sub(FREE).to_f64() }
+
+/// Flips cells at the edge of the pattern while that is worth it.
+fn Place.tune(p: Place, g: Goal, mut ink: [u64; 16], most: u64) -> f64 {
+    let best = p.score(g, ink)
+    let used = cells(ink)
+    let better = true
+    while better {
+        better = false
+        for j in 1..g.nz - 1 { for i in 1..g.nx - 1 {
+            let v = ink[j] >> i & 1
+            let all = (ink[j - 1] & ink[j + 1] & ink[j] >> 1 & ink[j] << 1) >> i & 1
+            let any = (ink[j - 1] | ink[j + 1] | ink[j] >> 1 | ink[j] << 1) >> i & 1
+            if v == 1 && all == 1 || v == 0 && any == 0 { continue }
+            ink[j] ^= 1 << i
+            let s = p.score(g, ink)
+            let now = if v == 1 { used - 1 } else { used + 1 }
+            let worth = now <= most && s - price(now) > best - price(used) || now > most && now < used
+            if worth {
+                best = s
+                used = now
+                better = true
+            } else { ink[j] ^= 1 << i }
+        } }
+    }
+    best
+}
+
+/// Working memory for the map a player walks on.
+pub struct Sheet { cells: Vec<u8>, a: Vec<u8>, b: Vec<u8>, pub full: Vec<u8> }
+
+pub fn Sheet.new() -> Sheet { Sheet { cells: [], a: [], b: [], full: [] } }
+
+const BEACH: u8 = 16
+
+/// Makes the map of 4 blocks that the pattern becomes: zero is sea. It has `16 * nx - 30` columns and no rivers.
+@overflow(wrap)
+pub fn Sheet.fill(mut s: Sheet, g: Goal, ink: [u64; 16], low: u64, x: i64, z: i64) {
+    let layer = [bloodseed.rng.layer_salt(k) for k in 1000..1004u64]
+    let salt = bloodseed.rng.start_salt(low, layer[0])
+    let start = bloodseed.rng.step(salt, 0)
+    s.cells.clear()
+    for j in 0..g.nz { for i in 0..g.nx {
+        if ink[j] >> i & 1 == 0 { s.cells.push(0); continue }
+        s.cells.push(if kind(start, salt, x + i.to_i64(), z + j.to_i64()) { 4 } else { 1 })
+    } }
+    let (w, h) = (g.nx, g.nz)
+    zoom(s.cells, w, h, x, z, low, layer[0], mut s.a)
+    w = 2 * w - 2; h = 2 * h - 2
+    zoom(s.a, w, h, 2 * x, 2 * z, low, layer[1], mut s.b)
+    w = 2 * w - 2; h = 2 * h - 2
+    s.a.clear()
+    for v in s.b { s.a.push(v) }
+    for j in 1..h - 1 { for i in 1..w - 1 {
+        let at = j * w + i
+        if s.b[at] != 0 && (s.b[at - 1] == 0 || s.b[at + 1] == 0 || s.b[at - w] == 0 || s.b[at + w] == 0) { s.a[at] = BEACH }
+    } }
+    zoom(s.a, w, h, 4 * x, 4 * z, low, layer[2], mut s.b)
+    w = 2 * w - 2; h = 2 * h - 2
+    zoom(s.b, w, h, 8 * x, 8 * z, low, layer[3], mut s.a)
+    w = 2 * w - 2; h = 2 * h - 2
+    s.full.clear()
+    for v in s.a { s.full.push(v) }
+    for j in 1..h - 1 { for i in 1..w - 1 {
+        let at = j * w + i
+        let (n, e, o, t) = (s.a[at - w], s.a[at + 1], s.a[at + w], s.a[at - 1])
+        if t == e && n == o {
+            if t != n { s.full[at] = if bloodseed.rng.cell(start, 16 * x + i.to_i64(), 16 * z + j.to_i64()) >> 24 & 1 == 0 { t } else { n } } else { s.full[at] = t }
+        } else if t == e { s.full[at] = t } else if n == o { s.full[at] = n }
+    } }
+}
+
+/// Whether an islet is forest, not plains.
+@inline(always) @overflow(wrap)
+fn kind(start: u64, salt: u64, x: i64, z: i64) -> bool {
+    bloodseed.rng.step(bloodseed.rng.step(bloodseed.rng.cell(start, x, z), salt), salt) >> 24 & 1 == 1
+}
+
+/// How well a map of `16 * nx - 30` columns shows the picture: what land counts, times how much of each piece is one
+/// island and how much of the least complete piece is there, halved when all pieces are one. Zero is sea.
+pub fn Goal.rank(g: Goal, full: [u8]) -> f64 {
+    let w = 16 * g.nx - 30
+    let sum: f64 = 0.0
+    for i in 0..full.len() { if full[i] != 0 { sum += g.fine[i].to_f64() } }
+    if sum <= 0.0 { return 0.0 }
+    let (own, whole, least) = bloodseed.ink.islands(g.parts, full, w)
+    let n = g.parts.len()
+    let apart = if n < 2 { 1.0 } else { 0.5 + 0.5 * (std.num.max(1, own) - 1).to_f64() / (n - 1).to_f64() }
+    sum / g.fine_full * apart * whole * std.f64.sqrt(least)
+}
+
+/// What a search learns about its goals and keeps from call to call.
+pub struct Gates { next: u64, first: Vec<f64>, drawn: f64, sheet: Sheet }
+
+/// `id` sets where a search starts, so that no two look at the same places.
+pub fn Gates.new(goals: u64, id: u64) -> Gates { Gates { next: id << 32, first: Vec.filled(goals, 0.3), drawn: 0.3, sheet: Sheet.new() } }
+
+/// Searches low seed bits and places up to `reach` cells of 256 blocks from the origin until `until`, with patterns of
+/// up to `most` cells, and adds what it finds. Returns the number of pictures it looked at.
+@overflow(wrap)
+pub fn search(goals: [Goal], mut m: Gates, until: u64, reach: u64, most: u64, mut out: Vec<Found>) -> u64 {
+    let salts = (bloodseed.rng.layer_salt(1000), bloodseed.rng.layer_salt(1001))
+    let island = bloodseed.rng.layer_salt(2)
+    let none: [u64; 48] = [0; 48]
+    let p = Place { first: Draws { down: none, right: none, one: none, two: none }, next: Draws { down: none, right: none, one: none, two: none }, kinds: none, ox: 0, oz: 0 }
+    let (nx, nz): (u64, u64) = (0, 0)
+    for g in goals { nx = std.num.max(nx, g.nx); nz = std.num.max(nz, g.nz) }
+    let (wide, high) = (nx + PLAY, nz + PLAY)
+    let far = std.num.max(reach / 4, 1)
+    let tried: u64 = 0
+    while std.perf.now_ns() < until {
+        let r = bloodseed.island.scramble(m.next)
+        m.next += 1
+        let low = r & 0x3ff_fffe
+        // Open sea stays sea at 1:1024 when its draw from two is one, which the low bits decide.
+        let sea = bloodseed.rng.step(bloodseed.rng.start_salt(low, island), 0)
+        let (sx, sz): (i64, i64) = (0, 0)
+        // Some low bits have no open sea at all.
+        let found = false
+        for _ in 0..8192u64 {
+            r = bloodseed.island.scramble(r)
+            sx = ((r & 0xffff_ffff) % (2 * far)).to_i64() - far.to_i64()
+            sz = ((r >> 32) % (2 * far)).to_i64() - far.to_i64()
+            if for c in [4i64, 0, 1, 2, 3, 5, 6, 7, 8] { if bloodseed.rng.cell(sea, sx + c % 3 - 1, sz + c / 3 - 1) >> 24 & 1 == 0 { break false } } else { true } { found = true; break }
+        }
+        if !found { continue }
+        let (x, z) = (16 * sx - (nx / 2).to_i64() - 3, 16 * sz - (nz / 2).to_i64() - 3)
+        p.first.fill(low, salts.0, x, z, wide, high)
+        p.next.fill(low, salts.1, 2 * x, 2 * z, 2 * wide, 2 * high)
+        let salt = bloodseed.rng.start_salt(low, salts.0)
+        let start = bloodseed.rng.step(salt, 0)
+        for j in 0..high {
+            let row: u64 = 0
+            for i in 0..wide { if kind(start, salt, x + i.to_i64(), z + j.to_i64()) { row |= 1 << i } }
+            p.kinds[j] = row
+        }
+        for oz in 0..PLAY { for ox in 0..PLAY {
+            p.ox = ox
+            p.oz = oz
+            for k in 0..goals.len() {
+                tried += 1
+                let first = p.score(goals[k], goals[k].ink)
+                if first < m.first[k] { m.first[k] -= 0.0002; continue }
+                m.first[k] += 0.0002 * TUNED
+                let ink = goals[k].ink
+                let score = p.tune(goals[k], mut ink, most)
+                let n = cells(ink)
+                if score - price(n) < m.drawn { m.drawn -= 0.0002; continue }
+                m.drawn += 0.0002 * DRAWN
+                let (ax, az) = (x + ox.to_i64(), z + oz.to_i64())
+                m.sheet.fill(goals[k], ink, low, ax, az)
+                let rank = goals[k].rank(m.sheet.full)
+                out.push(Found { goal: k, low, x: ax, z: az, ink, cells: n, rank, worth: rank - price(n) })
+            }
+        } }
+    }
+    tried
+}
+
+/// One zoom of a map of 0 (deep ocean), 1 (plains) and 4 (forest).
+@overflow(wrap)
+fn zoom(from: [u8], w: u64, h: u64, x: i64, z: i64, low: u64, layer: u64, mut out: Vec<u8>) {
+    let wide = 2 * (w - 1)
+    out.clear()
+    for _i in 0..wide * 2 * (h - 1) { out.push(0) }
+    let salt = bloodseed.rng.start_salt(low, layer)
+    let start = bloodseed.rng.step(salt, 0)
+    for j in 0..h - 1 { for i in 0..w - 1 {
+        let (a, r) = (from[j * w + i], from[j * w + i + 1])
+        let (d, c) = (from[(j + 1) * w + i], from[(j + 1) * w + i + 1])
+        if a + r + d + c == 0 { continue }
+        let at = 2 * j * wide + 2 * i
+        let s = bloodseed.rng.cell(start, 2 * (x + i.to_i64()), 2 * (z + j.to_i64()))
+        let t = bloodseed.rng.step(s, salt)
+        out[at] = a
+        out[at + wide] = if s >> 24 & 1 == 1 { d } else { a }
+        out[at + 1] = if t >> 24 & 1 == 1 { r } else { a }
+        let (na, nr, nd) = (same(a, r) + same(a, d) + same(a, c), same(r, d) + same(r, c), same(d, c))
+        out[at + wide + 1] = if na > nr && na > nd { a } else if nr > na { r } else if nd > na { d } else {
+            match bloodseed.rng.step(t, salt) >> 24 & 3 { 0 => a, 1 => r, 2 => d, _ => c }
+        }
+    } }
+}
+
+@inline
+fn same(a: u8, b: u8) -> u64 { if a == b { 1 } else { 0 } }

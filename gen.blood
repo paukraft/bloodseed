@@ -1,0 +1,2311 @@
+/// The exact biome layers of Minecraft Beta 1.8 to 1.17, down to 1:64.
+///
+/// `map` makes one rectangle of one layer. `Generator` does the same again and again without
+/// allocating. `bloodseed.version` says which layers a version has.
+///
+/// The rules at the end of the file work on eight cells at once and have no branches. Zooms work
+/// on sixteen.
+namespace bloodseed.gen
+
+/// A rectangle of cells, row by row from north (-z) to south.
+pub struct Grid {
+    /// The west edge, in cells of the layer's scale.
+    pub x: i64 = 0
+    /// The north edge.
+    pub z: i64 = 0
+    /// Cells per row.
+    pub w: u64 = 0
+    /// Rows.
+    pub h: u64 = 0
+    /// `w * h` values: biome ids from `biome:256` on, land or climate codes below that.
+    pub cells: Vec<u16> = []
+}
+
+/// The value at column `i` and row `j` of the rectangle.
+pub fn Grid.at(g: Grid, i: u64, j: u64) -> u16 { g.cells[j * g.w + i] }
+
+/// The rectangle at (`x`, `z`) of a layer named as in `Version.layer_names`, such as `biome:256`.
+pub fn map(v: bloodseed.version.Version, seed: u64, layer: str, x: i64, z: i64, w: u64, h: u64) -> Grid
+    fails { bloodseed.version.UnknownLayer } {
+    let g = Generator.new(v, layer)?
+    let out = Grid {}
+    g.fill(seed, x, z, w, h, mut out)
+    move out
+}
+
+/// Makes one layer again and again. It allocates only for a rectangle larger than those before.
+pub struct Generator {
+    priv version: bloodseed.version.Version
+    /// The op of each layer up to the wanted one (at most 24).
+    priv ops: [bloodseed.version.Op; 24]
+    /// Number of layers to run.
+    priv n_layers: u64
+    /// Area expansion kind per layer: 0 = same, 1 = 1-cell border, 2 = 2x zoom.
+    priv plan_kind: [u8; 24]
+    /// The rectangle each layer fills.
+    priv areas: [Area; 24] = [Area { x: 0, z: 0, w: 0, h: 0 }; 24]
+    /// The cells of the layer below, and of the layer being made.
+    priv below: Vec<u16> = []
+    priv made: Vec<u16> = []
+    /// Per-column `p` and `q` precomputed by `start_columns`.
+    priv col_p: Vec<u64> = []
+    priv col_q: Vec<u64> = []
+    /// Precomputed `A * layer_salt` for up to 24 layers, packed into three 8-lane vectors.
+    priv layer_salts: [simd<u64, 8>; 3]
+    /// Number of 8-lane salt batches needed for `layers`.
+    priv salt_batches: u64
+    /// Bit `l` is set when layer `l` is `LandOld` or `Land` with binary `{0, 1}` input.
+    priv binary_mask: u32
+    /// Largest width and height buffers have been sized for.
+    priv cap_w: u64 = 0
+    priv cap_h: u64 = 0
+    /// Cached `A * start_salt` and `A * step(salt, 0)` per layer for `last_seed`.
+    priv salts: [u64; 24] = [0; 24]
+    priv starts: [u64; 24] = [0; 24]
+    priv has_seed: bool = false
+    priv last_seed: u64 = 0
+}
+
+/// A generator for one named layer.
+@overflow(wrap)
+pub fn Generator.new(v: bloodseed.version.Version, layer: str) -> Generator
+    fails { bloodseed.version.UnknownLayer } {
+    let layers = v.layers()
+    layers.truncate(v.find_layer(layer)? + 1)
+    let n_layers = layers.len()
+    let ops: [bloodseed.version.Op; 24] = [.Continent; 24]
+    let plan_kind: [u8; 24] = [0; 24]
+    let raw: [u64; 24] = [0; 24]
+    let binary_mask: u32 = 0
+    let binary = true
+    for i in 0..n_layers {
+        let op = layers[i].op
+        ops[i] = op
+        plan_kind[i] = match op {
+            .FuzzyZoom | .Zoom => 2,
+            .LandBeta | .LandOld | .Land | .Island | .Cool | .Heat | .Mushroom | .DeepOcean => 1,
+            _ => 0,
+        }
+        raw[i] = A * bloodseed.rng.layer_salt(layers[i].salt)
+        if binary && (op is .LandOld | .Land) { binary_mask |= 1u32 << i.to_u32() }
+        if !(op is .Continent | .FuzzyZoom | .Zoom | .LandBeta | .LandOld | .Land | .Island) { binary = false }
+    }
+    let layer_salts = [
+        std.simd.u64x8.load_slice(raw, 0),
+        std.simd.u64x8.load_slice(raw, 8),
+        std.simd.u64x8.load_slice(raw, 16),
+    ]
+    let salt_batches = (n_layers + 7) / 8
+    Generator { version: v, ops, n_layers, plan_kind, layer_salts, salt_batches, binary_mask }
+}
+
+/// Computes `A * start_salt` and `A * start` for every layer in 8-lane SIMD batches.
+@inline(always) @overflow(wrap)
+priv fn Generator.set_seed(mut g: Generator, seed: u64) {
+    let sv = std.simd.u64x8.splat(A * seed)
+    let zero = all(0)
+    for b in 0..g.salt_batches {
+        let ls = g.layer_salts[b]
+        let t = step_t(step_t(step_t(sv, ls), ls), ls)
+        std.simd.u64x8.store_slice(t, mut g.salts, 8 * b)
+        std.simd.u64x8.store_slice(step_t(t, zero), mut g.starts, 8 * b)
+    }
+    g.last_seed = seed
+    g.has_seed = true
+}
+
+/// Fills `out` with the rectangle at (`x`, `z`).
+pub fn Generator.fill(mut g: Generator, seed: u64, x: i64, z: i64, w: u64, h: u64, mut out: Grid) {
+    let wanted = Area { x, z, w, h }
+    out.x = x
+    out.z = z
+    out.w = w
+    out.h = h
+    if w == 0 || h == 0 {
+        out.cells.clear()
+        return
+    }
+    if wanted.w <= g.cap_w && wanted.h <= g.cap_h {
+        g.plan_fast(wanted)
+    } else {
+        g.plan_grow(wanted)
+    }
+    if !g.has_seed || g.last_seed != seed { g.set_seed(seed) }
+    // The lowest layer has nothing to read and ignores what it gets.
+    let from = g.areas[0]
+    let uniform: i32 = -1
+    let last = g.n_layers - 1
+    for l in 0..g.n_layers {
+        let op = g.ops[l]
+        let a = g.areas[l]
+        if uniform >= 0 {
+            let u = uniform.to_u16()
+            match uniform_skip(op, g.version, u) {
+                .Some(next_u) => {
+                    uniform = next_u.to_i32()
+                    from = a
+                    continue
+                },
+                .None => {},
+            }
+            if a.w == 1 && a.h == 1 {
+                uniform = run_one_uniform(op, g.version, g.salts[l], g.starts[l], u, a.x, a.z).to_i32()
+                from = a
+                continue
+            }
+            if op == .Island {
+                uniform = run_island_zero(mut g.made, a, g.starts[l].to_u32())
+                from = a
+                continue
+            }
+            if op == .Mushroom {
+                if a.w > 8 { start_columns(mut g.col_p, mut g.col_q, a, g.starts[l]) }
+                uniform = run_mushroom_zero(mut g.made, a, g.col_p, g.col_q, g.starts[l])
+                from = a
+                continue
+            }
+            fill_buf(mut g.below, u, from.w * from.h)
+            uniform = -1
+            let is_bin = ((g.binary_mask >> l.to_u32()) & 1) != 0
+            run(op, g.version, is_bin, g.salts[l], g.starts[l], g.below, from, mut g.made, a, mut g.col_p, mut g.col_q)
+        } else if a.w == 1 && a.h == 1 {
+            std.mem.swap(mut g.below, mut g.made)
+            uniform = run_one(op, g.version, g.salts[l], g.starts[l], g.below, from, a.x, a.z).to_i32()
+            from = a
+            continue
+        } else if op == .Continent {
+            if a.w > 8 { start_columns(mut g.col_p, mut g.col_q, a, g.starts[l]) }
+            uniform = run_continent(mut g.made, a, g.col_p, g.col_q, g.starts[l])
+            from = a
+            continue
+        } else {
+            std.mem.swap(mut g.below, mut g.made)
+            let is_bin = ((g.binary_mask >> l.to_u32()) & 1) != 0
+            run(op, g.version, is_bin, g.salts[l], g.starts[l], g.below, from, mut g.made, a, mut g.col_p, mut g.col_q)
+        }
+        if l < last && (op is .FuzzyZoom | .Zoom | .LandBeta | .LandOld | .Land) && a.w * a.h <= 1024 {
+            uniform = check_uniform(g.made, a.w * a.h)
+        }
+        from = a
+    }
+    if uniform >= 0 {
+        let u = uniform.to_u16()
+        let n = w * h
+        if out.cells.len() == n {
+            if n == 1 {
+                out.cells[0] = u
+            } else {
+                fill_exact(mut out.cells, u)
+            }
+        } else {
+            out.cells.clear()
+            out.cells.reserve(n)
+            fill_buf(mut g.made, u, n)
+            out.cells.items.copy_from_slice(0, g.made, 0, n)
+        }
+    } else if w == 1 && h == 1 {
+        let v = g.made[from.index(x, z)]
+        if out.cells.len() == 1 {
+            out.cells[0] = v
+        } else {
+            out.cells.clear()
+            out.cells.push(v)
+        }
+    } else if from.w == w && from.x == x && from.z == z {
+        let n = w * h
+        out.cells.clear()
+        out.cells.reserve(n)
+        out.cells.items.copy_from_slice(0, g.made, 0, n)
+    } else {
+        out.cells.clear()
+        out.cells.reserve(w * h)
+        for j in 0..h { out.cells.items.copy_from_slice(j * w, g.made, from.index(x, z + j.to_i64()), w) }
+    }
+}
+
+/// Fills every element of `dst` with `val` without reading or writing past `dst.len()`.
+@inline(always)
+priv fn fill_exact(mut dst: [u16], val: u16) {
+    let v = std.simd.u16x16.splat(val)
+    let i: u64 = 0
+    while i < dst.len() && dst.len() - i >= 16 {
+        std.simd.u16x16.store_slice(v, mut dst, i)
+        i += 16
+    }
+    while i < dst.len() {
+        dst[i] = val
+        i += 1
+    }
+}
+
+/// If a layer turns a uniform input `u` into a uniform output without drawing, returns that value.
+@inline(always)
+priv fn uniform_skip(op: bloodseed.version.Op, v: bloodseed.version.Version, u: u16) -> Option<u16> {
+    match op {
+        .FuzzyZoom | .Zoom | .LandBeta | .LandOld | .Land | .Cool | .Heat => .Some(u),
+        .Island | .Mushroom => if u != 0 { .Some(u) } else { .None },
+        .SnowOld | .Snow | .Special => if u == 0 { .Some(0) } else { .None },
+        .DeepOcean => .Some(if u == 0 { DEEP_OCEAN } else { u }),
+        .BiomeOld => {
+            if u == 0 || u == MUSHROOM_FIELDS { .Some(u) }
+            else if !(v is .V1_3 | .V1_7 | .V1_14) && u != PLAINS { .Some(SNOWY_TUNDRA) }
+            else { .None }
+        },
+        .Biome => {
+            let clim = u & 255
+            if clim == 0 || clim > FREEZING { .Some(clim) } else { .None }
+        },
+        .Bamboo => if u != JUNGLE { .Some(u) } else { .None },
+        .Continent => .None,
+    }
+}
+
+/// Returns the shared value if all `n` cells of `buf` are equal, or `-1` as soon as two differ.
+@inline(always) @overflow(wrap)
+priv fn check_uniform(buf: [u16], n: u64) -> i32 {
+    if buf.len() < 16 { return -1 }
+    let lim = buf.len() - 16
+    let first = buf[0]
+    let fv = std.simd.u16x16.splat(first)
+    let i: u64 = 0
+    while i + 16 <= n && i <= lim {
+        if std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(buf, i) != fv) != 0 { return -1 }
+        i += 16
+    }
+    if i < n && i <= lim {
+        let valid: u32 = (1u32 << (n - i).to_u32()) - 1
+        if (std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(buf, i) != fv) & valid) != 0 { return -1 }
+    }
+    first.to_i32()
+}
+
+/// Fills `dst[0..n]` (and one spare vector after it) with `val`.
+@inline(always) @overflow(wrap)
+priv fn fill_buf(mut dst: [u16], val: u16, n: u64) {
+    let v = std.simd.u16x16.splat(val)
+    let end = 16 * blocks(n, 16) + 16
+    let i: u64 = 0
+    while i < end {
+        std.simd.u16x16.store_slice(v, mut dst, i)
+        i += 16
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn step_t_s(t: u64, a_salt: u64) -> u64 { t * (t + B) + a_salt }
+
+@inline(always) @overflow(wrap)
+priv fn cell_t(a_start: u64, x: i64, z: i64) -> u64 {
+    let ax = x.to_u64() * A
+    let az = z.to_u64() * A
+    step_t_s(step_t_s(step_t_s(a_start + ax, az), ax), az)
+}
+
+@inline(always) @overflow(wrap)
+priv fn fraction_s(s: u64, n: u64) -> u64 { (((s ^ (1 << 63)) >> 24) - (1 << 39)) * per(n) + (1 << 40) }
+
+@inline(always)
+priv fn is_zero_s(s: u64, n: u64) -> bool { fraction_s(s, n) < per(n) }
+
+@inline(always) @overflow(wrap)
+priv fn draw_s(s: u64, n: u64) -> u64 { ((fraction_s(s, n) >> 32) * n) >> 32 }
+
+/// Scalar single-cell evaluation when `a.w == 1 && a.h == 1` and the input is uniform `u`.
+@inline(never) @overflow(wrap)
+priv fn run_one_uniform(op: bloodseed.version.Op, v: bloodseed.version.Version, a_salt: u64, a_start: u64, u: u16, x: i64, z: i64) -> u16 {
+    let t = cell_t(a_start, x, z)
+    let s = t * A_INV
+    match op {
+        .Island => if (s & (1 << 24)) == 0 { WARM } else { OCEAN },
+        .Mushroom => if is_zero_s(s, 100) { MUSHROOM_FIELDS } else { OCEAN },
+        .SnowOld => if is_zero_s(s, 5) { SNOWY_TUNDRA } else { PLAINS },
+        .Snow => ((CLIMATES >> (draw_s(s, 6) << 3)) & 255).to_u16(),
+        .Special => if is_zero_s(s, 13) { u | (((draw_s(step_t_s(t, a_salt) * A_INV, 15) + 1) << 8).to_u16()) } else { u },
+        .BiomeOld => one_biome_old(v, u, s),
+        .Biome => one_climate_biome(u, s),
+        .Bamboo => if is_zero_s(s, 10) { BAMBOO_JUNGLE } else { u },
+        _ => u,
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn one_biome_old(v: bloodseed.version.Version, c: u16, s: u64) -> u16 {
+    if c == 0 || c == MUSHROOM_FIELDS { return c }
+    match v {
+        .Beta1_8 | .V1_0 => if c == PLAINS { ((OLD_BIOMES >> (draw_s(s, 6) << 3)) & 255).to_u16() } else { SNOWY_TUNDRA },
+        .V1_2 => if c == PLAINS { ((OLD_BIOMES >> (draw_s(s, 7) << 3)) & 255).to_u16() } else { SNOWY_TUNDRA },
+        _ => {
+            let b = ((OLD_BIOMES >> (draw_s(s, 7) << 3)) & 255).to_u16()
+            if c == PLAINS || b == TAIGA { b } else { SNOWY_TUNDRA }
+        },
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn one_climate_biome(c: u16, s: u64) -> u16 {
+    let clim = c & 255
+    if clim == 0 || clim > FREEZING { return clim }
+    let idx = if clim <= LUSH { draw_s(s, 6) } else { (s >> 24) & 3 }
+    let tbl: u64 = if c > 255 {
+        if clim == WARM { RARE_WARM } else if clim == LUSH { RARE_LUSH } else if clim == COLD { RARE_COLD } else { SNOW_BIOMES }
+    } else {
+        if clim == WARM { WARM_BIOMES } else if clim == LUSH { LUSH_BIOMES } else if clim == COLD { COLD_BIOMES } else { SNOW_BIOMES }
+    }
+    ((tbl >> (idx << 3)) & 255).to_u16()
+}
+
+/// Scalar single-cell evaluation when `a.w == 1 && a.h == 1`. Avoids `start_columns` and SIMD setup.
+@inline(never) @overflow(wrap)
+priv fn run_one(op: bloodseed.version.Op, v: bloodseed.version.Version, a_salt: u64, a_start: u64, below: [u16], from: Area, x: i64, z: i64) -> u16 {
+    if op == .Continent {
+        if x == 0 && z == 0 { return PLAINS }
+        return if is_zero_s(cell_t(a_start, x, z) * A_INV, 10) { PLAINS } else { OCEAN }
+    }
+    let idx = from.index(x, z)
+    let c = below[idx]
+    match op {
+        .SnowOld => if c == 0 { 0 } else if is_zero_s(cell_t(a_start, x, z) * A_INV, 5) { SNOWY_TUNDRA } else { PLAINS },
+        .Snow => if c == 0 { 0 } else { ((CLIMATES >> (draw_s(cell_t(a_start, x, z) * A_INV, 6) << 3)) & 255).to_u16() },
+        .Cool => {
+            if c != WARM { return c }
+            let hit = (below[idx - from.w] - COLD <= 1) || (below[idx + 1] - COLD <= 1) || (below[idx + from.w] - COLD <= 1) || (below[idx - 1] - COLD <= 1)
+            if hit { LUSH } else { c }
+        },
+        .Heat => {
+            if c != FREEZING { return c }
+            let hit = (below[idx - from.w] - WARM <= 1) || (below[idx + 1] - WARM <= 1) || (below[idx + from.w] - WARM <= 1) || (below[idx - 1] - WARM <= 1)
+            if hit { COLD } else { c }
+        },
+        .Special => {
+            if c == 0 { return 0 }
+            let t = cell_t(a_start, x, z)
+            if is_zero_s(t * A_INV, 13) { c | (((draw_s(step_t_s(t, a_salt) * A_INV, 15) + 1) << 8).to_u16()) } else { c }
+        },
+        .Island => {
+            if (c | below[idx - from.w] | below[idx + 1] | below[idx + from.w] | below[idx - 1]) != 0 { return c }
+            if ((cell_t(a_start, x, z) * A_INV) & (1 << 24)) == 0 { WARM } else { OCEAN }
+        },
+        .Mushroom => {
+            let nw = below[idx - from.w - 1]
+            let ne = below[idx - from.w + 1]
+            let sw = below[idx + from.w - 1]
+            let se = below[idx + from.w + 1]
+            if (c | nw | ne | sw | se) != 0 { return c }
+            if is_zero_s(cell_t(a_start, x, z) * A_INV, 100) { MUSHROOM_FIELDS } else { OCEAN }
+        },
+        .DeepOcean => {
+            if (c | below[idx - from.w] | below[idx + 1] | below[idx + from.w] | below[idx - 1]) == 0 { DEEP_OCEAN } else { c }
+        },
+        .BiomeOld => {
+            if c == 0 || c == MUSHROOM_FIELDS { return c }
+            one_biome_old(v, c, cell_t(a_start, x, z) * A_INV)
+        },
+        .Biome => {
+            let clim = c & 255
+            if clim == 0 || clim > FREEZING { return clim }
+            one_climate_biome(c, cell_t(a_start, x, z) * A_INV)
+        },
+        .Bamboo => if c == JUNGLE && is_zero_s(cell_t(a_start, x, z) * A_INV, 10) { BAMBOO_JUNGLE } else { c },
+        .LandBeta => {
+            let nw = below[idx - from.w - 1]
+            let ne = below[idx - from.w + 1]
+            let sw = below[idx + from.w - 1]
+            let se = below[idx + from.w + 1]
+            if c == 0 {
+                if (nw | ne | sw | se) != 0 && draw_s(cell_t(a_start, x, z) * A_INV, 3) == 2 { PLAINS } else { OCEAN }
+            } else {
+                if (nw == 0 || ne == 0 || sw == 0 || se == 0) && draw_s(cell_t(a_start, x, z) * A_INV, 5) == 4 { OCEAN } else { c }
+            }
+        },
+        .LandOld | .Land => {
+            let old = op == .LandOld
+            let nw = below[idx - from.w - 1]
+            let ne = below[idx - from.w + 1]
+            let sw = below[idx + from.w - 1]
+            let se = below[idx + from.w + 1]
+            if c != 0 {
+                if (!old && c == FREEZING) || (nw != 0 && ne != 0 && sw != 0 && se != 0) { return c }
+                if is_zero_s(cell_t(a_start, x, z) * A_INV, 5) {
+                    if old && c == SNOWY_TUNDRA { FROZEN_OCEAN } else { OCEAN }
+                } else { c }
+            } else {
+                if (nw | ne | sw | se) == 0 { return OCEAN }
+                let tc = cell_t(a_start, x, z)
+                let pv: u16 = 0
+                let cnt: u64 = 0
+                if nw != 0 { pv = nw; tc = step_t_s(tc, a_salt); cnt = 1 }
+                if ne != 0 {
+                    if cnt == 0 || (ne != pv && ((tc * A_INV) & (1 << 24)) == 0) { pv = ne }
+                    tc = step_t_s(tc, a_salt)
+                    cnt += 1
+                }
+                if sw != 0 {
+                    if cnt == 0 || (sw != pv && (if cnt == 1 { ((tc * A_INV) & (1 << 24)) == 0 } else { is_zero_s(tc * A_INV, 3) })) { pv = sw }
+                    tc = step_t_s(tc, a_salt)
+                    cnt += 1
+                }
+                if se != 0 {
+                    if cnt == 0 || (se != pv && (if cnt == 1 { ((tc * A_INV) & (1 << 24)) == 0 } else if cnt == 2 { is_zero_s(tc * A_INV, 3) } else { ((tc * A_INV) & (3 << 24)) == 0 })) { pv = se }
+                    tc = step_t_s(tc, a_salt)
+                }
+                let kept = is_zero_s(tc * A_INV, 3)
+                if old {
+                    if kept { pv } else if pv == SNOWY_TUNDRA { FROZEN_OCEAN } else { OCEAN }
+                } else {
+                    if kept || pv == FREEZING { pv } else { OCEAN }
+                }
+            }
+        },
+        _ => c,
+    }
+}
+
+/// Fast `Island` when the entire input is ocean: 16 cells at once in 32-bit math, no input reads.
+@inline(never) @overflow(wrap)
+priv fn run_island_zero(mut out: [u16], a: Area, a_start: u32) -> i32 {
+    if out.len() < 16 { return -1 }
+    let olim = out.len() - 16
+    let zero16 = std.simd.u16x16.splat(0)
+    let warm16 = std.simd.u16x16.splat(WARM)
+    let zero32 = std.simd.u32x16.splat(0)
+    let b32 = std.simd.u32x16.splat(B32)
+    let a32_inv = std.simd.u32x16.splat(A32_INV)
+    let iota = std.simd.u32x16.from_array(A32_IOTA16_1)
+    let any_warm = false
+    let any_ocean = false
+    let b = blocks(a.w, 16)
+    while b > 0 {
+        b -= 1
+        let col = 16 * b
+        let rem = a.w - col
+        let valid: u32 = if rem >= 16 { 0xffff } else { (1u32 << rem.to_u32()) - 1 }
+        let x = a.x + col.to_i64()
+        let ax = iota + (x.to_u32() * A32)
+        let t0 = step32_t(ax + a_start, zero32)
+        let p = step32_t(t0, ax)
+        let q = t0 + t0 + b32
+        let dst = col
+        let az = a.z.to_u32() * A32
+        let j: u64 = 0
+        while j < a.h && dst <= olim {
+            let az_v = std.simd.u32x16.splat(az)
+            let t1 = p + q * az_v + std.simd.u32x16.splat(az * az)
+            let s = (t1 * (t1 + b32) + az_v) * a32_inv
+            let hit = !bit(s, 24)
+            let hm = std.simd.boolx16.bitmask(hit) & valid
+            if hm != 0 { any_warm = true }
+            if hm != valid { any_ocean = true }
+            std.simd.u16x16.store_slice(pick16(hit, warm16, zero16), mut out, dst)
+            dst += a.w
+            az += A32
+            j += 1
+        }
+    }
+    if !any_warm { OCEAN.to_i32() } else if !any_ocean { WARM.to_i32() } else { -1 }
+}
+
+/// Fast `Mushroom` when the entire input is ocean: no input reads, tracks if any island spawned.
+@inline(never) @overflow(wrap)
+priv fn run_mushroom_zero(mut out: [u16], a: Area, col_p: [u64], col_q: [u64], a_start: u64) -> i32 {
+    if out.len() < 16 { return -1 }
+    let olim = out.len() - 16
+    let zero16 = std.simd.u16x16.splat(0)
+    let mush16 = std.simd.u16x16.splat(MUSHROOM_FIELDS)
+    let bits16 = std.simd.u16x16.from_array([1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768])
+    let any_mush = false
+    let any_ocean = false
+    let az_val = a.z.to_u64() * A
+    if a.w <= 8 {
+        let valid: u32 = (1u32 << a.w.to_u32()) - 1
+        let (p, q) = col_pq_one(a.x, a_start)
+        let dst: u64 = 0
+        let j: u64 = 0
+        while j < a.h && dst <= olim {
+            let az = std.simd.u64x8.splat(az_val)
+            let azz = std.simd.u64x8.splat(az_val * az_val)
+            let hm = std.simd.boolx8.bitmask(is_zero(first_draw(p, q, az, azz), 100)) & valid
+            if hm != 0 { any_mush = true }
+            if hm != valid { any_ocean = true }
+            let out16 = pick16((std.simd.u16x16.splat(hm.to_u16()) & bits16) != zero16, mush16, zero16)
+            std.simd.u16x16.store_slice(out16, mut out, dst)
+            dst += a.w
+            az_val += A
+            j += 1
+        }
+        return if !any_mush { OCEAN.to_i32() } else if !any_ocean { MUSHROOM_FIELDS.to_i32() } else { -1 }
+    }
+    let mush = all(MUSHROOM_FIELDS)
+    let ocean = all(OCEAN)
+    let n = 8 * blocks(a.w, 8)
+    for j in 0..a.h {
+        let az = std.simd.u64x8.splat(az_val)
+        let azz = std.simd.u64x8.splat(az_val * az_val)
+        let dst = j * a.w
+        let i: u64 = 0
+        while i < n {
+            let rem = a.w - i
+            let valid: u32 = if rem >= 8 { 0xff } else { (1u32 << rem.to_u32()) - 1 }
+            let s = first_draw(std.simd.u64x8.load_slice(col_p, i), std.simd.u64x8.load_slice(col_q, i), az, azz)
+            let hit = is_zero(s, 100)
+            let hm = std.simd.boolx8.bitmask(hit) & valid
+            if hm != 0 { any_mush = true }
+            if hm != valid { any_ocean = true }
+            store(mut out, dst + i, pick(hit, mush, ocean))
+            i += 8
+        }
+        az_val += A
+    }
+    if !any_mush { OCEAN.to_i32() } else if !any_ocean { MUSHROOM_FIELDS.to_i32() } else { -1 }
+}
+
+/// Fast path for setting every layer's area when the existing buffers already fit `wanted`.
+@inline(always) @overflow(wrap)
+priv fn Generator.plan_fast(mut g: Generator, wanted: Area) {
+    let need = wanted
+    let l = g.n_layers
+    while l > 0 {
+        l -= 1
+        let k = g.plan_kind[l]
+        if k == 0 {
+            g.areas[l] = need
+        } else if k == 1 {
+            g.areas[l] = need
+            need = Area { x: need.x - 1, z: need.z - 1, w: need.w + 2, h: need.h + 2 }
+        } else {
+            let (ax, az) = (need.x & -2, need.z & -2)
+            let (xe, ze) = ((need.x + need.w.to_i64() + 1) & -2, (need.z + need.h.to_i64() + 1) & -2)
+            g.areas[l] = Area { x: ax, z: az, w: (xe - ax).to_u64(), h: (ze - az).to_u64() }
+            let (px, pz) = (need.x >> 1, need.z >> 1)
+            let (pxm, pzm) = ((need.x + need.w.to_i64()) >> 1, (need.z + need.h.to_i64()) >> 1)
+            need = Area { x: px, z: pz, w: (pxm - px + 1).to_u64(), h: (pzm - pz + 1).to_u64() }
+        }
+    }
+}
+
+/// Sets the area of each layer and grows the work buffers when `wanted` exceeds prior sizes.
+@inline(never) @overflow(wrap)
+priv fn Generator.plan_grow(mut g: Generator, wanted: Area) {
+    let need = wanted
+    let l = g.n_layers
+    // The same with odd corners in every layer, where zooms make the most. This way the room
+    // depends on the size alone, and moving a rectangle never allocates.
+    let most = Area { x: 1, z: 1, ..wanted }
+    let (cells, columns): (u64, u64) = (0, 0)
+    while l > 0 {
+        l -= 1
+        let op = g.ops[l]
+        let a = made_for(op, need)
+        g.areas[l] = a
+        need = read_by(op, need)
+        let largest = made_for(op, most)
+        most = Area { x: 1, z: 1, ..read_by(op, most) }
+        cells = std.num.max(cells, largest.w * largest.h)
+        columns = std.num.max(columns, largest.w)
+    }
+    // Vectors reach up to one extra row plus 48 cells past the end of an area.
+    if g.made.len() < cells + columns + 48 {
+        g.made = Vec.filled(cells + columns + 48, 0)
+        g.below = Vec.filled(cells + columns + 48, 0)
+    }
+    if g.col_p.len() < columns + 16 {
+        g.col_p = Vec.filled(columns + 16, 0)
+        g.col_q = Vec.filled(columns + 16, 0)
+    }
+    if wanted.w >= g.cap_w && wanted.h >= g.cap_h {
+        g.cap_w = wanted.w
+        g.cap_h = wanted.h
+    }
+}
+
+@derive(Copy)
+priv struct Area { x: i64, z: i64, w: u64, h: u64 }
+
+/// The index of a cell, which may lie outside to the south and east.
+@inline(always) @overflow(wrap)
+priv fn Area.index(a: Area, x: i64, z: i64) -> u64 { (z - a.z).to_u64() * a.w + (x - a.x).to_u64() }
+
+/// What a layer makes when an area is needed. Zooms make whole 2x2 squares.
+@overflow(wrap)
+priv fn made_for(op: bloodseed.version.Op, a: Area) -> Area {
+    if !(op is .FuzzyZoom | .Zoom) { return a }
+    let (x, z) = (a.x & -2, a.z & -2)
+    let (x_end, z_end) = ((a.x + a.w.to_i64() + 1) & -2, (a.z + a.h.to_i64() + 1) & -2)
+    Area { x, z, w: (x_end - x).to_u64(), h: (z_end - z).to_u64() }
+}
+
+/// What a layer reads to make `a` (the needed rectangle, before zoom rounding).
+@overflow(wrap)
+priv fn read_by(op: bloodseed.version.Op, a: Area) -> Area {
+    match op {
+        .FuzzyZoom | .Zoom => {
+            let px = a.x >> 1
+            let pz = a.z >> 1
+            let px_max = (a.x + a.w.to_i64()) >> 1
+            let pz_max = (a.z + a.h.to_i64()) >> 1
+            Area { x: px, z: pz, w: (px_max - px + 1).to_u64(), h: (pz_max - pz + 1).to_u64() }
+        },
+        .LandBeta | .LandOld | .Land | .Island | .Cool | .Heat | .Mushroom | .DeepOcean => {
+            Area { x: a.x - 1, z: a.z - 1, w: a.w + 2, h: a.h + 2 }
+        },
+        .Continent | .SnowOld | .Snow | .Special | .BiomeOld | .Biome | .Bamboo => a,
+    }
+}
+
+/// Runs one layer: reads `below`, which covers `from`, and fills `out`, which covers `a`.
+/// `a_salt` and `a_start` are `A * salt` and `A * start`.
+priv fn run(op: bloodseed.version.Op, v: bloodseed.version.Version, is_bin: bool, a_salt: u64, a_start: u64, below: [u16], from: Area, mut out: [u16], a: Area, mut col_p: [u64], mut col_q: [u64]) {
+    if a.w > 8 && !(is_bin && a.w <= 16) && !(op is .FuzzyZoom | .Zoom | .Island | .Cool | .Heat | .DeepOcean) { start_columns(mut col_p, mut col_q, a, a_start) }
+    match op {
+        .Continent => { let _ = run_continent(mut out, a, col_p, col_q, a_start) },
+        .FuzzyZoom => zoom(mut out, a, below, from, a_start.to_u32(), a_salt.to_u32(), true),
+        .Zoom => zoom(mut out, a, below, from, a_start.to_u32(), a_salt.to_u32(), false),
+        .LandBeta => {
+            if a.w <= 8 { start_columns(mut col_p, mut col_q, a, a_start) }
+            run_land_beta(mut out, a, below, from, col_p, col_q)
+        },
+        .LandOld => if is_bin { run_land_binary(mut out, a, below, from, col_p, col_q, a_salt, a_start) } else { run_land(mut out, a, below, from, col_p, col_q, a_salt, a_start, true) },
+        .Land => if is_bin { run_land_binary(mut out, a, below, from, col_p, col_q, a_salt, a_start) } else { run_land(mut out, a, below, from, col_p, col_q, a_salt, a_start, false) },
+        .Island => run_island(mut out, a, below, from, a_start.to_u32()),
+        .SnowOld => each(mut out, a, below, from, col_p, col_q, a_salt, a_start, SnowOld {}),
+        .Snow => each(mut out, a, below, from, col_p, col_q, a_salt, a_start, Snow {}),
+        .Cool => run_edge(mut out, a, below, from, WARM, COLD, LUSH),
+        .Heat => run_edge(mut out, a, below, from, FREEZING, WARM, COLD),
+        .Special => each(mut out, a, below, from, col_p, col_q, a_salt, a_start, Special {}),
+        .Mushroom => run_mushroom(mut out, a, below, from, col_p, col_q, a_start),
+        .DeepOcean => run_deep_ocean(mut out, a, below, from),
+        .BiomeOld => match v {
+            .Beta1_8 | .V1_0 => run_biome_old(mut out, a, below, from, col_p, col_q, a_start, 6, per(6), false),
+            .V1_2 => run_biome_old(mut out, a, below, from, col_p, col_q, a_start, 7, per(7), false),
+            _ => run_biome_old(mut out, a, below, from, col_p, col_q, a_start, 7, per(7), true),
+        },
+        .Biome => each(mut out, a, below, from, col_p, col_q, a_salt, a_start, ClimateBiome {}),
+        .Bamboo => each(mut out, a, below, from, col_p, col_q, a_salt, a_start, Bamboo {}),
+    }
+}
+
+priv const A: u64 = bloodseed.rng.A
+priv const B: u64 = bloodseed.rng.B
+priv const A_INV: u64 = inverse(A)
+priv const A32: u32 = A.to_u32()
+priv const B32: u32 = B.to_u32()
+priv const A32_INV: u32 = A_INV.to_u32()
+
+@overflow(wrap)
+priv fn inverse(n: u64) -> u64 {
+    let r = n
+    for _i in 0..5 { r = r * (2 - n * r) }
+    r
+}
+
+@overflow(wrap)
+priv fn a_iota8() -> [u64; 8] {
+    [0, A, 2 * A, 3 * A, 4 * A, 5 * A, 6 * A, 7 * A]
+}
+
+@overflow(wrap)
+priv fn a32_iota16_step2() -> [u32; 16] {
+    let t: [u32; 16] = [0; 16]
+    for i in 0..16 { t[i] = (2 * i).to_u32() * A32 }
+    t
+}
+
+@overflow(wrap)
+priv fn a32_iota16_step1() -> [u32; 16] {
+    let t: [u32; 16] = [0; 16]
+    for i in 0..16 { t[i] = i.to_u32() * A32 }
+    t
+}
+
+@overflow(wrap)
+priv fn a32_iota8_dup() -> [u32; 16] {
+    let t: [u32; 16] = [0; 16]
+    for i in 0..8 {
+        let v = (2 * i).to_u32() * A32
+        t[i] = v
+        t[i + 8] = v
+    }
+    t
+}
+
+priv const A_IOTA8: [u64; 8] = a_iota8()
+priv const A32_IOTA16: [u32; 16] = a32_iota16_step2()
+priv const A32_IOTA16_1: [u32; 16] = a32_iota16_step1()
+priv const A32_IOTA8_DUP: [u32; 16] = a32_iota8_dup()
+
+// Vectors. A `simd<u64, 8>` holds eight neighbouring cells of a row, or the random state of each.
+
+@inline(always)
+priv fn all(x: u16) -> simd<u64, 8> { std.simd.u64x8.splat(x.to_u64()) }
+
+@inline(always)
+priv fn pick(m: simd<bool, 8>, yes: simd<u64, 8>, no: simd<u64, 8>) -> simd<u64, 8> { std.simd.u64x8.select(m, yes, no) }
+
+/// The eight cells from `at` on. Reads eight more, which the spare room of the buffers allows.
+@inline(always)
+priv fn load(row: [u16], at: u64) -> simd<u64, 8> {
+    let c = std.simd.u16x16.load_slice(row, at).to_array()
+    std.simd.u64x8.from_array([c[0].to_u64(), c[1].to_u64(), c[2].to_u64(), c[3].to_u64(), c[4].to_u64(), c[5].to_u64(), c[6].to_u64(), c[7].to_u64()])
+}
+
+@inline(always)
+priv fn store(mut row: [u16], at: u64, v: simd<u64, 8>) { store_eight(mut row[at..at + 8], v.to_array()) }
+
+@inline(always)
+priv fn store_eight(mut to: [u16], v: [u64; 8]) requires to.len() == 8 {
+    to[0] = v[0].to_u16()
+    to[1] = v[1].to_u16()
+    to[2] = v[2].to_u16()
+    to[3] = v[3].to_u16()
+    to[4] = v[4].to_u16()
+    to[5] = v[5].to_u16()
+    to[6] = v[6].to_u16()
+    to[7] = v[7].to_u16()
+}
+
+/// `bloodseed.rng.step` on scaled states `t = A * s`, using one multiply instead of two.
+@inline(always) @overflow(wrap)
+priv fn step_t(t: simd<u64, 8>, a_salt: simd<u64, 8>) -> simd<u64, 8> { t * (t + B) + a_salt }
+
+/// Per-column `p` and `q` so row `z` reaches its first scaled state as `step_t(p + Z*q + Z*Z, Z)`.
+@overflow(wrap)
+priv fn start_columns(mut col_p: [u64], mut col_q: [u64], a: Area, a_start: u64) {
+    let n = 8 * blocks(a.w, 8)
+    start_columns_slice(mut col_p[0..n], mut col_q[0..n], a.x, a_start)
+}
+
+@inline(always) @overflow(wrap)
+priv fn start_columns_slice(mut p: [u64], mut q: [u64], ax0: i64, a_start: u64) requires p.len() == q.len() {
+    let ax = std.simd.u64x8.from_array(A_IOTA8) + (ax0.to_u64() * A)
+    let step8 = std.simd.u64x8.splat(8 * A)
+    let a_start_v = std.simd.u64x8.splat(a_start)
+    let zero = all(0)
+    let b_v = std.simd.u64x8.splat(B)
+    let i: u64 = 0
+    while i < p.len() && p.len() - i >= 8 {
+        let t0 = step_t(ax + a_start_v, zero)
+        std.simd.u64x8.store_slice(step_t(t0, ax), mut p, i)
+        std.simd.u64x8.store_slice(t0 + t0 + b_v, mut q, i)
+        ax = ax + step8
+        i += 8
+    }
+}
+
+/// The scaled first-draw state `t = A * s` of eight cells at row `z` (`az = A * z`, `azz = az * az`).
+@inline(always) @overflow(wrap)
+priv fn first_draw_t(p: simd<u64, 8>, q: simd<u64, 8>, az: simd<u64, 8>, azz: simd<u64, 8>) -> simd<u64, 8> {
+    step_t(p + az * q + azz, az)
+}
+
+/// The unscaled first-draw state `s` of eight cells at row `z`.
+@inline(always) @overflow(wrap)
+priv fn first_draw(p: simd<u64, 8>, q: simd<u64, 8>, az: simd<u64, 8>, azz: simd<u64, 8>) -> simd<u64, 8> {
+    first_draw_t(p, q, az, azz) * A_INV
+}
+
+/// Single 8-column `(p, q)` pair kept in registers when `a.w <= 8`.
+@inline(always) @overflow(wrap)
+priv fn col_pq_one(x: i64, a_start: u64) -> (simd<u64, 8>, simd<u64, 8>) {
+    let ax = std.simd.u64x8.from_array(A_IOTA8) + (x.to_u64() * A)
+    let t0 = step_t(ax + std.simd.u64x8.splat(a_start), all(0))
+    (step_t(t0, ax), t0 + t0 + std.simd.u64x8.splat(B))
+}
+
+/// Fills `out` from the same cells of the layer below. `rule` gets the states of the first draw,
+/// the salt of later draws and the cells.
+///
+/// Rows are worked off in whole vectors. What the last one writes past its row is overwritten by
+/// the next row, or lands in the spare room of the buffer.
+@inline(always) @overflow(wrap)
+priv fn each<R: Single>(mut out: [u16], a: Area, below: [u16], from: Area, col_p: [u64], col_q: [u64], a_salt: u64, a_start: u64, _rule: R) {
+    let a_salts = std.simd.u64x8.splat(a_salt)
+    let az_val = a.z.to_u64() * A
+    if a.w <= 8 {
+        if below.len() < 16 || out.len() < 8 { return }
+        let blim = below.len() - 16
+        let olim = out.len() - 8
+        let (p, q) = col_pq_one(a.x, a_start)
+        let at = from.index(a.x, a.z)
+        let to: u64 = 0
+        let j: u64 = 0
+        while j < a.h && at <= blim && to <= olim {
+            let az = std.simd.u64x8.splat(az_val)
+            let azz = std.simd.u64x8.splat(az_val * az_val)
+            let t = first_draw_t(p, q, az, azz)
+            store(mut out, to, R.rule(t, a_salts, load(below, at)))
+            at += from.w
+            to += a.w
+            az_val += A
+            j += 1
+        }
+        return
+    }
+    let n = 8 * blocks(a.w, 8)
+    for j in 0..a.h {
+        let z = a.z + j.to_i64()
+        let az = std.simd.u64x8.splat(az_val)
+        let azz = std.simd.u64x8.splat(az_val * az_val)
+        let (to, at) = (j * a.w, from.index(a.x, z))
+        each_row(mut out[to..to + n], below[at..at + n + 8], col_p[0..n], col_q[0..n], a_salts, az, azz, _rule)
+        az_val += A
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn each_row<R: Single>(mut out: [u16], below: [u16], col_p: [u64], col_q: [u64], a_salts: simd<u64, 8>, az: simd<u64, 8>, azz: simd<u64, 8>, _rule: R)
+    requires below.len() == out.len() + 8 && col_p.len() == out.len() && col_q.len() == out.len() {
+    let i: u64 = 0
+    while i < out.len() && out.len() - i >= 8 {
+        let t = first_draw_t(std.simd.u64x8.load_slice(col_p, i), std.simd.u64x8.load_slice(col_q, i), az, azz)
+        store(mut out, i, R.rule(t, a_salts, load(below, i)))
+        i += 8
+    }
+}
+
+priv fn blocks(w: u64, size: u64) -> u64 { (w + size - 1) / size }
+
+/// Doubles the scale. Of the four cells a parent makes, the first copies it, the one to the south
+/// and the one to the east copy it or the next parent there, and the last one weighs four parents.
+///
+/// The draws use bits 24 and 25 only, so 32 bit states do. Columns go from east to west: what the
+/// last vector of a row writes past its end is overwritten by the cells that belong there.
+@inline(never) @overflow(wrap)
+priv fn zoom(mut out: [u16], a: Area, below: [u16], from: Area, a_start: u32, a_salt: u32, fuzzy: bool) {
+    if below.len() < 17 || out.len() < 32 { return }
+    let pw = a.w / 2
+    let ph = a.h / 2
+    if pw == 0 || ph == 0 { return }
+    let salt32 = a_salt * A32_INV
+    let b32 = std.simd.u32x16.splat(B32)
+    let a32_inv = std.simd.u32x16.splat(A32_INV)
+    let a_salt_v = std.simd.u32x16.splat(a_salt)
+    let salt_v = std.simd.u32x16.splat(salt32)
+    let iota = std.simd.u32x16.from_array(A32_IOTA16)
+    let az_step = 2u32 * A32
+    if pw <= 16 {
+        let blim = below.len() - 16
+        let olim = out.len() - 16
+        let north = from.index(a.x >> 1, a.z >> 1)
+        let north1 = north + 1
+        if north > blim || north1 > blim { return }
+        let nw = std.simd.u16x16.load_slice(below, north)
+        let ne = std.simd.u16x16.load_slice(below, north1)
+        if pw <= 8 {
+            let ax = std.simd.u32x16.from_array(A32_IOTA8_DUP) + (a.x.to_u32() * A32)
+            let t0 = step32_t(ax + a_start, std.simd.u32x16.splat(0))
+            let p = step32_t(t0, ax)
+            let q = t0 + t0 + b32
+            let az0 = a.z.to_u32() * A32
+            let az1 = az0 + az_step
+            let az_v = std.simd.u32x16.from_array([az0, az0, az0, az0, az0, az0, az0, az0, az1, az1, az1, az1, az1, az1, az1, az1])
+            let az_step2 = std.simd.u32x16.splat(4u32 * A32)
+            let s0 = north + from.w
+            let s0_1 = s0 + 1
+            let s1 = s0 + from.w
+            let s1_1 = s1 + 1
+            let dst0: u64 = 0
+            let dst1 = a.w
+            let dst2 = 2 * a.w
+            let dst3 = 3 * a.w
+            let j: u64 = 0
+            while j + 1 < ph && s0 <= blim && s0_1 <= blim && s1 <= blim && s1_1 <= blim && dst0 <= olim && dst1 <= olim && dst2 <= olim && dst3 <= olim {
+                let mid_w = std.simd.u16x16.load_slice(below, s0)
+                let mid_e = std.simd.u16x16.load_slice(below, s0_1)
+                let bot_w = std.simd.u16x16.load_slice(below, s1)
+                let bot_e = std.simd.u16x16.load_slice(below, s1_1)
+                let nw_p = pack_lo8(nw, mid_w)
+                let ne_p = pack_lo8(ne, mid_e)
+                let sw_p = pack_lo8(mid_w, bot_w)
+                let se_p = pack_lo8(mid_e, bot_e)
+                let t1 = p + q * az_v + az_v * az_v
+                let t2 = t1 * (t1 + b32) + az_v
+                let s1_v = t2 * a32_inv
+                let t3 = t2 * (t2 + b32) + a_salt_v
+                let s2_v = t3 * a32_inv
+                let s3_v = s2_v * (t3 + b32) + salt_v
+                let any = pick16(bit(s3_v, 25), pick16(bit(s3_v, 24), se_p, sw_p), pick16(bit(s3_v, 24), ne_p, nw_p))
+                let top_r = pick16(bit(s2_v, 24), ne_p, nw_p)
+                let bot_l = pick16(bit(s1_v, 24), sw_p, nw_p)
+                let bot_r = if fuzzy { any } else { majority(nw_p, ne_p, sw_p, se_p, any) }
+                store_pairs_lo(mut out, dst0, nw_p, top_r)
+                store_pairs_lo(mut out, dst1, bot_l, bot_r)
+                store_pairs_hi(mut out, dst2, nw_p, top_r)
+                store_pairs_hi(mut out, dst3, bot_l, bot_r)
+                nw = bot_w
+                ne = bot_e
+                s0 += 2 * from.w
+                s0_1 += 2 * from.w
+                s1 += 2 * from.w
+                s1_1 += 2 * from.w
+                dst0 += 4 * a.w
+                dst1 += 4 * a.w
+                dst2 += 4 * a.w
+                dst3 += 4 * a.w
+                az_v = az_v + az_step2
+                j += 2
+            }
+            if j < ph && s0 <= blim && s0_1 <= blim && dst0 <= olim && dst1 <= olim {
+                let sw = std.simd.u16x16.load_slice(below, s0)
+                let se = std.simd.u16x16.load_slice(below, s0_1)
+                let t1 = p + q * az_v + az_v * az_v
+                let t2 = t1 * (t1 + b32) + az_v
+                let s1_v = t2 * a32_inv
+                let t3 = t2 * (t2 + b32) + a_salt_v
+                let s2_v = t3 * a32_inv
+                let s3_v = s2_v * (t3 + b32) + salt_v
+                let any = pick16(bit(s3_v, 25), pick16(bit(s3_v, 24), se, sw), pick16(bit(s3_v, 24), ne, nw))
+                store_pairs_lo(mut out, dst0, nw, pick16(bit(s2_v, 24), ne, nw))
+                store_pairs_lo(mut out, dst1, pick16(bit(s1_v, 24), sw, nw), if fuzzy { any } else { majority(nw, ne, sw, se, any) })
+            }
+        } else {
+            let ax = iota + (a.x.to_u32() * A32)
+            let t0 = step32_t(ax + a_start, std.simd.u32x16.splat(0))
+            let p = step32_t(t0, ax)
+            let q = t0 + t0 + b32
+            let south = north + from.w
+            let south1 = south + 1
+            let dst: u64 = 0
+            let dst2 = a.w
+            let az = a.z.to_u32() * A32
+            let j: u64 = 0
+            let dst_e: u64 = 16
+            let dst2_e = a.w + 16
+            while j < ph && south <= blim && south1 <= blim && dst <= olim && dst_e <= olim && dst2 <= olim && dst2_e <= olim {
+                let sw = std.simd.u16x16.load_slice(below, south)
+                let se = std.simd.u16x16.load_slice(below, south1)
+                let az_v = std.simd.u32x16.splat(az)
+                let t1 = p + q * az_v + std.simd.u32x16.splat(az * az)
+                let t2 = t1 * (t1 + b32) + az_v
+                let s1 = t2 * a32_inv
+                let t3 = t2 * (t2 + b32) + a_salt_v
+                let s2 = t3 * a32_inv
+                let s3 = s2 * (t3 + b32) + salt_v
+                let any = pick16(bit(s3, 25), pick16(bit(s3, 24), se, sw), pick16(bit(s3, 24), ne, nw))
+                store_pairs_both(mut out, dst, dst_e, nw, pick16(bit(s2, 24), ne, nw))
+                store_pairs_both(mut out, dst2, dst2_e, pick16(bit(s1, 24), sw, nw), if fuzzy { any } else { majority(nw, ne, sw, se, any) })
+                nw = sw
+                ne = se
+                south += from.w
+                south1 += from.w
+                dst += 2 * a.w
+                dst_e += 2 * a.w
+                dst2 += 2 * a.w
+                dst2_e += 2 * a.w
+                az += az_step
+                j += 1
+            }
+        }
+        return
+    }
+    let blim = below.len() - 17
+    let olim = out.len() - 32
+    let zero16 = std.simd.u16x16.splat(0)
+    let i = blocks(pw, 16)
+    while i > 0 {
+        i -= 1
+        let col = 16 * i
+        let rem = pw - col
+        let wide = rem > 8
+        let valid: u32 = if rem >= 16 { 0xffff } else { (1u32 << rem.to_u32()) - 1 }
+        let (px, x) = ((a.x >> 1) + col.to_i64(), a.x + (2 * col).to_i64())
+        let p = std.simd.u32x16.splat(0)
+        let q = std.simd.u32x16.splat(0)
+        let has_pq = false
+        let north = from.index(px, a.z >> 1)
+        if north > blim { continue }
+        let nw = std.simd.u16x16.load_slice(below, north)
+        let ne = std.simd.u16x16.load_slice(below, north + 1)
+        let south = north + from.w
+        let dst = (x - a.x).to_u64()
+        let dst2 = dst + a.w
+        let az = a.z.to_u32() * A32
+        let j: u64 = 0
+        while j < ph && south <= blim && dst <= olim && dst2 <= olim {
+            let sw = std.simd.u16x16.load_slice(below, south)
+            let se = std.simd.u16x16.load_slice(below, south + 1)
+            let diff = if fuzzy { (nw ^ ne) | (nw ^ sw) | (nw ^ se) } else { (nw ^ ne) | (nw ^ sw) }
+            if (std.simd.boolx16.bitmask(diff != zero16) & valid) == 0 {
+                store_pairs(mut out, dst, nw, nw, wide)
+                store_pairs(mut out, dst2, nw, nw, wide)
+            } else {
+                if !has_pq {
+                    let ax = iota + (x.to_u32() * A32)
+                    let t0 = step32_t(ax + a_start, std.simd.u32x16.splat(0))
+                    p = step32_t(t0, ax)
+                    q = t0 + t0 + b32
+                    has_pq = true
+                }
+                let az_v = std.simd.u32x16.splat(az)
+                let t1 = p + q * az_v + std.simd.u32x16.splat(az * az)
+                let t2 = t1 * (t1 + b32) + az_v
+                let s1 = t2 * a32_inv
+                let t3 = t2 * (t2 + b32) + a_salt_v
+                let s2 = t3 * a32_inv
+                let s3 = s2 * (t3 + b32) + salt_v
+                let any = pick16(bit(s3, 25), pick16(bit(s3, 24), se, sw), pick16(bit(s3, 24), ne, nw))
+                store_pairs(mut out, dst, nw, pick16(bit(s2, 24), ne, nw), wide)
+                store_pairs(mut out, dst2, pick16(bit(s1, 24), sw, nw), if fuzzy { any } else { majority(nw, ne, sw, se, any) }, wide)
+            }
+            nw = sw
+            ne = se
+            south += from.w
+            dst += 2 * a.w
+            dst2 += 2 * a.w
+            az += az_step
+            j += 1
+        }
+    }
+}
+
+/// The low 32 bits of `step_t` for sixteen scaled states.
+@inline(always) @overflow(wrap)
+priv fn step32_t(t: simd<u32, 16>, a_salt: simd<u32, 16>) -> simd<u32, 16> { t * (t + B32) + a_salt }
+
+@inline(always) @overflow(wrap)
+priv fn bit(s: simd<u32, 16>, k: u32) -> simd<bool, 16> { s & (1 << k) != 0 }
+
+@inline(always)
+priv fn pick16(m: simd<bool, 16>, yes: simd<u16, 16>, no: simd<u16, 16>) -> simd<u16, 16> { std.simd.u16x16.select(m, yes, no) }
+
+/// The value most of the four share, or `any` if there is no single winner.
+@inline(always)
+priv fn majority(a: simd<u16, 16>, b: simd<u16, 16>, c: simd<u16, 16>, d: simd<u16, 16>, any: simd<u16, 16>) -> simd<u16, 16> {
+    let (ab, ac, ad, bc, bd, cd) = (a == b, a == c, a == d, b == c, b == d, c == d)
+    // Without a winner, each pair is equal exactly when the opposite pair is.
+    let winner = (ab ^ cd) | (ac ^ bd) | (ad ^ bc)
+    pick16(winner, pick16(ab | ac | ad, a, pick16(cd, c, b)), any)
+}
+
+/// Packs the low 8 lanes of `lo` and `hi` into one 16-lane vector.
+@inline(always)
+priv fn pack_lo8(lo: simd<u16, 16>, hi: simd<u16, 16>) -> simd<u16, 16> {
+    let (a, b) = (lo.to_array(), hi.to_array())
+    std.simd.u16x16.from_array([a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+}
+
+/// Stores the low 8 pairs `a0 b0 ... a7 b7`.
+@inline(always) @overflow(wrap)
+priv fn store_pairs_lo(mut row: [u16], at: u64, a: simd<u16, 16>, b: simd<u16, 16>) {
+    let (p, q) = (a.to_array(), b.to_array())
+    let west = [p[0], q[0], p[1], q[1], p[2], q[2], p[3], q[3], p[4], q[4], p[5], q[5], p[6], q[6], p[7], q[7]]
+    std.simd.u16x16.store_slice(std.simd.u16x16.from_array(west), mut row, at)
+}
+
+/// Stores the high 8 pairs `a8 b8 ... a15 b15`.
+@inline(always) @overflow(wrap)
+priv fn store_pairs_hi(mut row: [u16], at: u64, a: simd<u16, 16>, b: simd<u16, 16>) {
+    let (p, q) = (a.to_array(), b.to_array())
+    let east = [p[8], q[8], p[9], q[9], p[10], q[10], p[11], q[11], p[12], q[12], p[13], q[13], p[14], q[14], p[15], q[15]]
+    std.simd.u16x16.store_slice(std.simd.u16x16.from_array(east), mut row, at)
+}
+
+/// Stores all 16 pairs at `at` and `at_e` (two pre-checked offsets).
+@inline(always) @overflow(wrap)
+priv fn store_pairs_both(mut row: [u16], at: u64, at_e: u64, a: simd<u16, 16>, b: simd<u16, 16>) {
+    let (p, q) = (a.to_array(), b.to_array())
+    let west = [p[0], q[0], p[1], q[1], p[2], q[2], p[3], q[3], p[4], q[4], p[5], q[5], p[6], q[6], p[7], q[7]]
+    let east = [p[8], q[8], p[9], q[9], p[10], q[10], p[11], q[11], p[12], q[12], p[13], q[13], p[14], q[14], p[15], q[15]]
+    std.simd.u16x16.store_slice(std.simd.u16x16.from_array(west), mut row, at)
+    std.simd.u16x16.store_slice(std.simd.u16x16.from_array(east), mut row, at_e)
+}
+
+/// Stores a0 b0 a1 b1 and so on. Skips the east half when at most 8 parent cells remain.
+@inline(always) @overflow(wrap)
+priv fn store_pairs(mut row: [u16], at: u64, a: simd<u16, 16>, b: simd<u16, 16>, wide: bool) {
+    let (p, q) = (a.to_array(), b.to_array())
+    let west = [p[0], q[0], p[1], q[1], p[2], q[2], p[3], q[3], p[4], q[4], p[5], q[5], p[6], q[6], p[7], q[7]]
+    std.simd.u16x16.store_slice(std.simd.u16x16.from_array(west), mut row, at)
+    if wide {
+        let east = [p[8], q[8], p[9], q[9], p[10], q[10], p[11], q[11], p[12], q[12], p[13], q[13], p[14], q[14], p[15], q[15]]
+        std.simd.u16x16.store_slice(std.simd.u16x16.from_array(east), mut row, at + 16)
+    }
+}
+
+// Draws. `bloodseed.rng.draw` divides, which vectors cannot.
+
+/// The draw in 0..n as a fraction of 2^64: draw `r` puts it just above `r * 2^64 / n`.
+///
+/// `per(n)` is `2^64 / n` rounded up, so for the 40 bit number `t = q * n + r` the product is
+/// `r * 2^64 / n` with an error of at most 2^39 either way. Adding 2^40 makes the error positive.
+@inline(always) @overflow(wrap)
+priv fn fraction(s: simd<u64, 8>, n: u64) -> simd<u64, 8> {
+    // Subtracting 2^39 turns the unsigned shift into a signed one.
+    (((s ^ (1 << 63)) >> 24) - (1 << 39)) * per(n) + (1 << 40)
+}
+
+@inline(always) @overflow(wrap)
+priv fn per(n: u64) -> u64 { std.u64.MAX / n + 1 }
+
+/// `bloodseed.rng.draw(s, n)` for `n` from 2 to 2^16.
+@inline(always) @overflow(wrap)
+priv fn draw(s: simd<u64, 8>, n: u64) -> simd<u64, 8> { ((fraction(s, n) >> 32) * n) >> 32 }
+
+/// `bloodseed.rng.draw(s, n) == 0` for `n` from 2 to 2^16.
+@inline(always)
+priv fn is_zero(s: simd<u64, 8>, n: u64) -> simd<bool, 8> { fraction(s, n) < per(n) }
+
+/// Up to eight biomes packed into one number, which vectors can index without memory.
+priv fn table(biomes: [u16]) -> u64 {
+    let t: u64 = 0
+    for i in 0..biomes.len() { t |= biomes[i].to_u64() << (8 * i) }
+    t
+}
+
+/// Biome `i` of a packed table.
+@inline(always) @overflow(wrap)
+priv fn entry(tables: simd<u64, 8>, i: simd<u64, 8>) -> simd<u64, 8> { (tables >> (i << 3)) & 255 }
+
+// The rule of each layer, for eight cells.
+
+/// A layer that reads the cells it replaces. `t` is the random state of their first draw.
+priv trait Single {
+    fn rule(t: simd<u64, 8>, salt: simd<u64, 8>, c: simd<u64, 8>) -> simd<u64, 8>
+}
+
+/// One cell in ten is land. Reads nothing from `below`, stores 16 cells at once, and returns the
+/// uniform value if every cell matches (or `-1` if mixed).
+@inline(never) @overflow(wrap)
+priv fn run_continent(mut out: [u16], a: Area, col_p: [u64], col_q: [u64], a_start: u64) -> i32 {
+    let zero16 = std.simd.u16x16.splat(0)
+    let plains16 = std.simd.u16x16.splat(PLAINS)
+    let bits16 = std.simd.u16x16.from_array([1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768])
+    let any_land = false
+    let any_ocean = false
+    let az_val = a.z.to_u64() * A
+    if a.w <= 8 {
+        if out.len() < 16 { return -1 }
+        let olim = out.len() - 16
+        let valid: u32 = (1u32 << a.w.to_u32()) - 1
+        let (p, q) = col_pq_one(a.x, a_start)
+        let dst: u64 = 0
+        let j: u64 = 0
+        while j < a.h && dst <= olim {
+            let az = std.simd.u64x8.splat(az_val)
+            let azz = std.simd.u64x8.splat(az_val * az_val)
+            let m = std.simd.boolx8.bitmask(is_zero(first_draw(p, q, az, azz), 10))
+            let vm = m & valid
+            if vm != 0 { any_land = true }
+            if vm != valid { any_ocean = true }
+            let out16 = pick16((std.simd.u16x16.splat(m.to_u16()) & bits16) != zero16, plains16, zero16)
+            std.simd.u16x16.store_slice(out16, mut out, dst)
+            dst += a.w
+            az_val += A
+            j += 1
+        }
+    } else {
+        let n16 = 16 * blocks(a.w, 16)
+        for j in 0..a.h {
+            let az = std.simd.u64x8.splat(az_val)
+            let azz = std.simd.u64x8.splat(az_val * az_val)
+            let dst = j * a.w
+            let (rl, ro) = continent_row(mut out[dst..dst + n16], col_p[0..n16], col_q[0..n16], a.w, az, azz)
+            if rl { any_land = true }
+            if ro { any_ocean = true }
+            az_val += A
+        }
+    }
+    if (-a.x).to_u64() < a.w && (-a.z).to_u64() < a.h {
+        out[a.index(0, 0)] = PLAINS
+        any_land = true
+    }
+    if !any_land { OCEAN.to_i32() } else if !any_ocean { PLAINS.to_i32() } else { -1 }
+}
+
+@inline(always) @overflow(wrap)
+priv fn continent_row(mut out: [u16], col_p: [u64], col_q: [u64], w: u64, az: simd<u64, 8>, azz: simd<u64, 8>) -> (bool, bool)
+    requires col_p.len() == out.len() && col_q.len() == out.len() {
+    let zero16 = std.simd.u16x16.splat(0)
+    let plains16 = std.simd.u16x16.splat(PLAINS)
+    let bits16 = std.simd.u16x16.from_array([1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768])
+    let any_land = false
+    let any_ocean = false
+    let i: u64 = 0
+    while i < out.len() && out.len() - i >= 16 {
+        let rem = w - i
+        let valid: u32 = if rem >= 16 { 0xffff } else { (1u32 << rem.to_u32()) - 1 }
+        let s_lo = first_draw(std.simd.u64x8.load_slice(col_p, i), std.simd.u64x8.load_slice(col_q, i), az, azz)
+        let m = std.simd.boolx8.bitmask(is_zero(s_lo, 10))
+        if rem > 8 {
+            let s_hi = first_draw(std.simd.u64x8.load_slice(col_p, i + 8), std.simd.u64x8.load_slice(col_q, i + 8), az, azz)
+            m |= std.simd.boolx8.bitmask(is_zero(s_hi, 10)) << 8
+        }
+        let vm = m & valid
+        if vm != 0 { any_land = true }
+        if vm != valid { any_ocean = true }
+        let out16 = pick16((std.simd.u16x16.splat(m.to_u16()) & bits16) != zero16, plains16, zero16)
+        std.simd.u16x16.store_slice(out16, mut out, i)
+        i += 16
+    }
+    (any_land, any_ocean)
+}
+
+@inline(always)
+priv fn mask8(m: u32) -> simd<bool, 8> {
+    (std.simd.u64x8.splat(m.to_u64()) & std.simd.u64x8.from_array([1, 2, 4, 8, 16, 32, 64, 128])) != 0
+}
+
+/// Widens the low or high 8 lanes of a 16-lane `u16` vector to `simd<u64, 8>`.
+@inline(always)
+priv fn widen_lo(v: simd<u16, 16>) -> simd<u64, 8> {
+    let c = v.to_array()
+    std.simd.u64x8.from_array([c[0].to_u64(), c[1].to_u64(), c[2].to_u64(), c[3].to_u64(), c[4].to_u64(), c[5].to_u64(), c[6].to_u64(), c[7].to_u64()])
+}
+
+@inline(always)
+priv fn widen_hi(v: simd<u16, 16>) -> simd<u64, 8> {
+    let c = v.to_array()
+    std.simd.u64x8.from_array([c[8].to_u64(), c[9].to_u64(), c[10].to_u64(), c[11].to_u64(), c[12].to_u64(), c[13].to_u64(), c[14].to_u64(), c[15].to_u64()])
+}
+
+/// Copies 8 cells from the low or high half of `v` into `out[at..at + 8]`.
+@inline(always)
+priv fn copy_lo8(mut out: [u16], at: u64, v: simd<u16, 16>) { copy_eight(mut out[at..at + 8], v.to_array(), 0) }
+
+@inline(always)
+priv fn copy_hi8(mut out: [u16], at: u64, v: simd<u16, 16>) { copy_eight(mut out[at..at + 8], v.to_array(), 8) }
+
+@inline(always)
+priv fn copy_eight(mut to: [u16], c: [u16; 16], off: u64) requires to.len() == 8 && off <= 8 {
+    for k in 0..8 { to[k] = c[off + k] }
+}
+
+/// Beta 1.8 land layer: skips random draws for blocks without coasts.
+@inline(never) @overflow(wrap)
+priv fn run_land_beta(mut out: [u16], a: Area, below: [u16], from: Area, col_p: [u64], col_q: [u64]) {
+    let zero16 = std.simd.u16x16.splat(0)
+    let n16 = 16 * blocks(a.w, 16)
+    let az_val = a.z.to_u64() * A
+    for j in 0..a.h {
+        let z = a.z + j.to_i64()
+        let az = std.simd.u64x8.splat(az_val)
+        let azz = std.simd.u64x8.splat(az_val * az_val)
+        let north = from.index(a.x - 1, z - 1)
+        let row = from.index(a.x, z)
+        let south = from.index(a.x - 1, z + 1)
+        let dst = j * a.w
+        let i: u64 = 0
+        while i < n16 {
+            let rem = a.w - i
+            let valid: u32 = if rem >= 16 { 0xffff } else { (1u32 << rem.to_u32()) - 1 }
+            let c16 = std.simd.u16x16.load_slice(below, row + i)
+            let nw16 = std.simd.u16x16.load_slice(below, north + i)
+            let ne16 = std.simd.u16x16.load_slice(below, north + i + 2)
+            let sw16 = std.simd.u16x16.load_slice(below, south + i)
+            let se16 = std.simd.u16x16.load_slice(below, south + i + 2)
+            let any_land = (nw16 | ne16 | sw16 | se16) != zero16
+            let any_water = (nw16 == zero16) | (ne16 == zero16) | (sw16 == zero16) | (se16 == zero16)
+            let g_mask = std.simd.boolx16.bitmask((c16 == zero16) & any_land) & valid
+            let d_mask = std.simd.boolx16.bitmask((c16 != zero16) & any_water) & valid
+            if (g_mask | d_mask) == 0 {
+                std.simd.u16x16.store_slice(c16, mut out, dst + i)
+            } else {
+                if ((g_mask | d_mask) & 0xff) == 0 {
+                    copy_lo8(mut out, dst + i, c16)
+                } else {
+                    let s = first_draw(std.simd.u64x8.load_slice(col_p, i), std.simd.u64x8.load_slice(col_q, i), az, azz)
+                    let gm = mask8(g_mask & 0xff)
+                    let dm = mask8(d_mask & 0xff)
+                    let res = pick(gm & (draw(s, 3) == 2), all(PLAINS), pick(dm & (draw(s, 5) == 4), all(OCEAN), widen_lo(c16)))
+                    store(mut out, dst + i, res)
+                }
+                if rem > 8 {
+                    let hg = g_mask >> 8
+                    let hd = d_mask >> 8
+                    if (hg | hd) == 0 {
+                        copy_hi8(mut out, dst + i + 8, c16)
+                    } else {
+                        let s = first_draw(std.simd.u64x8.load_slice(col_p, i + 8), std.simd.u64x8.load_slice(col_q, i + 8), az, azz)
+                        let gm = mask8(hg)
+                        let dm = mask8(hd)
+                        let res = pick(gm & (draw(s, 3) == 2), all(PLAINS), pick(dm & (draw(s, 5) == 4), all(OCEAN), widen_hi(c16)))
+                        store(mut out, dst + i + 8, res)
+                    }
+                }
+            }
+            i += 16
+        }
+        az_val += A
+    }
+}
+
+/// Computes `LandOld` (`old == true`) or `Land` (`old == false`) for 8 cells with at least one coast.
+/// `t` and `a_salts` are scaled by `A`.
+@inline(always) @overflow(wrap)
+priv fn land_block(
+    t: simd<u64, 8>,
+    a_salts: simd<u64, 8>,
+    c: simd<u64, 8>,
+    nw: simd<u64, 8>,
+    ne: simd<u64, 8>,
+    sw: simd<u64, 8>,
+    se: simd<u64, 8>,
+    g_mask: u32,
+    d_mask: u32,
+    old: bool,
+) -> simd<u64, 8> {
+    let grows = mask8(g_mask)
+    let t1 = step_t(t, a_salts)
+    let t2 = step_t(t1, a_salts)
+    let t3 = step_t(t2, a_salts)
+    let s1 = t1 * A_INV
+    let s2 = t2 * A_INV
+    let s3 = t3 * A_INV
+    let third = is_zero(s2, 3)
+    let takes = 1 | flag(s1 & (1 << 24) == 0, 1) | flag(third, 2) | flag(s3 & (3 << 24) == 0, 3)
+    let (v1, n1) = consider(takes, all(0), all(0), nw)
+    let (v2, n2) = consider(takes, v1, n1, ne)
+    let (v3, n3) = consider(takes, v2, n2, sw)
+    let (v4, n4) = consider(takes, v3, n3, se)
+    let s_final = pick(n4 == 1, s1, pick(n4 == 2, s2, s3))
+    let b_four = std.simd.boolx8.bitmask((nw != 0) & (ne != 0) & (sw != 0) & (se != 0)) & g_mask
+    if b_four != 0 {
+        s_final = pick(n4 == 4, step_t(t3, a_salts) * A_INV, s_final)
+    }
+    let state = pick(grows, s_final, t * A_INV)
+    let pn = pick(grows, std.simd.u64x8.splat(per(3)), std.simd.u64x8.splat(per(5)))
+    let hit = (((state ^ (1 << 63)) >> 24) - (1 << 39)) * pn + (1 << 40) < pn
+    let land = pick(grows, v4, c)
+    let drowned = (mask8(d_mask) & hit) | (grows & !hit)
+    if old {
+        pick(drowned, pick(land == SNOWY_TUNDRA.to_u64(), all(FROZEN_OCEAN), all(OCEAN)), land)
+    } else {
+        pick(drowned & (land != FREEZING.to_u64()), all(OCEAN), land)
+    }
+}
+
+/// Returns the 8-bit draw hit mask for 8 cells whose growing cells each have uniform land corners:
+/// `is_zero(t_k, 3)` on `g_m` lanes and `is_zero(t, 5)` on `d_m` lanes.
+@inline(always) @overflow(wrap)
+priv fn land_single_hit(
+    p: simd<u64, 8>,
+    q: simd<u64, 8>,
+    az: simd<u64, 8>,
+    azz: simd<u64, 8>,
+    a_salts: simd<u64, 8>,
+    g_m: u32,
+    two_m: u32,
+    three_m: u32,
+    four_m: u32,
+) -> u32 {
+    let t = first_draw_t(p, q, az, azz)
+    let t1 = step_t(t, a_salts)
+    let t2 = step_t(t1, a_salts)
+    let t3 = step_t(t2, a_salts)
+    let t_cur = pick(mask8(two_m), t2, t1)
+    t_cur = pick(mask8(three_m), t3, t_cur)
+    if four_m != 0 {
+        t_cur = pick(mask8(four_m), step_t(t3, a_salts), t_cur)
+    }
+    let grows = mask8(g_m)
+    let state = pick(grows, t_cur, t) * A_INV
+    let pn = pick(grows, std.simd.u64x8.splat(per(3)), std.simd.u64x8.splat(per(5)))
+    std.simd.boolx8.bitmask((((state ^ (1 << 63)) >> 24) - (1 << 39)) * pn + (1 << 40) < pn)
+}
+
+/// Pre-snow `LandOld` and `Land` layer where every cell is `0` or `1`.
+/// Computes corner counts as 16-bit masks, avoids widening cells to `u64`, and stores 16 cells at once.
+/// For `a.w <= 16`, keeps `(p, q)` in registers, carries row masks forward, and runs branchlessly.
+@inline(never) @overflow(wrap)
+priv fn run_land_binary(mut out: [u16], a: Area, below: [u16], from: Area, col_p: [u64], col_q: [u64], a_salt: u64, a_start: u64) {
+    let zero16 = std.simd.u16x16.splat(0)
+    let one16 = std.simd.u16x16.splat(1)
+    let bits16 = std.simd.u16x16.from_array([1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768])
+    let a_salts = std.simd.u64x8.splat(a_salt)
+    let az_val = a.z.to_u64() * A
+    if a.w <= 8 {
+        if a.h == 0 || below.len() < 16 || out.len() < 16 { return }
+        let blim = below.len() - 16
+        let olim = out.len() - 16
+        let valid: u32 = (1u32 << a.w.to_u32()) - 1
+        let (p, q) = col_pq_one(a.x, a_start)
+        let r0 = from.index(a.x - 1, a.z - 1)
+        let r1 = r0 + from.w
+        if r0 > blim || r1 > blim { return }
+        let b0 = std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(below, r0) != zero16)
+        let b1 = std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(below, r1) != zero16)
+        let south = r1 + from.w
+        let dst: u64 = 0
+        let j: u64 = 0
+        while j < a.h && south <= blim && dst <= olim {
+            let b2 = std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(below, south) != zero16)
+            let m_c = b1 >> 1
+            let m_nw = b0
+            let m_ne = b0 >> 2
+            let m_sw = b2
+            let m_se = b2 >> 2
+            let g_mask = (~m_c) & (m_nw | m_ne | m_sw | m_se) & valid
+            let d_mask = m_c & ~(m_nw & m_ne & m_sw & m_se) & valid
+            let az = std.simd.u64x8.splat(az_val)
+            let azz = std.simd.u64x8.splat(az_val * az_val)
+            let n_xor = m_nw ^ m_ne
+            let n_and = m_nw & m_ne
+            let s_xor = m_sw ^ m_se
+            let s_and = m_sw & m_se
+            let two = g_mask & (n_and | s_and | (n_xor & s_xor))
+            let three = g_mask & ((n_and & (m_sw | m_se)) | (s_and & (m_nw | m_ne)))
+            let four = g_mask & n_and & s_and
+            let hit = land_single_hit(p, q, az, azz, a_salts, g_mask, two, three, four)
+            let new_m = m_c ^ ((g_mask | d_mask) & hit)
+            let out16 = pick16((std.simd.u16x16.splat(new_m.to_u16()) & bits16) != zero16, one16, zero16)
+            std.simd.u16x16.store_slice(out16, mut out, dst)
+            b0 = b1
+            b1 = b2
+            south += from.w
+            dst += a.w
+            az_val += A
+            j += 1
+        }
+        return
+    }
+    if a.w <= 16 {
+        if a.h == 0 || below.len() < 18 || out.len() < 16 { return }
+        let blim = below.len() - 16
+        let olim = out.len() - 16
+        let valid: u32 = (1u32 << a.w.to_u32()) - 1
+        let (p0, q0) = col_pq_one(a.x, a_start)
+        let (p1, q1) = col_pq_one(a.x + 8, a_start)
+        let r0 = from.index(a.x - 1, a.z - 1)
+        let r0_hi = r0 + 2
+        let r1 = r0 + from.w
+        let r1_hi = r1 + 2
+        if r0 > blim || r0_hi > blim || r1 > blim || r1_hi > blim { return }
+        let nw_lo = std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(below, r0) != zero16)
+        let nw_hi = std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(below, r0_hi) != zero16)
+        let cur_lo = std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(below, r1) != zero16)
+        let cur_hi = std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(below, r1_hi) != zero16)
+        let south = r1 + from.w
+        let south_hi = south + 2
+        let dst: u64 = 0
+        let j: u64 = 0
+        while j < a.h && south <= blim && south_hi <= blim && dst <= olim {
+            let sw_lo = std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(below, south) != zero16)
+            let sw_hi = std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(below, south_hi) != zero16)
+            let m_c = (cur_lo >> 1) | ((cur_hi & 0x4000) << 1)
+            let g_mask = (~m_c) & (nw_lo | nw_hi | sw_lo | sw_hi) & valid
+            let d_mask = m_c & ~(nw_lo & nw_hi & sw_lo & sw_hi) & valid
+            let az = std.simd.u64x8.splat(az_val)
+            let azz = std.simd.u64x8.splat(az_val * az_val)
+            let n_xor = nw_lo ^ nw_hi
+            let n_and = nw_lo & nw_hi
+            let s_xor = sw_lo ^ sw_hi
+            let s_and = sw_lo & sw_hi
+            let two16 = g_mask & (n_and | s_and | (n_xor & s_xor))
+            let three16 = g_mask & ((n_and & (sw_lo | sw_hi)) | (s_and & (nw_lo | nw_hi)))
+            let four16 = g_mask & n_and & s_and
+            let hit_lo = land_single_hit(p0, q0, az, azz, a_salts, g_mask & 0xff, two16 & 0xff, three16 & 0xff, four16 & 0xff)
+            let hit_hi = land_single_hit(p1, q1, az, azz, a_salts, g_mask >> 8, two16 >> 8, three16 >> 8, four16 >> 8)
+            let new_m = m_c ^ ((g_mask | d_mask) & (hit_lo | (hit_hi << 8)))
+            let out16 = pick16((std.simd.u16x16.splat(new_m.to_u16()) & bits16) != zero16, one16, zero16)
+            std.simd.u16x16.store_slice(out16, mut out, dst)
+            nw_lo = cur_lo
+            nw_hi = cur_hi
+            cur_lo = sw_lo
+            cur_hi = sw_hi
+            south += from.w
+            south_hi += from.w
+            dst += a.w
+            az_val += A
+            j += 1
+        }
+        return
+    }
+    let n16 = 16 * blocks(a.w, 16)
+    for j in 0..a.h {
+        let z = a.z + j.to_i64()
+        let az = std.simd.u64x8.splat(az_val)
+        let azz = std.simd.u64x8.splat(az_val * az_val)
+        let north = from.index(a.x - 1, z - 1)
+        let row = from.index(a.x, z)
+        let south = from.index(a.x - 1, z + 1)
+        let dst = j * a.w
+        land_binary_row(mut out[dst..dst + n16], below[north..north + n16 + 2], below[row..row + n16], below[south..south + n16 + 2], col_p[0..n16], col_q[0..n16], a.w, a_salts, az, azz)
+        az_val += A
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn land_binary_row(mut out: [u16], north: [u16], row: [u16], south: [u16], col_p: [u64], col_q: [u64], w: u64, a_salts: simd<u64, 8>, az: simd<u64, 8>, azz: simd<u64, 8>)
+    requires north.len() == out.len() + 2 && row.len() == out.len() && south.len() == out.len() + 2 && col_p.len() == out.len() && col_q.len() == out.len() {
+    let zero16 = std.simd.u16x16.splat(0)
+    let one16 = std.simd.u16x16.splat(1)
+    let bits16 = std.simd.u16x16.from_array([1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768])
+    let i: u64 = 0
+    while i < out.len() && out.len() - i >= 16 {
+        let rem = w - i
+        let valid: u32 = if rem >= 16 { 0xffff } else { (1u32 << rem.to_u32()) - 1 }
+        let c16 = std.simd.u16x16.load_slice(row, i)
+        let m_c = std.simd.boolx16.bitmask(c16 != zero16)
+        let m_nw = std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(north, i) != zero16)
+        let m_ne = std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(north, i + 2) != zero16)
+        let m_sw = std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(south, i) != zero16)
+        let m_se = std.simd.boolx16.bitmask(std.simd.u16x16.load_slice(south, i + 2) != zero16)
+        let g_mask = (~m_c) & (m_nw | m_ne | m_sw | m_se) & valid
+        let d_mask = m_c & ~(m_nw & m_ne & m_sw & m_se) & valid
+        if (g_mask | d_mask) == 0 {
+            std.simd.u16x16.store_slice(c16, mut out, i)
+        } else {
+            let n_xor = m_nw ^ m_ne
+            let n_and = m_nw & m_ne
+            let s_xor = m_sw ^ m_se
+            let s_and = m_sw & m_se
+            let two16 = g_mask & (n_and | s_and | (n_xor & s_xor))
+            let three16 = g_mask & ((n_and & (m_sw | m_se)) | (s_and & (m_nw | m_ne)))
+            let four16 = g_mask & n_and & s_and
+            let hit_lo = land_single_hit(
+                std.simd.u64x8.load_slice(col_p, i),
+                std.simd.u64x8.load_slice(col_q, i),
+                az, azz, a_salts, g_mask & 0xff,
+                two16 & 0xff, three16 & 0xff, four16 & 0xff,
+            )
+            let hit_hi = land_single_hit(
+                std.simd.u64x8.load_slice(col_p, i + 8),
+                std.simd.u64x8.load_slice(col_q, i + 8),
+                az, azz, a_salts, g_mask >> 8,
+                two16 >> 8, three16 >> 8, four16 >> 8,
+            )
+            let new_m = m_c ^ ((g_mask | d_mask) & (hit_lo | (hit_hi << 8)))
+            let out16 = pick16((std.simd.u16x16.splat(new_m.to_u16()) & bits16) != zero16, one16, zero16)
+            std.simd.u16x16.store_slice(out16, mut out, i)
+        }
+        i += 16
+    }
+}
+
+/// Cold fallback for a 16-cell strip where at least one growing cell has two distinct land corners.
+@inline(never) @overflow(wrap)
+priv fn land_mixed_strip(
+    mut out: [u16],
+    c16: simd<u16, 16>,
+    nw16: simd<u16, 16>,
+    ne16: simd<u16, 16>,
+    sw16: simd<u16, 16>,
+    se16: simd<u16, 16>,
+    g_mask: u32,
+    d_mask: u32,
+    col_p: [u64],
+    col_q: [u64],
+    az: simd<u64, 8>,
+    azz: simd<u64, 8>,
+    a_salts: simd<u64, 8>,
+    old: bool,
+) requires out.len() == 16 && col_p.len() == 16 && col_q.len() == 16 {
+    let t_lo = first_draw_t(std.simd.u64x8.load_slice(col_p, 0), std.simd.u64x8.load_slice(col_q, 0), az, azz)
+    store(mut out, 0, land_block(t_lo, a_salts, widen_lo(c16), widen_lo(nw16), widen_lo(ne16), widen_lo(sw16), widen_lo(se16), g_mask & 0xff, d_mask & 0xff, old))
+    let t_hi = first_draw_t(std.simd.u64x8.load_slice(col_p, 8), std.simd.u64x8.load_slice(col_q, 8), az, azz)
+    store(mut out, 8, land_block(t_hi, a_salts, widen_hi(c16), widen_hi(nw16), widen_hi(ne16), widen_hi(sw16), widen_hi(se16), g_mask >> 8, d_mask >> 8, old))
+}
+
+/// 1.0 to 1.6 (`old == true`) and 1.7+ (`old == false`) post-snow land layer.
+/// Checks 16 cells at once in `u16x16`: skips blocks with no coasts, handles single-kind coasts
+/// directly in `u16x16` with one merged draw, and delegates rare mixed-corner strips out of line.
+@inline(never) @overflow(wrap)
+priv fn run_land(mut out: [u16], a: Area, below: [u16], from: Area, col_p: [u64], col_q: [u64], a_salt: u64, a_start: u64, old: bool) {
+    let zero16 = std.simd.u16x16.splat(0)
+    let freeze16 = std.simd.u16x16.splat(FREEZING)
+    let snow16 = std.simd.u16x16.splat(SNOWY_TUNDRA)
+    let froz16 = std.simd.u16x16.splat(FROZEN_OCEAN)
+    let bits16 = std.simd.u16x16.from_array([1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768])
+    let a_salts = std.simd.u64x8.splat(a_salt)
+    let az_val = a.z.to_u64() * A
+    if a.w <= 8 {
+        if below.len() < 18 || out.len() < 16 { return }
+        let blim = below.len() - 18
+        let olim = out.len() - 16
+        let valid: u32 = (1u32 << a.w.to_u32()) - 1
+        let p = all(0)
+        let q = all(0)
+        let has_pq = false
+        let north = from.index(a.x - 1, a.z - 1)
+        let row = from.index(a.x, a.z)
+        let south = from.index(a.x - 1, a.z + 1)
+        let dst: u64 = 0
+        let j: u64 = 0
+        while j < a.h && north <= blim && row <= blim && south <= blim && dst <= olim {
+            let c16 = std.simd.u16x16.load_slice(below, row)
+            let nw16 = std.simd.u16x16.load_slice(below, north)
+            let ne16 = std.simd.u16x16.load_slice(below, north + 2)
+            let sw16 = std.simd.u16x16.load_slice(below, south)
+            let se16 = std.simd.u16x16.load_slice(below, south + 2)
+            let m_c = std.simd.boolx16.bitmask(c16 != zero16)
+            let m_nw = std.simd.boolx16.bitmask(nw16 != zero16)
+            let m_ne = std.simd.boolx16.bitmask(ne16 != zero16)
+            let m_sw = std.simd.boolx16.bitmask(sw16 != zero16)
+            let m_se = std.simd.boolx16.bitmask(se16 != zero16)
+            let g_mask = (~m_c) & (m_nw | m_ne | m_sw | m_se) & valid
+            let m_freeze = if old { 0u32 } else { std.simd.boolx16.bitmask(c16 == freeze16) }
+            let d_mask = m_c & (~m_freeze) & ~(m_nw & m_ne & m_sw & m_se) & valid
+            if (g_mask | d_mask) == 0 {
+                std.simd.u16x16.store_slice(c16, mut out, dst)
+            } else {
+                if !has_pq {
+                    let (p0, q0) = col_pq_one(a.x, a_start)
+                    p = p0
+                    q = q0
+                    has_pq = true
+                }
+                let az = std.simd.u64x8.splat(az_val)
+                let azz = std.simd.u64x8.splat(az_val * az_val)
+                let v16 = pick16(nw16 != zero16, nw16, pick16(ne16 != zero16, ne16, pick16(sw16 != zero16, sw16, se16)))
+                let same16 = ((ne16 == zero16) | (ne16 == v16)) & ((sw16 == zero16) | (sw16 == v16)) & ((se16 == zero16) | (se16 == v16))
+                if (std.simd.boolx16.bitmask(!same16) & g_mask) != 0 {
+                    let t = first_draw_t(p, q, az, azz)
+                    let res = land_block(t, a_salts, widen_lo(c16), widen_lo(nw16), widen_lo(ne16), widen_lo(sw16), widen_lo(se16), g_mask, d_mask, old)
+                    store(mut out, dst, res)
+                } else {
+                    let n_xor = m_nw ^ m_ne
+                    let n_and = m_nw & m_ne
+                    let s_xor = m_sw ^ m_se
+                    let s_and = m_sw & m_se
+                    let two = g_mask & (n_and | s_and | (n_xor & s_xor))
+                    let three = g_mask & ((n_and & (m_sw | m_se)) | (s_and & (m_nw | m_ne)))
+                    let four = g_mask & n_and & s_and
+                    let hit = land_single_hit(p, q, az, azz, a_salts, g_mask, two, three, four)
+                    let g16 = (std.simd.u16x16.splat(g_mask.to_u16()) & bits16) != zero16
+                    let d16 = (std.simd.u16x16.splat(d_mask.to_u16()) & bits16) != zero16
+                    let h16 = (std.simd.u16x16.splat(hit.to_u16()) & bits16) != zero16
+                    let land16 = pick16(g16, v16, c16)
+                    let drowned16 = (d16 & h16) | (g16 & !h16)
+                    let res16 = if old {
+                        pick16(drowned16, pick16(land16 == snow16, froz16, zero16), land16)
+                    } else {
+                        pick16(drowned16 & (land16 != freeze16), zero16, land16)
+                    }
+                    std.simd.u16x16.store_slice(res16, mut out, dst)
+                }
+            }
+            north += from.w
+            row += from.w
+            south += from.w
+            dst += a.w
+            az_val += A
+            j += 1
+        }
+        return
+    }
+    let n16 = 16 * blocks(a.w, 16)
+    for j in 0..a.h {
+        let z = a.z + j.to_i64()
+        let az = std.simd.u64x8.splat(az_val)
+        let azz = std.simd.u64x8.splat(az_val * az_val)
+        let north = from.index(a.x - 1, z - 1)
+        let row = from.index(a.x, z)
+        let south = from.index(a.x - 1, z + 1)
+        let dst = j * a.w
+        land_row(mut out[dst..dst + n16], below[north..north + n16 + 2], below[row..row + n16], below[south..south + n16 + 2], col_p[0..n16], col_q[0..n16], a.w, a_salts, az, azz, old)
+        az_val += A
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn land_row(mut out: [u16], north: [u16], row: [u16], south: [u16], col_p: [u64], col_q: [u64], w: u64, a_salts: simd<u64, 8>, az: simd<u64, 8>, azz: simd<u64, 8>, old: bool)
+    requires north.len() == out.len() + 2 && row.len() == out.len() && south.len() == out.len() + 2 && col_p.len() == out.len() && col_q.len() == out.len() {
+    let zero16 = std.simd.u16x16.splat(0)
+    let freeze16 = std.simd.u16x16.splat(FREEZING)
+    let snow16 = std.simd.u16x16.splat(SNOWY_TUNDRA)
+    let froz16 = std.simd.u16x16.splat(FROZEN_OCEAN)
+    let bits16 = std.simd.u16x16.from_array([1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768])
+    let i: u64 = 0
+    while i < out.len() && out.len() - i >= 16 {
+        let rem = w - i
+        let valid: u32 = if rem >= 16 { 0xffff } else { (1u32 << rem.to_u32()) - 1 }
+        let c16 = std.simd.u16x16.load_slice(row, i)
+        let nw16 = std.simd.u16x16.load_slice(north, i)
+        let ne16 = std.simd.u16x16.load_slice(north, i + 2)
+        let sw16 = std.simd.u16x16.load_slice(south, i)
+        let se16 = std.simd.u16x16.load_slice(south, i + 2)
+        let m_c = std.simd.boolx16.bitmask(c16 != zero16)
+        let m_nw = std.simd.boolx16.bitmask(nw16 != zero16)
+        let m_ne = std.simd.boolx16.bitmask(ne16 != zero16)
+        let m_sw = std.simd.boolx16.bitmask(sw16 != zero16)
+        let m_se = std.simd.boolx16.bitmask(se16 != zero16)
+        let g_mask = (~m_c) & (m_nw | m_ne | m_sw | m_se) & valid
+        let m_freeze = if old { 0u32 } else { std.simd.boolx16.bitmask(c16 == freeze16) }
+        let d_mask = m_c & (~m_freeze) & ~(m_nw & m_ne & m_sw & m_se) & valid
+        if (g_mask | d_mask) == 0 {
+            std.simd.u16x16.store_slice(c16, mut out, i)
+        } else {
+            let v16 = pick16(nw16 != zero16, nw16, pick16(ne16 != zero16, ne16, pick16(sw16 != zero16, sw16, se16)))
+            let same16 = ((ne16 == zero16) | (ne16 == v16)) & ((sw16 == zero16) | (sw16 == v16)) & ((se16 == zero16) | (se16 == v16))
+            if (std.simd.boolx16.bitmask(!same16) & g_mask) != 0 {
+                land_mixed_strip(mut out[i..i + 16], c16, nw16, ne16, sw16, se16, g_mask, d_mask, col_p[i..i + 16], col_q[i..i + 16], az, azz, a_salts, old)
+            } else {
+                let n_xor = m_nw ^ m_ne
+                let n_and = m_nw & m_ne
+                let s_xor = m_sw ^ m_se
+                let s_and = m_sw & m_se
+                let two16 = g_mask & (n_and | s_and | (n_xor & s_xor))
+                let three16 = g_mask & ((n_and & (m_sw | m_se)) | (s_and & (m_nw | m_ne)))
+                let four16 = g_mask & n_and & s_and
+                let hit_lo = land_single_hit(
+                    std.simd.u64x8.load_slice(col_p, i),
+                    std.simd.u64x8.load_slice(col_q, i),
+                    az, azz, a_salts, g_mask & 0xff,
+                    two16 & 0xff, three16 & 0xff, four16 & 0xff,
+                )
+                let hit_hi = land_single_hit(
+                    std.simd.u64x8.load_slice(col_p, i + 8),
+                    std.simd.u64x8.load_slice(col_q, i + 8),
+                    az, azz, a_salts, g_mask >> 8,
+                    two16 >> 8, three16 >> 8, four16 >> 8,
+                )
+                let hit16 = hit_lo | (hit_hi << 8)
+                let g16 = (std.simd.u16x16.splat(g_mask.to_u16()) & bits16) != zero16
+                let d16 = (std.simd.u16x16.splat(d_mask.to_u16()) & bits16) != zero16
+                let h16 = (std.simd.u16x16.splat(hit16.to_u16()) & bits16) != zero16
+                let land16 = pick16(g16, v16, c16)
+                let drowned16 = (d16 & h16) | (g16 & !h16)
+                let res16 = if old {
+                    pick16(drowned16, pick16(land16 == snow16, froz16, zero16), land16)
+                } else {
+                    pick16(drowned16 & (land16 != freeze16), zero16, land16)
+                }
+                std.simd.u16x16.store_slice(res16, mut out, i)
+            }
+        }
+        i += 16
+    }
+}
+
+/// The choice and the number of land corners after one more corner.
+@inline(always) @overflow(wrap)
+priv fn consider(takes: simd<u64, 8>, v: simd<u64, 8>, n: simd<u64, 8>, corner: simd<u64, 8>) -> (simd<u64, 8>, simd<u64, 8>) {
+    let land = corner != 0
+    (pick(land & ((takes >> n) & 1 != 0), corner, v), n + flag(land, 0))
+}
+
+/// Bit `k` where the mask is set.
+@inline(always) @overflow(wrap)
+priv fn flag(m: simd<bool, 8>, k: u64) -> simd<u64, 8> { pick(m, std.simd.u64x8.splat(1 << k), std.simd.u64x8.splat(0)) }
+
+/// Half of the open water becomes warm land. Only bit 24 is used, so 16 cells run at once in
+/// 32-bit math with no branches. Columns run east to west so tail writes are overwritten.
+@inline(never) @overflow(wrap)
+priv fn run_island(mut out: [u16], a: Area, below: [u16], from: Area, a_start: u32) {
+    if below.len() < 18 || out.len() < 16 { return }
+    let blim = below.len() - 18
+    let olim = out.len() - 16
+    let zero16 = std.simd.u16x16.splat(0)
+    let warm16 = std.simd.u16x16.splat(WARM)
+    let zero32 = std.simd.u32x16.splat(0)
+    let b32 = std.simd.u32x16.splat(B32)
+    let a32_inv = std.simd.u32x16.splat(A32_INV)
+    let iota = std.simd.u32x16.from_array(A32_IOTA16_1)
+    let b = blocks(a.w, 16)
+    while b > 0 {
+        b -= 1
+        let col = 16 * b
+        let x = a.x + col.to_i64()
+        let ax = iota + (x.to_u32() * A32)
+        let t0 = step32_t(ax + a_start, zero32)
+        let p = step32_t(t0, ax)
+        let q = t0 + t0 + b32
+        let north = from.index(x, a.z - 1)
+        let row = from.index(x - 1, a.z)
+        let south = from.index(x, a.z + 1)
+        let dst = col
+        let az = a.z.to_u32() * A32
+        let j: u64 = 0
+        while j < a.h && north <= blim && row <= blim && south <= blim && dst <= olim {
+            let c = std.simd.u16x16.load_slice(below, row + 1)
+            let open = (c
+                | std.simd.u16x16.load_slice(below, north)
+                | std.simd.u16x16.load_slice(below, row + 2)
+                | std.simd.u16x16.load_slice(below, south)
+                | std.simd.u16x16.load_slice(below, row)) == zero16
+            let az_v = std.simd.u32x16.splat(az)
+            let t1 = p + q * az_v + std.simd.u32x16.splat(az * az)
+            let s = (t1 * (t1 + b32) + az_v) * a32_inv
+            std.simd.u16x16.store_slice(pick16(open & !bit(s, 24), warm16, c), mut out, dst)
+            north += from.w
+            row += from.w
+            south += from.w
+            dst += a.w
+            az += A32
+            j += 1
+        }
+    }
+}
+
+/// 1.0 to 1.6: a fifth of the land is snowy.
+@derive(Copy)
+priv struct SnowOld {}
+impl Single for SnowOld {
+    @inline(always) @overflow(wrap)
+    fn rule(t: simd<u64, 8>, _a_salt: simd<u64, 8>, c: simd<u64, 8>) -> simd<u64, 8> {
+        pick(c == 0, c, pick(is_zero(t * A_INV, 5), all(SNOWY_TUNDRA), all(PLAINS)))
+    }
+}
+
+/// 1.7 and later: the climate of all land.
+@derive(Copy)
+priv struct Snow {}
+impl Single for Snow {
+    @inline(always) @overflow(wrap)
+    fn rule(t: simd<u64, 8>, _a_salt: simd<u64, 8>, c: simd<u64, 8>) -> simd<u64, 8> {
+        pick(c == 0, c, entry(std.simd.u64x8.splat(CLIMATES), draw(t * A_INV, 6)))
+    }
+}
+
+/// Replaces `want` with `to` whenever an orthogonal neighbour is `lo` or `lo + 1`.
+/// Handles `Cool` (warm beside cold/freezing -> lush) and `Heat` (freezing beside warm/lush -> cold)
+/// directly on 16 cells at once with no random numbers.
+@inline(always) @overflow(wrap)
+priv fn run_edge(mut out: [u16], a: Area, below: [u16], from: Area, want: u16, lo: u16, to: u16) {
+    let n = 16 * blocks(a.w, 16)
+    for j in 0..a.h {
+        let z = a.z + j.to_i64()
+        let north = from.index(a.x, z - 1)
+        let row = from.index(a.x - 1, z)
+        let south = from.index(a.x, z + 1)
+        let dst = j * a.w
+        edge_row(mut out[dst..dst + n], below[north..north + n], below[row..row + n + 2], below[south..south + n], want, lo, to)
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn edge_row(mut out: [u16], north: [u16], row: [u16], south: [u16], want: u16, lo: u16, to: u16)
+    requires north.len() == out.len() && row.len() == out.len() + 2 && south.len() == out.len() {
+    let vw = std.simd.u16x16.splat(want)
+    let vlo = std.simd.u16x16.splat(lo)
+    let v1 = std.simd.u16x16.splat(1)
+    let vto = std.simd.u16x16.splat(to)
+    let i: u64 = 0
+    while i < out.len() && out.len() - i >= 16 {
+        let c = std.simd.u16x16.load_slice(row, i + 1)
+        let hit = (c == vw) & (
+            ((std.simd.u16x16.load_slice(north, i) - vlo) <= v1)
+            | ((std.simd.u16x16.load_slice(row, i + 2) - vlo) <= v1)
+            | ((std.simd.u16x16.load_slice(south, i) - vlo) <= v1)
+            | ((std.simd.u16x16.load_slice(row, i) - vlo) <= v1)
+        )
+        std.simd.u16x16.store_slice(pick16(hit, vto, c), mut out, i)
+        i += 16
+    }
+}
+
+/// Water with water on all four sides becomes deep ocean. Processes 16 cells at once.
+@inline(always) @overflow(wrap)
+priv fn run_deep_ocean(mut out: [u16], a: Area, below: [u16], from: Area) {
+    let n = 16 * blocks(a.w, 16)
+    for j in 0..a.h {
+        let z = a.z + j.to_i64()
+        let north = from.index(a.x, z - 1)
+        let row = from.index(a.x - 1, z)
+        let south = from.index(a.x, z + 1)
+        let dst = j * a.w
+        deep_ocean_row(mut out[dst..dst + n], below[north..north + n], below[row..row + n + 2], below[south..south + n])
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn deep_ocean_row(mut out: [u16], north: [u16], row: [u16], south: [u16])
+    requires north.len() == out.len() && row.len() == out.len() + 2 && south.len() == out.len() {
+    let zero = std.simd.u16x16.splat(0)
+    let deep = std.simd.u16x16.splat(DEEP_OCEAN)
+    let i: u64 = 0
+    while i < out.len() && out.len() - i >= 16 {
+        let c = std.simd.u16x16.load_slice(row, i + 1)
+        let any = c
+            | std.simd.u16x16.load_slice(north, i)
+            | std.simd.u16x16.load_slice(row, i + 2)
+            | std.simd.u16x16.load_slice(south, i)
+            | std.simd.u16x16.load_slice(row, i)
+        std.simd.u16x16.store_slice(pick16(any == zero, deep, c), mut out, i)
+        i += 16
+    }
+}
+
+/// One land cell in thirteen gets a mark from 1 to 15 above its climate, which asks for a rare biome.
+@derive(Copy)
+priv struct Special {}
+impl Single for Special {
+    @inline(always) @overflow(wrap)
+    fn rule(t: simd<u64, 8>, a_salt: simd<u64, 8>, c: simd<u64, 8>) -> simd<u64, 8> {
+        pick((c != 0) & is_zero(t * A_INV, 13), c | ((draw(step_t(t, a_salt) * A_INV, 15) + 1) << 8), c)
+    }
+}
+
+/// Water with water at all corners becomes a mushroom island in one of a hundred tries.
+/// Checks 16 cells at once in `u16x16`, skips RNG on blocks without open water, and stores 16 cells at once.
+@inline(never) @overflow(wrap)
+priv fn run_mushroom(mut out: [u16], a: Area, below: [u16], from: Area, col_p: [u64], col_q: [u64], a_start: u64) {
+    let zero16 = std.simd.u16x16.splat(0)
+    let mush16 = std.simd.u16x16.splat(MUSHROOM_FIELDS)
+    let bits16 = std.simd.u16x16.from_array([1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768])
+    let az_val = a.z.to_u64() * A
+    if a.w <= 8 {
+        if below.len() < 18 || out.len() < 16 { return }
+        let blim = below.len() - 18
+        let olim = out.len() - 16
+        let valid: u32 = (1u32 << a.w.to_u32()) - 1
+        let p = all(0)
+        let q = all(0)
+        let has_pq = false
+        let north = from.index(a.x - 1, a.z - 1)
+        let row = from.index(a.x, a.z)
+        let south = from.index(a.x - 1, a.z + 1)
+        let dst: u64 = 0
+        let j: u64 = 0
+        while j < a.h && north <= blim && row <= blim && south <= blim && dst <= olim {
+            let c16 = std.simd.u16x16.load_slice(below, row)
+            let open16 = (c16
+                | std.simd.u16x16.load_slice(below, north)
+                | std.simd.u16x16.load_slice(below, north + 2)
+                | std.simd.u16x16.load_slice(below, south)
+                | std.simd.u16x16.load_slice(below, south + 2)) == zero16
+            let m = std.simd.boolx16.bitmask(open16) & valid
+            if m == 0 {
+                std.simd.u16x16.store_slice(c16, mut out, dst)
+            } else {
+                if !has_pq {
+                    let (p0, q0) = col_pq_one(a.x, a_start)
+                    p = p0
+                    q = q0
+                    has_pq = true
+                }
+                let az = std.simd.u64x8.splat(az_val)
+                let azz = std.simd.u64x8.splat(az_val * az_val)
+                let hit_m = std.simd.boolx8.bitmask(is_zero(first_draw(p, q, az, azz), 100)) & m
+                let res = pick16((std.simd.u16x16.splat(hit_m.to_u16()) & bits16) != zero16, mush16, c16)
+                std.simd.u16x16.store_slice(res, mut out, dst)
+            }
+            north += from.w
+            row += from.w
+            south += from.w
+            dst += a.w
+            az_val += A
+            j += 1
+        }
+        return
+    }
+    let n16 = 16 * blocks(a.w, 16)
+    for j in 0..a.h {
+        let z = a.z + j.to_i64()
+        let az = std.simd.u64x8.splat(az_val)
+        let azz = std.simd.u64x8.splat(az_val * az_val)
+        let north = from.index(a.x - 1, z - 1)
+        let row = from.index(a.x, z)
+        let south = from.index(a.x - 1, z + 1)
+        let dst = j * a.w
+        mushroom_row(mut out[dst..dst + n16], below[north..north + n16 + 2], below[row..row + n16], below[south..south + n16 + 2], col_p[0..n16], col_q[0..n16], az, azz)
+        az_val += A
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn mushroom_row(mut out: [u16], north: [u16], row: [u16], south: [u16], col_p: [u64], col_q: [u64], az: simd<u64, 8>, azz: simd<u64, 8>)
+    requires north.len() == out.len() + 2 && row.len() == out.len() && south.len() == out.len() + 2 && col_p.len() == out.len() && col_q.len() == out.len() {
+    let zero16 = std.simd.u16x16.splat(0)
+    let mush16 = std.simd.u16x16.splat(MUSHROOM_FIELDS)
+    let bits16 = std.simd.u16x16.from_array([1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768])
+    let i: u64 = 0
+    while i < out.len() && out.len() - i >= 16 {
+        let c16 = std.simd.u16x16.load_slice(row, i)
+        let open16 = (c16
+            | std.simd.u16x16.load_slice(north, i)
+            | std.simd.u16x16.load_slice(north, i + 2)
+            | std.simd.u16x16.load_slice(south, i)
+            | std.simd.u16x16.load_slice(south, i + 2)) == zero16
+        let s_lo = first_draw(std.simd.u64x8.load_slice(col_p, i), std.simd.u64x8.load_slice(col_q, i), az, azz)
+        let s_hi = first_draw(std.simd.u64x8.load_slice(col_p, i + 8), std.simd.u64x8.load_slice(col_q, i + 8), az, azz)
+        let hit_m = std.simd.boolx8.bitmask(is_zero(s_lo, 100)) | (std.simd.boolx8.bitmask(is_zero(s_hi, 100)) << 8)
+        let hit16 = (std.simd.u16x16.splat(hit_m.to_u16()) & bits16) != zero16
+        std.simd.u16x16.store_slice(pick16(open16 & hit16, mush16, c16), mut out, i)
+        i += 16
+    }
+}
+
+
+
+@inline(always) @overflow(wrap)
+priv fn draw_with_per(s: simd<u64, 8>, n_v: simd<u64, 8>, per_v: simd<u64, 8>) -> simd<u64, 8> {
+    let frac = (((s ^ (1 << 63)) >> 24) - (1 << 39)) * per_v + (1 << 40)
+    ((frac >> 32) * n_v) >> 32
+}
+
+/// Up to 1.6: any biome on plain land, snow on the rest, which may also be taiga from 1.3 on.
+/// Skips random draws on 16-cell strips that are all water or mushroom islands.
+@inline(never) @overflow(wrap)
+priv fn run_biome_old(mut out: [u16], a: Area, below: [u16], from: Area, col_p: [u64], col_q: [u64], a_start: u64, choices: u64, per_c: u64, cold_taiga: bool) {
+    let zero16 = std.simd.u16x16.splat(0)
+    let mush16 = std.simd.u16x16.splat(MUSHROOM_FIELDS)
+    let plains16 = std.simd.u16x16.splat(PLAINS)
+    let snow16 = std.simd.u16x16.splat(SNOWY_TUNDRA)
+    let n_v = std.simd.u64x8.splat(choices)
+    let per_v = std.simd.u64x8.splat(per_c)
+    let az_val = a.z.to_u64() * A
+    if a.w <= 8 {
+        if below.len() < 16 || out.len() < 16 { return }
+        let blim = below.len() - 16
+        let olim = out.len() - 16
+        let valid: u32 = (1u32 << a.w.to_u32()) - 1
+        let p = all(0)
+        let q = all(0)
+        let has_pq = false
+        let at = from.index(a.x, a.z)
+        let dst: u64 = 0
+        let j: u64 = 0
+        while j < a.h && at <= blim && dst <= olim {
+            let c16 = std.simd.u16x16.load_slice(below, at)
+            let keep16 = (c16 == zero16) | (c16 == mush16)
+            let need16 = if cold_taiga { !keep16 } else { c16 == plains16 }
+            if (std.simd.boolx16.bitmask(need16) & valid) == 0 {
+                let res16 = if cold_taiga { c16 } else { pick16(keep16, c16, snow16) }
+                std.simd.u16x16.store_slice(res16, mut out, dst)
+            } else {
+                if !has_pq {
+                    let (p0, q0) = col_pq_one(a.x, a_start)
+                    p = p0
+                    q = q0
+                    has_pq = true
+                }
+                let az = std.simd.u64x8.splat(az_val)
+                let azz = std.simd.u64x8.splat(az_val * az_val)
+                let s = first_draw(p, q, az, azz)
+                store(mut out, dst, biome_old(widen_lo(c16), draw_with_per(s, n_v, per_v), cold_taiga))
+            }
+            at += from.w
+            dst += a.w
+            az_val += A
+            j += 1
+        }
+        return
+    }
+    let n16 = 16 * blocks(a.w, 16)
+    for j in 0..a.h {
+        let z = a.z + j.to_i64()
+        let az = std.simd.u64x8.splat(az_val)
+        let azz = std.simd.u64x8.splat(az_val * az_val)
+        let at = from.index(a.x, z)
+        let dst = j * a.w
+        biome_old_row(mut out[dst..dst + n16], below[at..at + n16], col_p[0..n16], col_q[0..n16], a.w, az, azz, n_v, per_v, cold_taiga)
+        az_val += A
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn biome_old_row(mut out: [u16], below: [u16], col_p: [u64], col_q: [u64], w: u64, az: simd<u64, 8>, azz: simd<u64, 8>, n_v: simd<u64, 8>, per_v: simd<u64, 8>, cold_taiga: bool)
+    requires below.len() == out.len() && col_p.len() == out.len() && col_q.len() == out.len() {
+    let zero16 = std.simd.u16x16.splat(0)
+    let mush16 = std.simd.u16x16.splat(MUSHROOM_FIELDS)
+    let plains16 = std.simd.u16x16.splat(PLAINS)
+    let snow16 = std.simd.u16x16.splat(SNOWY_TUNDRA)
+    let i: u64 = 0
+    while i < out.len() && out.len() - i >= 16 {
+        let rem = w - i
+        let valid: u32 = if rem >= 16 { 0xffff } else { (1u32 << rem.to_u32()) - 1 }
+        let c16 = std.simd.u16x16.load_slice(below, i)
+        let keep16 = (c16 == zero16) | (c16 == mush16)
+        let need16 = if cold_taiga { !keep16 } else { c16 == plains16 }
+        let m = std.simd.boolx16.bitmask(need16) & valid
+        if m == 0 {
+            let res16 = if cold_taiga { c16 } else { pick16(keep16, c16, snow16) }
+            std.simd.u16x16.store_slice(res16, mut out, i)
+        } else {
+            let fixed16 = if cold_taiga { c16 } else { pick16(keep16, c16, snow16) }
+            if (m & 0xff) == 0 {
+                copy_lo8(mut out, i, fixed16)
+            } else {
+                let s = first_draw(std.simd.u64x8.load_slice(col_p, i), std.simd.u64x8.load_slice(col_q, i), az, azz)
+                store(mut out, i, biome_old(widen_lo(c16), draw_with_per(s, n_v, per_v), cold_taiga))
+            }
+            if rem > 8 {
+                if (m >> 8) == 0 {
+                    copy_hi8(mut out, i + 8, fixed16)
+                } else {
+                    let s = first_draw(std.simd.u64x8.load_slice(col_p, i + 8), std.simd.u64x8.load_slice(col_q, i + 8), az, azz)
+                    store(mut out, i + 8, biome_old(widen_hi(c16), draw_with_per(s, n_v, per_v), cold_taiga))
+                }
+            }
+        }
+        i += 16
+    }
+}
+
+/// Up to 1.6: any biome on plain land, snow on the rest, which may also be taiga from 1.3 on.
+@inline(always)
+priv fn biome_old(c: simd<u64, 8>, choice: simd<u64, 8>, cold_taiga: bool) -> simd<u64, 8> {
+    let b = entry(std.simd.u64x8.splat(OLD_BIOMES), choice)
+    let free = c == PLAINS.to_u64()
+    let kept = if cold_taiga { free | (b == TAIGA.to_u64()) } else { free }
+    pick((c == 0) | (c == MUSHROOM_FIELDS.to_u64()), c, pick(kept, b, all(SNOWY_TUNDRA)))
+}
+
+/// 1.7 and later: the climate and the mark of `special` choose the list to draw from.
+@derive(Copy)
+priv struct ClimateBiome {}
+impl Single for ClimateBiome {
+    @inline(always) @overflow(wrap)
+    fn rule(t: simd<u64, 8>, _a_salt: simd<u64, 8>, c: simd<u64, 8>) -> simd<u64, 8> {
+        let s = t * A_INV
+        let climate = c & 255
+        let list = by_climate(climate, WARM_BIOMES, LUSH_BIOMES, COLD_BIOMES, SNOW_BIOMES)
+        let rare = by_climate(climate, RARE_WARM, RARE_LUSH, RARE_COLD, SNOW_BIOMES)
+        let i = pick(climate <= LUSH.to_u64(), draw(s, 6), (s >> 24) & 3)
+        // Water and mushroom islands stay.
+        pick((climate == 0) | (climate > FREEZING.to_u64()), climate, entry(pick(c > 255, rare, list), i))
+    }
+}
+
+@inline(always)
+priv fn by_climate(climate: simd<u64, 8>, warm: u64, lush: u64, cold: u64, freezing: u64) -> simd<u64, 8> {
+    let v = std.simd.u64x8.splat(freezing)
+    v = pick(climate == COLD.to_u64(), std.simd.u64x8.splat(cold), v)
+    v = pick(climate == LUSH.to_u64(), std.simd.u64x8.splat(lush), v)
+    pick(climate == WARM.to_u64(), std.simd.u64x8.splat(warm), v)
+}
+
+/// A tenth of the jungle is bamboo.
+@derive(Copy)
+priv struct Bamboo {}
+impl Single for Bamboo {
+    @inline(always) @overflow(wrap)
+    fn rule(t: simd<u64, 8>, _a_salt: simd<u64, 8>, c: simd<u64, 8>) -> simd<u64, 8> {
+        pick((c == JUNGLE.to_u64()) & is_zero(t * A_INV, 10), all(BAMBOO_JUNGLE), c)
+    }
+}
+
+// Climates, the values of `snow:1024` to `mushroom:256` in 1.7 and later.
+
+pub const WARM: u16 = 1
+pub const LUSH: u16 = 2
+pub const COLD: u16 = 3
+pub const FREEZING: u16 = 4
+
+// Biomes that exist down to 1:64. Water is `OCEAN` in the land and climate layers too.
+
+pub const OCEAN: u16 = 0
+pub const PLAINS: u16 = 1
+pub const DESERT: u16 = 2
+pub const MOUNTAINS: u16 = 3
+pub const FOREST: u16 = 4
+pub const TAIGA: u16 = 5
+pub const SWAMP: u16 = 6
+pub const FROZEN_OCEAN: u16 = 10
+pub const SNOWY_TUNDRA: u16 = 12
+pub const MUSHROOM_FIELDS: u16 = 14
+pub const JUNGLE: u16 = 21
+pub const DEEP_OCEAN: u16 = 24
+pub const BIRCH_FOREST: u16 = 27
+pub const DARK_FOREST: u16 = 29
+pub const SNOWY_TAIGA: u16 = 30
+pub const GIANT_TREE_TAIGA: u16 = 32
+pub const SAVANNA: u16 = 35
+pub const WOODED_BADLANDS_PLATEAU: u16 = 38
+pub const BADLANDS_PLATEAU: u16 = 39
+pub const BAMBOO_JUNGLE: u16 = 168
+
+priv const CLIMATES: u64 = table([FREEZING, COLD, WARM, WARM, WARM, WARM])
+priv const OLD_BIOMES: u64 = table([DESERT, FOREST, MOUNTAINS, SWAMP, PLAINS, TAIGA, JUNGLE])
+priv const WARM_BIOMES: u64 = table([DESERT, DESERT, DESERT, SAVANNA, SAVANNA, PLAINS])
+priv const LUSH_BIOMES: u64 = table([FOREST, DARK_FOREST, MOUNTAINS, PLAINS, BIRCH_FOREST, SWAMP])
+priv const COLD_BIOMES: u64 = table([FOREST, MOUNTAINS, TAIGA, PLAINS])
+priv const SNOW_BIOMES: u64 = table([SNOWY_TUNDRA, SNOWY_TUNDRA, SNOWY_TUNDRA, SNOWY_TAIGA])
+/// Minecraft draws from three here. Six give the same choice, since a draw from six modulo three is one.
+priv const RARE_WARM: u64 = table([BADLANDS_PLATEAU, WOODED_BADLANDS_PLATEAU, WOODED_BADLANDS_PLATEAU, BADLANDS_PLATEAU, WOODED_BADLANDS_PLATEAU, WOODED_BADLANDS_PLATEAU])
+priv const RARE_LUSH: u64 = table([JUNGLE, JUNGLE, JUNGLE, JUNGLE, JUNGLE, JUNGLE])
+priv const RARE_COLD: u64 = table([GIANT_TREE_TAIGA, GIANT_TREE_TAIGA, GIANT_TREE_TAIGA, GIANT_TREE_TAIGA])
+
+/// The draw that makes a biome on plain land up to 1.6: from how many, and which one. A biome that
+/// no single draw makes there gives nothing.
+pub fn old_biome_draw(v: bloodseed.version.Version, id: u16) -> Option<(u64, u64)> {
+    let n: u64 = match v {
+        .Beta1_8 | .V1_0 => 6
+        .V1_2 | .V1_3 => 7
+        .V1_7 | .V1_14 => 0
+    }
+    for i in 0..n { if OLD_BIOMES >> (8 * i) & 255 == id.to_u64() { return .Some((n, i)) } }
+    .None
+}
+
+/// A biome of the overworld in Beta 1.8 to 1.17.
+pub struct Biome {
+    /// The number in the world format.
+    pub id: u16
+    /// The name since 1.13.
+    pub name: str
+    /// The usual map colour, as 0xRRGGBB.
+    pub colour: u32
+}
+
+/// All overworld biomes, with the ids, names and colours of cubiomes.
+pub const BIOMES: [Biome; 67] = [
+    Biome { id: 0, name: "ocean", colour: 0x000070 },
+    Biome { id: 1, name: "plains", colour: 0x8db360 },
+    Biome { id: 2, name: "desert", colour: 0xfa9418 },
+    Biome { id: 3, name: "mountains", colour: 0x606060 },
+    Biome { id: 4, name: "forest", colour: 0x056621 },
+    Biome { id: 5, name: "taiga", colour: 0x0b6a5f },
+    Biome { id: 6, name: "swamp", colour: 0x07f9b2 },
+    Biome { id: 7, name: "river", colour: 0x0000ff },
+    Biome { id: 10, name: "frozen_ocean", colour: 0x7070d6 },
+    Biome { id: 11, name: "frozen_river", colour: 0xa0a0ff },
+    Biome { id: 12, name: "snowy_tundra", colour: 0xffffff },
+    Biome { id: 13, name: "snowy_mountains", colour: 0xa0a0a0 },
+    Biome { id: 14, name: "mushroom_fields", colour: 0xff00ff },
+    Biome { id: 15, name: "mushroom_field_shore", colour: 0xa000ff },
+    Biome { id: 16, name: "beach", colour: 0xfade55 },
+    Biome { id: 17, name: "desert_hills", colour: 0xd25f12 },
+    Biome { id: 18, name: "wooded_hills", colour: 0x22551c },
+    Biome { id: 19, name: "taiga_hills", colour: 0x163933 },
+    Biome { id: 20, name: "mountain_edge", colour: 0x72789a },
+    Biome { id: 21, name: "jungle", colour: 0x507b0a },
+    Biome { id: 22, name: "jungle_hills", colour: 0x2c4205 },
+    Biome { id: 23, name: "jungle_edge", colour: 0x60930f },
+    Biome { id: 24, name: "deep_ocean", colour: 0x000030 },
+    Biome { id: 25, name: "stone_shore", colour: 0xa2a284 },
+    Biome { id: 26, name: "snowy_beach", colour: 0xfaf0c0 },
+    Biome { id: 27, name: "birch_forest", colour: 0x307444 },
+    Biome { id: 28, name: "birch_forest_hills", colour: 0x1f5f32 },
+    Biome { id: 29, name: "dark_forest", colour: 0x40511a },
+    Biome { id: 30, name: "snowy_taiga", colour: 0x31554a },
+    Biome { id: 31, name: "snowy_taiga_hills", colour: 0x243f36 },
+    Biome { id: 32, name: "giant_tree_taiga", colour: 0x596651 },
+    Biome { id: 33, name: "giant_tree_taiga_hills", colour: 0x454f3e },
+    Biome { id: 34, name: "wooded_mountains", colour: 0x5b7352 },
+    Biome { id: 35, name: "savanna", colour: 0xbdb25f },
+    Biome { id: 36, name: "savanna_plateau", colour: 0xa79d64 },
+    Biome { id: 37, name: "badlands", colour: 0xd94515 },
+    Biome { id: 38, name: "wooded_badlands_plateau", colour: 0xb09765 },
+    Biome { id: 39, name: "badlands_plateau", colour: 0xca8c65 },
+    Biome { id: 44, name: "warm_ocean", colour: 0x0000ac },
+    Biome { id: 45, name: "lukewarm_ocean", colour: 0x000090 },
+    Biome { id: 46, name: "cold_ocean", colour: 0x202070 },
+    Biome { id: 48, name: "deep_lukewarm_ocean", colour: 0x000040 },
+    Biome { id: 49, name: "deep_cold_ocean", colour: 0x202038 },
+    Biome { id: 50, name: "deep_frozen_ocean", colour: 0x404090 },
+    Biome { id: 129, name: "sunflower_plains", colour: 0xb5db88 },
+    Biome { id: 130, name: "desert_lakes", colour: 0xffbc40 },
+    Biome { id: 131, name: "gravelly_mountains", colour: 0x888888 },
+    Biome { id: 132, name: "flower_forest", colour: 0x2d8e49 },
+    Biome { id: 133, name: "taiga_mountains", colour: 0x339287 },
+    Biome { id: 134, name: "swamp_hills", colour: 0x2fffda },
+    Biome { id: 140, name: "ice_spikes", colour: 0xb4dcdc },
+    Biome { id: 149, name: "modified_jungle", colour: 0x78a332 },
+    Biome { id: 151, name: "modified_jungle_edge", colour: 0x88bb37 },
+    Biome { id: 155, name: "tall_birch_forest", colour: 0x589c6c },
+    Biome { id: 156, name: "tall_birch_hills", colour: 0x47875a },
+    Biome { id: 157, name: "dark_forest_hills", colour: 0x687942 },
+    Biome { id: 158, name: "snowy_taiga_mountains", colour: 0x597d72 },
+    Biome { id: 160, name: "giant_spruce_taiga", colour: 0x818e79 },
+    Biome { id: 161, name: "giant_spruce_taiga_hills", colour: 0x6d7766 },
+    Biome { id: 162, name: "modified_gravelly_mountains", colour: 0x839b7a },
+    Biome { id: 163, name: "shattered_savanna", colour: 0xe5da87 },
+    Biome { id: 164, name: "shattered_savanna_plateau", colour: 0xcfc58c },
+    Biome { id: 165, name: "eroded_badlands", colour: 0xff6d3d },
+    Biome { id: 166, name: "modified_wooded_badlands_plateau", colour: 0xd8bf8d },
+    Biome { id: 167, name: "modified_badlands_plateau", colour: 0xf2b48d },
+    Biome { id: 168, name: "bamboo_jungle", colour: 0x849500 },
+    Biome { id: 169, name: "bamboo_jungle_hills", colour: 0x5c6c04 },
+]
+
+/// The name of a biome, such as `plains`, or `unknown`.
+pub fn biome_name(id: u16) -> str {
+    for b in BIOMES { if b.id == id { return b.name.clone() } }
+    "unknown"
+}
+
+/// The map colour of a biome as 0xRRGGBB, black if unknown.
+pub fn biome_colour(id: u16) -> u32 {
+    for b in BIOMES { if b.id == id { return b.colour } }
+    0
+}

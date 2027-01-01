@@ -1,0 +1,36 @@
+namespace bloodseed.parts
+
+const P: bloodseed.earth.Placement = bloodseed.earth.Placement { scale: 7.0, x: 0, z: 0 }
+
+/// Earth on the window of `P`, without the land west of `from` degrees.
+fn earth(from: f64) -> Vec<u64> {
+    let share = bloodseed.figure.earth().land_share(P, bloodseed.earth.Grid { x: 0, z: 0, side: 256, width: 112, height: 64 })
+    let map: Vec<u64> = Vec.filled(128, 0)
+    for z in 0..64u64 {
+        for x in 0..112u64 {
+            if share[z * 112 + x] >= 0.5 && (x.to_f64() + 0.5) / 112.0 * 360.0 - 180.0 > from { map[(x >> 6) * 64 + z] |= 1 << (x & 63) }
+        }
+    }
+    map
+}
+
+test "Earth has all parts, and half of it or a world without sea does not" {
+    let p = Parts.new(bloodseed.figure.earth(), P, bloodseed.score.Target.new(bloodseed.figure.earth(), P, 0, 0, 7, 4), 0, 0, 7, 4)
+    assert p.least(earth(-180.0)) == 1.0
+    assert p.least(earth(-30.0)) == 0.0
+    let flood: Vec<u64> = Vec.filled(128, std.u64.MAX)
+    assert p.least(flood) == 0.0
+    let shares = p.shares(earth(-30.0))
+    assert shares[0] == 0.0 && shares[2] > 0.99 && shares[6] == 1.0
+}
+
+test "the look of Earth is best, and a missing Australia costs more than its surface" {
+    let t = bloodseed.score.Target.new(bloodseed.figure.earth(), P, 0, 0, 7, 4)
+    let p = Parts.new(bloodseed.figure.earth(), P, t, 0, 0, 7, 4)
+    let all = earth(-180.0)
+    let without = all.clone()
+    for z in 0..64u64 { for x in 88..112u64 { if z >= 35 && z < 50 { without[(x >> 6) * 64 + z] &= ~(1u64 << (x & 63)) } } }
+    // Earth itself falls short of one, as a cell is all land or none.
+    assert p.looks(all) > 0.85 && p.looks(all) <= 1.0
+    assert p.looks(all) - p.looks(without) > 1.5 * (t.score(all) - t.score(without)) && t.score(without) < t.score(all)
+}

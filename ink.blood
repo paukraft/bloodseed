@@ -1,0 +1,845 @@
+/// Pictures drawn cell by cell in one biome or climate, followed by exactly two zooms, so the shape
+/// stays clean. The zooms use the low 26 bits of the seed alone, so they are known before the solver
+/// runs and the pattern can be made for them.
+namespace bloodseed.ink
+
+/// Which cells have to be ink for a picture of a given size.
+pub struct Plan {
+    /// Size of the pattern in cells, with a free border of one cell.
+    pub nx: u64
+    pub nz: u64
+    pub ink: Vec<u8>
+    /// The picture's box in quarter cells, counted from four times the pattern's corner.
+    pub box: bloodseed.match.Fit
+    /// The figure's share of every quarter cell the pattern reaches.
+    pub shares: Vec<f32>
+    /// The same for every part of the figure, and for its gaps last.
+    pub parts: Vec<Vec<f32>>
+    /// Tells pictures apart: a hash of all shares and parts, set by [[plan]].
+    pub stamp: u64 = 0
+    /// Average agreement after random zooms, and the cost in seed bits.
+    pub mean: f64 = 0.0
+    pub bits: f64 = 0.0
+    pub kind: Kind
+}
+
+/// What the ink is: `nextInt(n) == want` in the layer with salt `salt`, then zooms with two salts.
+@derive(Copy)
+pub struct Kind { pub salt: u64, pub n: u64, pub want: u64, pub zooms: (u64, u64) }
+
+
+/// Seed bits for one ink cell, and for one cell that must stay free.
+fn Kind.costs(k: Kind) -> (f64, f64) {
+    let n = k.n.to_f64()
+    (std.f64.log2(n), std.f64.log2(n / (n - 1.0)))
+}
+
+const A32: u32 = bloodseed.rng.A.to_u32()
+const B32: u32 = bloodseed.rng.B.to_u32()
+const A32_INV: u32 = inv32(A32)
+const IOTA2: [u32; 16] = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30]
+
+@overflow(wrap)
+fn inv32(odd: u32) -> u32 {
+    let x = odd
+    for _ in 0..4 { x = x * (2 - odd * x) }
+    x
+}
+
+@inline(always)
+fn splat32(x: u32) -> simd<u32, 16> { std.simd.u32x16.splat(x) }
+
+/// Spreads the low 16 bits into even bit positions (bit `i` moves to bit `2 * i`).
+@inline(always) @overflow(wrap)
+fn spread2_16(v: u64) -> u64 {
+    let x = v & 0xffff
+    x = (x | (x << 8)) & 0x00ff_00ff
+    x = (x | (x << 4)) & 0x0f0f_0f0f
+    x = (x | (x << 2)) & 0x3333_3333
+    (x | (x << 1)) & 0x5555_5555
+}
+
+/// Spreads 16 16-bit masks in parallel into even bit positions using a single `u32x16` vector.
+@inline(always) @overflow(wrap)
+fn spread2_16x16(vals: [u32; 16]) -> [u32; 16] {
+    let x = std.simd.u32x16.from_array(vals) & splat32(0xffff)
+    x = (x | (x << splat32(8))) & splat32(0x00ff_00ff)
+    x = (x | (x << splat32(4))) & splat32(0x0f0f_0f0f)
+    x = (x | (x << splat32(2))) & splat32(0x3333_3333)
+    std.simd.u32x16.to_array((x | (x << splat32(1))) & splat32(0x5555_5555))
+}
+
+/// Spreads 8 16-bit masks in parallel into even bit positions using a single `u32x8` vector.
+@inline(always) @overflow(wrap)
+fn spread2_8x16(vals: [u32; 8]) -> [u32; 8] {
+    let x = std.simd.u32x8.from_array(vals) & std.simd.u32x8.splat(0xffff)
+    x = (x | (x << std.simd.u32x8.splat(8))) & std.simd.u32x8.splat(0x00ff_00ff)
+    x = (x | (x << std.simd.u32x8.splat(4))) & std.simd.u32x8.splat(0x0f0f_0f0f)
+    x = (x | (x << std.simd.u32x8.splat(2))) & std.simd.u32x8.splat(0x3333_3333)
+    std.simd.u32x8.to_array((x | (x << std.simd.u32x8.splat(1))) & std.simd.u32x8.splat(0x5555_5555))
+}
+
+const CACHE_SLOTS: u64 = 64
+const VBIT8_LO: [u32; 8] = [1, 2, 4, 8, 16, 32, 64, 128]
+const VBIT8_HI: [u32; 8] = [256, 512, 1024, 2048, 4096, 8192, 16384, 32768]
+
+/// Copyable metadata for one part (or gap), indexing into `Zoomer.tile_meta` and `Zoomer.tile_w`.
+@derive(Copy)
+struct PartMeta {
+    whole: f32
+    t0: u64
+    t1: u64
+}
+
+/// Copyable cached judge metadata for one `(shares, parts)` shape, using 16-wide `f32x16` tiles.
+@derive(Copy)
+struct CachedJudge {
+    valid: bool = false
+    nx: u64 = 0
+    nz: u64 = 0
+    bx: u64 = 0
+    bz: u64 = 0
+    bw: u64 = 0
+    bh: u64 = 0
+    sh_len: u64 = 0
+    np: u64 = 0
+    sig: u64 = 0
+    all: f32 = 0.0
+    denom_f: f32 = 0.0
+    inv_n: f32 = 0.0
+    shares_from_parts: bool = false
+    sh_t0: u64 = 0
+    sh_t1: u64 = 0
+    parts_off: u64 = 0
+}
+
+/// Working memory for the zooms, plus a flat Copy cache of 16-wide float tiles for masked SIMD judging.
+pub struct Zoomer {
+    half: Vec<u8>
+    pub full: Vec<u8>
+    cache: Vec<CachedJudge>
+    tile_meta: Vec<u32>
+    tile_w: Vec<f32>
+    part_meta: Vec<PartMeta>
+}
+
+pub fn Zoomer.new() -> Zoomer { Zoomer { half: [], full: [], cache: [], tile_meta: [], tile_w: [], part_meta: [] } }
+
+/// A hash of every number in `shares` and `parts`, for [[Plan.stamp]].
+@overflow(wrap)
+fn stamp(shares: [f32], parts: [Vec<f32>]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for v in shares { h = (h ^ v.to_bits().to_u64()) * 0x100000001b3 }
+    for list in parts { for v in list { h = (h ^ v.to_bits().to_u64()) * 0x100000001b3 } }
+    h
+}
+
+@inline(always) @overflow(wrap)
+fn plan_fingerprint(p: Plan) -> (u64, u64) {
+    let sig = p.stamp ^ p.shares.len() * 0x9e3779b97f4a7c15
+    let h = p.box.x.to_bits() ^ p.box.z.to_bits().wrapping_mul(0x9e3779b97f4a7c15) ^ p.box.w.to_bits().wrapping_mul(0xbf58476d1ce4e5b9) ^ p.box.h.to_bits().wrapping_mul(0x94d049bb133111eb) ^ sig
+    let slot = ((h ^ (h >> 32)) ^ ((h ^ (h >> 32)) >> 16)) & (CACHE_SLOTS - 1)
+    (sig, slot)
+}
+
+/// Packs non-zero 16-column horizontal tiles of `vals` into `tile_meta` (`row | (shift << 8)`) and `tile_w`,
+/// padded to an even tile count so `sum_tiles` can unroll two 16-wide tiles (4 accumulators) per step.
+@overflow(wrap)
+fn push_tiles(vals: [f32], fw: u64, fh: u64, mut tile_meta: Vec<u32>, mut tile_w: Vec<f32>) -> (u64, u64) {
+    let t0 = tile_meta.len()
+    for j in 0..fh {
+        let off = j * fw
+        let (first, last): (u64, u64) = (fw, 0)
+        for i in 0..fw {
+            if vals[off + i] != 0.0 {
+                if first == fw { first = i }
+                last = i
+            }
+        }
+        if first == fw { continue }
+        let col = first
+        while col <= last {
+            let any_nz = false
+            let end = std.num.min(fw, col + 16)
+            for k in col..end { if vals[off + k] != 0.0 { any_nz = true; break } }
+            if any_nz {
+                tile_meta.push(j.to_u32() | (col.to_u32() << 8))
+                for k in 0..16u64 {
+                    tile_w.push(if col + k < fw { vals[off + col + k] } else { 0.0 })
+                }
+            }
+            col += 16
+        }
+    }
+    if ((tile_meta.len() - t0) & 1) != 0 {
+        tile_meta.push(0)
+        for _ in 0..16u64 { tile_w.push(0.0) }
+    }
+    (t0, tile_meta.len())
+}
+
+@overflow(wrap)
+fn build_cached_judge(p: Plan, sig: u64, fw: u64, fh: u64, mut m: Zoomer) -> CachedJudge {
+    if m.tile_meta.len() > 65536 {
+        m.tile_meta.clear()
+        m.tile_w.clear()
+        m.part_meta.clear()
+        for idx in 0..m.cache.len() { m.cache[idx].valid = false }
+    }
+    let shares: [f32] = p.shares
+    let (all, squares): (f32, f32) = (0.0, 0.0)
+    for i in 0..shares.len() {
+        let f = shares[i]
+        all += f
+        squares += f * f
+    }
+    let n = shares.len().to_f32()
+    let np = p.parts.len()
+    let shares_from_parts = np >= 2
+    if shares_from_parts {
+        for i in 0..shares.len() {
+            let sum: f32 = 0.0
+            for k in 0..np - 1 { sum += p.parts[k][i] }
+            let diff = shares[i] - sum
+            if diff > 1.0e-6 || diff < -1.0e-6 { shares_from_parts = false; break }
+        }
+    }
+    let (sh_t0, sh_t1) = if shares_from_parts { (0u64, 0u64) } else { push_tiles(shares, fw, fh, mut m.tile_meta, mut m.tile_w) }
+    let parts_off = m.part_meta.len()
+    for k in 0..np {
+        let pv: [f32] = p.parts[k]
+        let whole: f32 = 1.0e-6
+        for i in 0..pv.len() { whole += pv[i] }
+        let (t0, t1) = push_tiles(pv, fw, fh, mut m.tile_meta, mut m.tile_w)
+        m.part_meta.push(PartMeta { whole, t0, t1 })
+    }
+    CachedJudge {
+        valid: true, nx: p.nx, nz: p.nz
+        bx: p.box.x.to_bits(), bz: p.box.z.to_bits(), bw: p.box.w.to_bits(), bh: p.box.h.to_bits()
+        sh_len: shares.len(), np, sig
+        all, denom_f: squares - all * all / n, inv_n: 1.0 / n
+        shares_from_parts, sh_t0, sh_t1, parts_off
+    }
+}
+
+/// Sums pairs of 16-wide float tiles against bit `rows` using four masked `f32x8` accumulators.
+@inline(always) @overflow(wrap)
+fn sum_tiles(
+    tile_meta: [u32], tile_w: [f32], t0: u64, t1: u64, rows: [u64; 64],
+    vbit_lo: simd<u32, 8>, vbit_hi: simd<u32, 8>, zero8: simd<u32, 8>, fzero: simd<f32, 8>
+) -> f32 {
+    if t0 >= t1 { return 0.0 }
+    let tm: [u32] = tile_meta[t0..t1]
+    let tw: [f32] = tile_w[t0 * 16..t1 * 16]
+    let (acc0, acc1, acc2, acc3) = (fzero, fzero, fzero, fzero)
+    let nt = tm.len()
+    let i: u64 = 0
+    while i + 2 <= nt {
+        let meta2: [u32] = tm[i..i + 2]
+        let w4: [f32] = tw[i * 16..i * 16 + 32]
+        let mt0 = meta2[0]
+        let mt1 = meta2[1]
+        let m0 = (rows[(mt0 & 63).to_u64()] >> ((mt0 >> 8) & 63).to_u64()).to_u32()
+        let m1 = (rows[(mt1 & 63).to_u64()] >> ((mt1 >> 8) & 63).to_u64()).to_u32()
+        let vm0 = std.simd.u32x8.splat(m0)
+        let vm1 = std.simd.u32x8.splat(m1)
+        acc0 = acc0 + std.simd.f32x8.select((vm0 & vbit_lo) != zero8, std.simd.f32x8.load_slice(w4, 0), fzero)
+        acc1 = acc1 + std.simd.f32x8.select((vm0 & vbit_hi) != zero8, std.simd.f32x8.load_slice(w4, 8), fzero)
+        acc2 = acc2 + std.simd.f32x8.select((vm1 & vbit_lo) != zero8, std.simd.f32x8.load_slice(w4, 16), fzero)
+        acc3 = acc3 + std.simd.f32x8.select((vm1 & vbit_hi) != zero8, std.simd.f32x8.load_slice(w4, 24), fzero)
+        i += 2
+    }
+    std.simd.f32x8.reduce_add((acc0 + acc1) + (acc2 + acc3))
+}
+
+/// Evaluates agreement directly from bit rows using masked `f32x8` tile sums.
+@inline(always) @overflow(wrap)
+fn judge_cached(c: CachedJudge, tile_meta: [u32], tile_w: [f32], part_meta: [PartMeta], rows: [u64; 64], fh: u64) -> f64 {
+    let ink_u64: u64 = 0
+    for j in 0..fh { ink_u64 += rows[j & 63].popcount() }
+    if ink_u64 == 0 { return 0.0 }
+    let vbit_lo = std.simd.u32x8.from_array(VBIT8_LO)
+    let vbit_hi = std.simd.u32x8.from_array(VBIT8_HI)
+    let zero8 = std.simd.u32x8.splat(0)
+    let fzero = std.simd.f32x8.splat(0.0)
+    let both: f32 = 0.0
+    let least: f32 = 1.0
+    let gap_ratio: f32 = 0.0
+    let np = c.np
+    for k in 0..np {
+        let pk = part_meta[c.parts_off + k]
+        let here = sum_tiles(tile_meta, tile_w, pk.t0, pk.t1, rows, vbit_lo, vbit_hi, zero8, fzero)
+        if k + 1 < np {
+            both += here
+            least = std.num.min(least, here / pk.whole)
+        } else {
+            gap_ratio = here / pk.whole
+        }
+    }
+    if !c.shares_from_parts { both = sum_tiles(tile_meta, tile_w, c.sh_t0, c.sh_t1, rows, vbit_lo, vbit_hi, zero8, fzero) }
+    let ink = ink_u64.to_f32()
+    let shared = both - c.all * ink * c.inv_n
+    let result = shared * shared / (c.denom_f * (ink - ink * ink * c.inv_n) + 1.0e-6)
+    if np > 0 { result *= 1.0 - gap_ratio }
+    (result * least).to_f64()
+}
+
+/// Computes `(tr, bl, br)` 16-bit masks from zoom inputs and RNG bitmasks without spreading.
+@inline(always) @overflow(wrap)
+fn zoom_bits16(a0: u64, r0m: u64, d0: u64, c0: u64, s_bit: u64, t_bit: u64, q_lo: u64, q_hi: u64) -> (u32, u32, u32) {
+    let tr = (r0m & t_bit) | (a0 & ~t_bit)
+    let bl = (d0 & s_bit) | (a0 & ~s_bit)
+    let ab_and = a0 & r0m
+    let ab_or = a0 | r0m
+    let cd_and = d0 & c0
+    let cd_or = d0 | c0
+    let maj = (ab_and & cd_or) | (ab_or & cd_and)
+    let eq2 = (ab_and ^ cd_and) | ((a0 ^ r0m) & (d0 ^ c0))
+    let p01 = (r0m & q_lo) | (a0 & ~q_lo)
+    let p23 = (c0 & q_lo) | (d0 & ~q_lo)
+    let br = maj | (eq2 & ((p23 & q_hi) | (p01 & ~q_hi)))
+    (tr.to_u32(), bl.to_u32(), br.to_u32())
+}
+
+/// Combines 16-column zoom inputs and RNG bitmasks into the top and bottom 32-bit spread bit rows using `u32x4`.
+@inline(always) @overflow(wrap)
+fn zoom_mix16(a0: u64, r0m: u64, d0: u64, c0: u64, s_bit: u64, t_bit: u64, q_lo: u64, q_hi: u64) -> (u64, u64) {
+    let (tr, bl, br) = zoom_bits16(a0, r0m, d0, c0, s_bit, t_bit, q_lo, q_hi)
+    let x = std.simd.u32x4.from_array([a0.to_u32(), tr, bl, br]) & std.simd.u32x4.splat(0xffff)
+    x = (x | (x << std.simd.u32x4.splat(8))) & std.simd.u32x4.splat(0x00ff_00ff)
+    x = (x | (x << std.simd.u32x4.splat(4))) & std.simd.u32x4.splat(0x0f0f_0f0f)
+    x = (x | (x << std.simd.u32x4.splat(2))) & std.simd.u32x4.splat(0x3333_3333)
+    let sp = std.simd.u32x4.to_array((x | (x << std.simd.u32x4.splat(1))) & std.simd.u32x4.splat(0x5555_5555))
+    (sp[0].to_u64() | (sp[1].to_u64() << 1), sp[2].to_u64() | (sp[3].to_u64() << 1))
+}
+
+/// One zoom on bit rows (one u64 per row, output width <= 64). Returns the bitwise OR of all output rows.
+/// When no active column lies past bit 15 (100% of zoom 1 and ~87% of zoom 2), processes two rows in parallel.
+@inline(always) @overflow(wrap)
+fn zoom_bits(src: [u64], w: u64, h: u64, x: i64, z: i64, low: u64, salt: u64, src_or: u64, mut dst: [u64]) -> u64 {
+    let a_salt = A32 * salt.to_u32()
+    let u_st = A32 * low.to_u32()
+    u_st = u_st * (u_st + B32) + a_salt
+    u_st = u_st * (u_st + B32) + a_salt
+    u_st = u_st * (u_st + B32) + a_salt
+    let u_start = u_st * (u_st + B32)
+    let (va, vb, va_inv, vu_start, vu_st) = (splat32(A32), splat32(B32), splat32(A32_INV), splat32(u_start), splat32(u_st))
+    let (vbit24, vbit25, vzero) = (splat32(0x100_0000), splat32(0x200_0000), splat32(0))
+    let vax0 = (splat32((2 * x).to_u32()) + std.simd.u32x16.from_array(IOTA2)) * va
+    let u0_0 = vu_start + vax0
+    let u0_sq0 = u0_0 * (u0_0 + vb)
+    let cols = w - 1
+    let row_mask = (1u64 << cols) - 1
+    let az = A32 * (2 * z).to_u32()
+    let a2 = 2 * A32
+    let dst_or: u64 = 0
+    if cols <= 16 || (src_or >> 16) == 0 {
+        let rows = h - 1
+        let j: u64 = 0
+        while j + 3 < rows {
+            let s5: [u64] = src[j..j + 5]
+            let (r0, r1, r2, r3, r4) = (s5[0], s5[1], s5[2], s5[3], s5[4])
+            if (r0 | r1 | r2 | r3 | r4) == 0 {
+                std.simd.u64x8.store_slice(std.simd.u64x8.splat(0), mut dst, 2 * j)
+                az += 4 * a2
+                j += 4
+                continue
+            }
+            let (a0, r0m, d0, c0) = (r0 & row_mask, (r0 >> 1) & row_mask, r1 & row_mask, (r1 >> 1) & row_mask)
+            let (a1, r1m, d1, c1) = (r1 & row_mask, (r1 >> 1) & row_mask, r2 & row_mask, (r2 >> 1) & row_mask)
+            let (a2m, r2m, d2, c2) = (r2 & row_mask, (r2 >> 1) & row_mask, r3 & row_mask, (r3 >> 1) & row_mask)
+            let (a3, r3m, d3, c3) = (r3 & row_mask, (r3 >> 1) & row_mask, r4 & row_mask, (r4 >> 1) & row_mask)
+            let (vaz0, vaz1, vaz2, vaz3) = (splat32(az), splat32(az + a2), splat32(az + 2 * a2), splat32(az + 3 * a2))
+            let (uA, uB, uC, uD) = (u0_sq0 + vaz0, u0_sq0 + vaz1, u0_sq0 + vaz2, u0_sq0 + vaz3)
+            uA = uA * (uA + vb) + vax0; uB = uB * (uB + vb) + vax0
+            uC = uC * (uC + vb) + vax0; uD = uD * (uD + vb) + vax0
+            let suA = uA * (uA + vb) + vaz0; let suB = uB * (uB + vb) + vaz1
+            let suC = uC * (uC + vb) + vaz2; let suD = uD * (uD + vb) + vaz3
+            let s_bitA = (((va_inv * suA) & vbit24) != vzero).bitmask().to_u64()
+            let s_bitB = (((va_inv * suB) & vbit24) != vzero).bitmask().to_u64()
+            let s_bitC = (((va_inv * suC) & vbit24) != vzero).bitmask().to_u64()
+            let s_bitD = (((va_inv * suD) & vbit24) != vzero).bitmask().to_u64()
+            let tuA = suA * (suA + vb) + vu_st; let tuB = suB * (suB + vb) + vu_st
+            let tuC = suC * (suC + vb) + vu_st; let tuD = suD * (suD + vb) + vu_st
+            let t_bitA = (((va_inv * tuA) & vbit24) != vzero).bitmask().to_u64()
+            let t_bitB = (((va_inv * tuB) & vbit24) != vzero).bitmask().to_u64()
+            let t_bitC = (((va_inv * tuC) & vbit24) != vzero).bitmask().to_u64()
+            let t_bitD = (((va_inv * tuD) & vbit24) != vzero).bitmask().to_u64()
+            let qvA = va_inv * (tuA * (tuA + vb) + vu_st)
+            let qvB = va_inv * (tuB * (tuB + vb) + vu_st)
+            let qvC = va_inv * (tuC * (tuC + vb) + vu_st)
+            let qvD = va_inv * (tuD * (tuD + vb) + vu_st)
+            let (tr0, bl0, br0) = zoom_bits16(a0, r0m, d0, c0, s_bitA, t_bitA, ((qvA & vbit24) != vzero).bitmask().to_u64(), ((qvA & vbit25) != vzero).bitmask().to_u64())
+            let (tr1, bl1, br1) = zoom_bits16(a1, r1m, d1, c1, s_bitB, t_bitB, ((qvB & vbit24) != vzero).bitmask().to_u64(), ((qvB & vbit25) != vzero).bitmask().to_u64())
+            let (tr2, bl2, br2) = zoom_bits16(a2m, r2m, d2, c2, s_bitC, t_bitC, ((qvC & vbit24) != vzero).bitmask().to_u64(), ((qvC & vbit25) != vzero).bitmask().to_u64())
+            let (tr3, bl3, br3) = zoom_bits16(a3, r3m, d3, c3, s_bitD, t_bitD, ((qvD & vbit24) != vzero).bitmask().to_u64(), ((qvD & vbit25) != vzero).bitmask().to_u64())
+            let sp = spread2_16x16([
+                a0.to_u32(), tr0, bl0, br0, a1.to_u32(), tr1, bl1, br1,
+                a2m.to_u32(), tr2, bl2, br2, a3.to_u32(), tr3, bl3, br3
+            ])
+            let (top0, bot0) = (sp[0].to_u64() | (sp[1].to_u64() << 1), sp[2].to_u64() | (sp[3].to_u64() << 1))
+            let (top1, bot1) = (sp[4].to_u64() | (sp[5].to_u64() << 1), sp[6].to_u64() | (sp[7].to_u64() << 1))
+            let (top2, bot2) = (sp[8].to_u64() | (sp[9].to_u64() << 1), sp[10].to_u64() | (sp[11].to_u64() << 1))
+            let (top3, bot3) = (sp[12].to_u64() | (sp[13].to_u64() << 1), sp[14].to_u64() | (sp[15].to_u64() << 1))
+            std.simd.u64x8.store_slice(std.simd.u64x8.from_array([top0, bot0, top1, bot1, top2, bot2, top3, bot3]), mut dst, 2 * j)
+            dst_or |= top0 | bot0 | top1 | bot1 | top2 | bot2 | top3 | bot3
+            az += 4 * a2
+            j += 4
+        }
+        while j + 1 < rows {
+            let s3: [u64] = src[j..j + 3]
+            let (r0, r1, r2) = (s3[0], s3[1], s3[2])
+            if (r0 | r1 | r2) == 0 {
+                std.simd.u64x4.store_slice(std.simd.u64x4.splat(0), mut dst, 2 * j)
+                az += 2 * a2
+                j += 2
+                continue
+            }
+            let (a0, r0m, d0, c0) = (r0 & row_mask, (r0 >> 1) & row_mask, r1 & row_mask, (r1 >> 1) & row_mask)
+            let (a1, r1m, d1, c1) = (r1 & row_mask, (r1 >> 1) & row_mask, r2 & row_mask, (r2 >> 1) & row_mask)
+            // Interleave two independent rows to saturate dual 512-bit vector multipliers; zoom_bits16 is exact even when inactive.
+            let vaz0 = splat32(az)
+            let vaz1 = splat32(az + a2)
+            let uA = u0_sq0 + vaz0
+            let uB = u0_sq0 + vaz1
+            uA = uA * (uA + vb) + vax0
+            uB = uB * (uB + vb) + vax0
+            let suA = uA * (uA + vb) + vaz0
+            let suB = uB * (uB + vb) + vaz1
+            let tuA = suA * (suA + vb) + vu_st
+            let tuB = suB * (suB + vb) + vu_st
+            let quA = tuA * (tuA + vb) + vu_st
+            let quB = tuB * (tuB + vb) + vu_st
+            let s_bitA = (((va_inv * suA) & vbit24) != vzero).bitmask().to_u64()
+            let s_bitB = (((va_inv * suB) & vbit24) != vzero).bitmask().to_u64()
+            let t_bitA = (((va_inv * tuA) & vbit24) != vzero).bitmask().to_u64()
+            let t_bitB = (((va_inv * tuB) & vbit24) != vzero).bitmask().to_u64()
+            let qvA = va_inv * quA
+            let qvB = va_inv * quB
+            let q_loA = ((qvA & vbit24) != vzero).bitmask().to_u64()
+            let q_hiA = ((qvA & vbit25) != vzero).bitmask().to_u64()
+            let q_loB = ((qvB & vbit24) != vzero).bitmask().to_u64()
+            let q_hiB = ((qvB & vbit25) != vzero).bitmask().to_u64()
+            let (tr0, bl0, br0) = zoom_bits16(a0, r0m, d0, c0, s_bitA, t_bitA, q_loA, q_hiA)
+            let (tr1, bl1, br1) = zoom_bits16(a1, r1m, d1, c1, s_bitB, t_bitB, q_loB, q_hiB)
+            let sp = spread2_8x16([a0.to_u32(), tr0, bl0, br0, a1.to_u32(), tr1, bl1, br1])
+            let top0 = sp[0].to_u64() | (sp[1].to_u64() << 1)
+            let bot0 = sp[2].to_u64() | (sp[3].to_u64() << 1)
+            let top1 = sp[4].to_u64() | (sp[5].to_u64() << 1)
+            let bot1 = sp[6].to_u64() | (sp[7].to_u64() << 1)
+            std.simd.u64x4.store_slice(std.simd.u64x4.from_array([top0, bot0, top1, bot1]), mut dst, 2 * j)
+            dst_or |= top0 | bot0 | top1 | bot1
+            az += 2 * a2
+            j += 2
+        }
+        if j < rows {
+            let r0 = src[j]
+            let r1 = src[j + 1]
+            let (top0, bot0) = if (r0 | r1) != 0 {
+                let (a0, r0m, d0, c0) = (r0 & row_mask, (r0 >> 1) & row_mask, r1 & row_mask, (r1 >> 1) & row_mask)
+                if ((a0 ^ r0m) | (a0 ^ d0)) != 0 {
+                    let vaz = splat32(az)
+                    let u = u0_sq0 + vaz
+                    u = u * (u + vb) + vax0
+                    let su = u * (u + vb) + vaz
+                    let tu = su * (su + vb) + vu_st
+                    let qu = tu * (tu + vb) + vu_st
+                    let s_bit = (((va_inv * su) & vbit24) != vzero).bitmask().to_u64()
+                    let t_bit = (((va_inv * tu) & vbit24) != vzero).bitmask().to_u64()
+                    let qv = va_inv * qu
+                    zoom_mix16(a0, r0m, d0, c0, s_bit, t_bit, ((qv & vbit24) != vzero).bitmask().to_u64(), ((qv & vbit25) != vzero).bitmask().to_u64())
+                } else if a0 != 0 {
+                    let s = spread2_16(a0)
+                    let fill = s | (s << 1)
+                    (fill, fill)
+                } else { (0u64, 0u64) }
+            } else { (0u64, 0u64) }
+            dst[2 * j] = top0
+            dst[2 * j + 1] = bot0
+            dst_or |= top0 | bot0
+        }
+        return dst_or
+    }
+    let vax16 = vax0 + splat32(32 * A32)
+    let u0_16 = vu_start + vax16
+    let u0_sq16 = u0_16 * (u0_16 + vb)
+    for j in 0..h - 1 {
+        let r0 = src[j]
+        let r1 = src[j + 1]
+        if (r0 | r1) == 0 {
+            dst[2 * j] = 0
+            dst[2 * j + 1] = 0
+            az += a2
+            continue
+        }
+        let a_all = r0 & row_mask
+        let r_all = (r0 >> 1) & row_mask
+        let d_all = r1 & row_mask
+        let c_all = (r1 >> 1) & row_mask
+        let active_all = (a_all ^ r_all) | (a_all ^ d_all)
+        let vaz = splat32(az)
+        let (a0, r0m, d0, c0) = (a_all & 0xffff, r_all & 0xffff, d_all & 0xffff, c_all & 0xffff)
+        let (out_top, out_bot) = if (active_all & 0xffff) != 0 {
+            let u = u0_sq0 + vaz
+            u = u * (u + vb) + vax0
+            let su = u * (u + vb) + vaz
+            let tu = su * (su + vb) + vu_st
+            let qu = tu * (tu + vb) + vu_st
+            let s_bit = (((va_inv * su) & vbit24) != vzero).bitmask().to_u64()
+            let t_bit = (((va_inv * tu) & vbit24) != vzero).bitmask().to_u64()
+            let qv = va_inv * qu
+            zoom_mix16(a0, r0m, d0, c0, s_bit, t_bit, ((qv & vbit24) != vzero).bitmask().to_u64(), ((qv & vbit25) != vzero).bitmask().to_u64())
+        } else if a0 != 0 {
+            let s = spread2_16(a0)
+            let fill = s | (s << 1)
+            (fill, fill)
+        } else { (0u64, 0u64) }
+        let (a1, r1m, d1, c1) = ((a_all >> 16) & 0xffff, (r_all >> 16) & 0xffff, (d_all >> 16) & 0xffff, (c_all >> 16) & 0xffff)
+        if (active_all >> 16) != 0 {
+            let u = u0_sq16 + vaz
+            u = u * (u + vb) + vax16
+            let su = u * (u + vb) + vaz
+            let tu = su * (su + vb) + vu_st
+            let qu = tu * (tu + vb) + vu_st
+            let s_bit = (((va_inv * su) & vbit24) != vzero).bitmask().to_u64()
+            let t_bit = (((va_inv * tu) & vbit24) != vzero).bitmask().to_u64()
+            let qv = va_inv * qu
+            let (t1, b1) = zoom_mix16(a1, r1m, d1, c1, s_bit, t_bit, ((qv & vbit24) != vzero).bitmask().to_u64(), ((qv & vbit25) != vzero).bitmask().to_u64())
+            out_top |= t1 << 32
+            out_bot |= b1 << 32
+        } else if a1 != 0 {
+            let s = spread2_16(a1)
+            let fill = (s | (s << 1)) << 32
+            out_top |= fill
+            out_bot |= fill
+        }
+        dst[2 * j] = out_top
+        dst[2 * j + 1] = out_bot
+        dst_or |= out_top | out_bot
+        az += a2
+    }
+    dst_or
+}
+
+/// One zoom of a two-valued map. `out` gets `2 * (w - 1)` by `2 * (h - 1)` cells.
+@overflow(wrap)
+fn zoom(from: [u8], w: u64, h: u64, x: i64, z: i64, low: u64, salt: u64, mut out: Vec<u8>) {
+    let wide = 2 * (w - 1)
+    let size = wide * 2 * (h - 1)
+    if out.len() != size { out = Vec.filled(size, 0) }
+    std.slice.fill(mut out.view_of_mut(), 0u8)
+    let st = bloodseed.rng.start_salt(low, salt)
+    let start = bloodseed.rng.step(st, 0)
+    for j in 0..h - 1 {
+        for i in 0..w - 1 {
+            let (a, r) = (from[j * w + i], from[j * w + i + 1])
+            let (d, c) = (from[(j + 1) * w + i], from[(j + 1) * w + i + 1])
+            let at = 2 * j * wide + 2 * i
+            let n = a + r + d + c
+            if n == 0 { continue }
+            let s = bloodseed.rng.cell(start, 2 * (x + i.to_i64()), 2 * (z + j.to_i64()))
+            let t = bloodseed.rng.step(s, st)
+            out[at] = a
+            out[at + wide] = if s >> 24 & 1 == 1 { d } else { a }
+            out[at + 1] = if t >> 24 & 1 == 1 { r } else { a }
+            out[at + wide + 1] = if n > 2 { 1 } else if n < 2 { 0 } else {
+                match bloodseed.rng.step(t, st) >> 24 & 3 { 0 => a, 1 => r, 2 => d, _ => c }
+            }
+        }
+    }
+}
+
+/// How well the pattern shows the picture at 1:256 for the low 26 seed bits `low`, with the
+/// pattern's corner at (`x`, `z`).
+@overflow(wrap)
+pub fn Plan.agrees(p: Plan, low: u64, x: i64, z: i64, salts: (u64, u64), mut m: Zoomer) -> f64 {
+    if p.nx <= 16 && p.nz <= 16 {
+        let fw = 4 * p.nx - 6
+        let fh = 4 * p.nz - 6
+        let src: [u64; 16] = [0; 16]
+        let ink: [u8] = p.ink
+        let ink_len = ink.len()
+        let zero8 = std.simd.u8x16.splat(0)
+        let row_mask = (1u64 << p.nx) - 1
+        let fast_rows = if ink_len >= 16 { (ink_len - 16) / p.nx + 1 } else { 0 }
+        if fast_rows > p.nz { fast_rows = p.nz }
+        for j in 0..fast_rows {
+            src[j & 15] = (std.simd.u8x16.load_slice(ink, j * p.nx) != zero8).bitmask().to_u64() & row_mask
+        }
+        for j in fast_rows..p.nz {
+            let off = j * p.nx
+            let row: u64 = 0
+            for i in 0..p.nx { if ink[off + i] != 0 { row |= 1 << i } }
+            src[j & 15] = row
+        }
+        let half: [u64; 32] = [0; 32]
+        let full: [u64; 64] = [0; 64]
+        let half_or = zoom_bits(src, p.nx, p.nz, x, z, low, salts.0, 0, mut half)
+        let full_or = zoom_bits(half, 2 * (p.nx - 1), 2 * (p.nz - 1), 2 * x, 2 * z, low, salts.1, half_or, mut full)
+        if full_or == 0 { return 0.0 }
+        if m.cache.is_empty() { m.cache = Vec.filled(CACHE_SLOTS, CachedJudge {}) }
+        let (sig, start_slot) = plan_fingerprint(p)
+        let (bx, bz, bw, bh) = (p.box.x.to_bits(), p.box.z.to_bits(), p.box.w.to_bits(), p.box.h.to_bits())
+        let (sh_len, np) = (p.shares.len(), p.parts.len())
+        let slot = start_slot
+        let found = false
+        for probe in 0..8u64 {
+            let s = (start_slot + probe) & (CACHE_SLOTS - 1)
+            let e = m.cache[s]
+            if !e.valid { slot = s; break }
+            if e.sig == sig && e.nx == p.nx && e.nz == p.nz && e.bx == bx && e.bz == bz && e.bw == bw && e.bh == bh && e.sh_len == sh_len && e.np == np {
+                slot = s
+                found = true
+                break
+            }
+        }
+        if !found { m.cache[slot] = build_cached_judge(p, sig, fw, fh, mut m) }
+        return judge_cached(m.cache[slot], m.tile_meta, m.tile_w, m.part_meta, full, fh)
+    }
+    zoom(p.ink, p.nx, p.nz, x, z, low, salts.0, mut m.half)
+    zoom(m.half, 2 * (p.nx - 1), 2 * (p.nz - 1), 2 * x, 2 * z, low, salts.1, mut m.full)
+    p.judge(m.full)
+}
+
+/// How well inked quarter cells show the picture: the squared correlation of ink and figure, times how
+/// much of the least complete part is there, times the cube of how open the gaps are: people see first whether a
+/// figure is one piece or several.
+pub fn Plan.judge(p: Plan, full: [u8]) -> f64 {
+    let (both, ink, all, squares): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+    for i in 0..p.shares.len() {
+        let (f, s) = (p.shares[i], full[i].to_f32())
+        both += f * s
+        ink += s
+        all += f
+        squares += f * f
+    }
+    let n = p.shares.len().to_f32()
+    let shared = both - all * ink / n
+    let result = shared * shared / ((squares - all * all / n) * (ink - ink * ink / n) + 1.0e-6)
+    let least: f32 = 1.0
+    for k in 0..p.parts.len() {
+        let (here, whole): (f32, f32) = (0.0, 1.0e-6)
+        for i in 0..p.shares.len() {
+            here += p.parts[k][i] * full[i].to_f32()
+            whole += p.parts[k][i]
+        }
+        if k + 1 < p.parts.len() { least = std.num.min(least, here / whole) } else {
+            let open = 1.0 - here / whole
+            result *= open * open * open
+        }
+    }
+    (result * least).to_f64()
+}
+
+/// The layer salts of the two zooms.
+pub fn Kind.salts(k: Kind) -> (u64, u64) { (bloodseed.rng.layer_salt(k.zooms.0), bloodseed.rng.layer_salt(k.zooms.1)) }
+
+/// The best pattern for a picture `w` quarter cells wide, `stretch` times as high as it should be, whose box starts (`dx`, `dz`) cells into
+/// the pattern, found by flipping cells while the average agreement improves.
+pub fn plan(kind: Kind, p: bloodseed.picture.Picture, w: f64, stretch: f64, dx: f64, dz: f64) -> Plan {
+    let h = stretch * w * p.h.to_f64() / p.w.to_f64()
+    let (x, z) = (4.0 + dx, 4.0 + dz)
+    let nx = std.f64.ceil((x + w) / 4.0).to_u64() + 2
+    let nz = std.f64.ceil((z + h) / 4.0).to_u64() + 2
+    let (fw, fh) = (4 * nx - 6, 4 * nz - 6)
+    let parts: Vec<Vec<f32>> = [spread(q, x, z, w, h, fw, fh) for q in pieces(p)]
+    let shares = spread(p, x, z, w, h, fw, fh)
+    let ink: Vec<u8> = Vec.filled(nx * nz, 0)
+    for j in 1..nz - 1 {
+        for i in 1..nx - 1 {
+            let (x0, y0) = ((4.0 * i.to_f64() - 1.5 - x) / w, (4.0 * j.to_f64() - 1.5 - z) / h)
+            if p.share(x0, y0, x0 + 4.0 / w, y0 + 4.0 / h) > 0.5 { ink[j * nx + i] = 1 }
+        }
+    }
+    let best = Plan { kind, nx, nz, ink, stamp: stamp(shares, parts), shares, parts, box: bloodseed.match.Fit { x, z, w, h } }
+    let m = Zoomer.new()
+    best.mean = best.average(mut m)
+    let better = true
+    while better {
+        better = false
+        for c in 0..nx * nz {
+            let (i, j) = (c % nx, c / nx)
+            if i == 0 || j == 0 || i == nx - 1 || j == nz - 1 { continue }
+            best.ink[c] = 1 - best.ink[c]
+            let mean = best.average(mut m)
+            // One more ink cell costs two bits more than leaving it out.
+            let worth = if best.ink[c] == 1 { 0.006 } else { -0.006 }
+            if mean > best.mean + worth {
+                best.mean = mean
+                better = true
+            } else {
+                best.ink[c] = 1 - best.ink[c]
+            }
+        }
+    }
+    let (yes, no) = kind.costs()
+    let used = best.ink.fold(0.0f64) { (n: f64, s: u8) -> f64 => n + s.to_f64() }
+    best.bits = used * yes + (((nx - 2) * (nz - 2)).to_f64() - used) * no
+    move best
+}
+
+/// The parts of the figure, then its gaps.
+pub fn pieces(p: bloodseed.picture.Picture) -> Vec<bloodseed.picture.Picture> {
+    let out = p.parts()
+    out.push(p.gaps(p.w.to_i64() / 5))
+    move out
+}
+
+/// A picture's share of each of `fw` by `fh` quarter cells, with its box at (`x`, `z`).
+fn spread(p: bloodseed.picture.Picture, x: f64, z: f64, w: f64, h: f64, fw: u64, fh: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for j in 0..fh {
+        for i in 0..fw {
+            let (x0, y0) = ((i.to_f64() - x) / w, (j.to_f64() - z) / h)
+            out.push(p.share(x0, y0, x0 + 1.0 / w, y0 + 1.0 / h).to_f32())
+        }
+    }
+    move out
+}
+
+fn Plan.average(p: Plan, mut m: Zoomer) -> f64 {
+    let sum: f64 = 0.0
+    for k in 0..32u64 { sum += p.agrees(k.wrapping_mul(0x9e3779b97f4a7c15), 0, 0, p.kind.salts(), mut m) }
+    sum / 32.0
+}
+
+/// Changes the pattern so that it shows the picture best after the zooms of this one seed, with
+/// `price` as the agreement that one seed bit has to bring.
+pub fn Plan.tune(mut p: Plan, low: u64, x: i64, z: i64, price: f64, mut m: Zoomer) {
+    let s = p.kind.salts()
+    let (yes, no) = p.kind.costs()
+    p.mean = p.agrees(low, x, z, s, mut m)
+    let better = true
+    while better {
+        better = false
+        for j in 1..p.nz - 1 {
+            for i in 1..p.nx - 1 {
+                let c = j * p.nx + i
+                // Only cells next to a different one can improve the outline.
+                let v = p.ink[c]
+                if p.ink[c - 1] == v && p.ink[c + 1] == v && p.ink[c - p.nx] == v && p.ink[c + p.nx] == v { continue }
+                p.ink[c] = 1 - v
+                let q = p.agrees(low, x, z, s, mut m)
+                let more = if v == 0 { yes - no } else { no - yes }
+                if q > p.mean + more * price {
+                    p.mean = q
+                    p.bits += more
+                    better = true
+                } else {
+                    p.ink[c] = v
+                }
+            }
+        }
+    }
+}
+
+/// Desert on other land in 1.0 and 1.1. A cell is 256 blocks. Zero of six is even, so every ink cell
+/// halves the low 25 seed bits that can draw a pattern.
+pub const DESERT: Kind = Kind { salt: 200, n: 6, want: 0, zooms: (1000, 1001) }
+
+/// Mushroom island in the ocean, in 1.0 to 1.17. A cell is 256 blocks. Zero of a hundred needs bits 24
+/// and 25 clear, so the low 26 bits rule out nearly everything, and the ground is calm by itself.
+pub const MUSHROOM: Kind = Kind { salt: 5, n: 100, want: 0, zooms: (1000, 1001) }
+
+/// More patterns for the same picture: swaps single cells of the best ones for `rounds` rounds and keeps
+/// the `keep` patterns that show the picture best on average. All keep their number of ink cells.
+pub fn variants(move plans: Vec<Plan>, rounds: u64, keep: u64, threads: u64) -> Vec<Plan> needs { std.tasks.Tasks } {
+    let best: Vec<Plan> = []
+    let known: Set<Vec<u8>> = []
+    let fresh = move plans
+    for round in 0..=rounds {
+        for q in move fresh { best.push(move q) }
+        best.sort_by({ (a: Plan, b: Plan) -> Ordering => b.mean.cmp(a.mean) })
+        if round == 0 { best.retain { q => known.insert(q.key()) } }
+        best.truncate(std.num.min(keep, best.len()))
+        fresh = []
+        if round == rounds { break }
+        let least = if best.len() < keep { 0.0 } else { best[best.len() - 1].mean }
+        let made = std.tasks.for_n_bounded(best.len(), threads) { k => best[k].swaps(least) }
+        for list in move made { for q in move list {
+            if known.insert(q.key()) { fresh.push(move q) }
+        } }
+    }
+    move best
+}
+
+/// The pattern without its empty border, to tell patterns apart wherever they lie.
+fn Plan.key(p: Plan) -> Vec<u8> {
+    let (left, right, top, bottom): (u64, u64, u64, u64) = (p.nx, 0, p.nz, 0)
+    for j in 0..p.nz { for i in 0..p.nx { if p.ink[j * p.nx + i] == 1 {
+        left = std.num.min(left, i)
+        right = std.num.max(right, i)
+        top = std.num.min(top, j)
+        bottom = std.num.max(bottom, j)
+    } } }
+    let out: Vec<u8> = [(right - left).to_u8()]
+    for j in top..=bottom { for i in left..=right { out.push(p.ink[j * p.nx + i]) } }
+    move out
+}
+
+/// All patterns with one ink cell moved next to other ink, that agree at least `least` on average.
+fn Plan.swaps(p: Plan, least: f64) -> Vec<Plan> {
+    let out: Vec<Plan> = []
+    let m = Zoomer.new()
+    let q = p.clone()
+    for from in 0..p.ink.len() {
+        if p.ink[from] == 0 { continue }
+        q.ink[from] = 0
+        for j in 1..p.nz - 1 { for i in 1..p.nx - 1 {
+            let to = j * p.nx + i
+            if p.ink[to] == 1 || p.ink[to - 1] + p.ink[to + 1] + p.ink[to - p.nx] + p.ink[to + p.nx] == 0 { continue }
+            q.ink[to] = 1
+            q.mean = q.average(mut m)
+            if q.mean > least { out.push(q.clone()) }
+            q.ink[to] = 0
+        } }
+        q.ink[from] = 1
+    }
+    move out
+}
+
+/// Number of ink cells.
+pub fn Plan.cells(p: Plan) -> u64 { p.ink.fold(0u64) { (n: u64, v: u8) -> u64 => n + v.to_u64() } }
+
+/// The block in the middle of the picture when the pattern's corner is cell (`x`, `z`) of 256 blocks.
+pub fn Plan.middle(p: Plan, x: i64, z: i64) -> (i64, i64) {
+    (64 * (4 * x + (p.box.x + p.box.w / 2.0).to_i64()), 64 * (4 * z + (p.box.z + p.box.h / 2.0).to_i64()))
+}
+
+/// How many of the parts of a figure are islands of their own on a map where zero is sea, `w` cells wide, how much
+/// of the land of the parts lies on these islands, and how much of the least complete part they cover. Each part belongs to the island that covers most of it.
+pub fn islands(parts: [Vec<f32>], full: [u8], w: u64) -> (u64, f64, f64) {
+    let label: Vec<u32> = Vec.filled(full.len(), 0)
+    let count: u32 = 0
+    let todo: Vec<u64> = []
+    for start in 0..full.len() {
+        if full[start] == 0 || label[start] != 0 { continue }
+        count += 1
+        label[start] = count
+        todo.push(start)
+        while todo.len() > 0 {
+            let at = todo.pop() ?? 0
+            let (x, y) = (at % w, at / w)
+            for b in y.saturating_sub(1)..std.num.min(full.len() / w, y + 2) {
+                for a in x.saturating_sub(1)..std.num.min(w, x + 2) {
+                    if full[b * w + a] != 0 && label[b * w + a] == 0 { label[b * w + a] = count; todo.push(b * w + a) }
+                }
+            }
+        }
+    }
+    let own: std.Set<u64> = std.Set.new()
+    let (main, all, least): (f64, f64, f64) = (0.0, 0.0, 1.0)
+    for part in parts {
+        let cover: Vec<f32> = Vec.filled(count.to_u64() + 1, 0.0)
+        for i in 0..full.len() { if label[i] != 0 { cover[label[i].to_u64()] += part[i] } }
+        let (best, most): (u64, f32) = (0, 0.0)
+        for c in 1..cover.len() {
+            all += cover[c].to_f64()
+            if cover[c] > most { most = cover[c]; best = c }
+        }
+        main += most.to_f64()
+        least = std.num.min(least, most.to_f64() / part.fold(1.0e-6) { (a: f64, v: f32) -> f64 => a + v.to_f64() })
+        if best != 0 { let _ = own.insert(best) }
+    }
+    (own.len(), main / std.num.max(all, 1.0e-6), least)
+}

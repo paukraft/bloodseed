@@ -1,0 +1,140 @@
+/// Searches a picture made of islets in the deep ocean, in 1.7 to 1.17. It is small enough to be seen
+/// at once in the game.
+///
+/// A cell of 64 blocks in the deep ocean becomes land when two draws from three in a row are zero. A
+/// third draw makes it plains or forest. The low 26 seed bits decide the coast and the kind of land, so
+/// `bloodseed.fit` finds the best patterns first, and the solver only gets these.
+namespace bloodseed.islet
+
+pub struct Hit {
+    pub seed: u64
+    pub goal: u64
+    pub x: i64
+    pub z: i64
+    pub cells: u64
+    /// The clearer version and how clear it is there, see `Eye.look`.
+    pub game: str
+    pub rank: f64
+}
+
+/// What a search did.
+@derive(Copy)
+pub struct Tally { pub tries: u64, pub solved: u64, pub hits: u64 }
+
+/// The salt of the layer that makes islets.
+const SALT: u64 = 1000
+/// Fitting and solving take turns of so many nanoseconds.
+const TURN: u64 = 4000000000
+/// Most seeds to look at for one pattern. Small ones have thousands, and other patterns are worth more.
+const SEEDS: u64 = 200
+/// Most patterns that wait for the solver.
+const WAITING: u64 = 20000
+
+/// Whether a cell of the deep ocean becomes land.
+@inline @overflow(wrap)
+fn rises(start: u64, salt: u64, x: i64, z: i64) -> bool {
+    let s = bloodseed.rng.cell(start, x, z)
+    bloodseed.rng.draw(s, 3) == 0 && bloodseed.rng.draw(bloodseed.rng.step(s, salt), 3) == 0
+}
+
+/// Searches `goals`, all of the same picture, with up to `most` cells of land, at places up to `reach` cells of 256
+/// blocks from the origin until `until`. `id` sets the places.
+pub fn search(goals: [bloodseed.fit.Goal], id: u64, until: u64, reach: u64, most: u64) -> (Vec<Hit>, Tally) {
+    let out: Vec<Hit> = []
+    let tally = Tally { tries: 0, solved: 0, hits: 0 }
+    let (Result.Ok(eye), Result.Ok(g)) = (try Eye.new(), try bloodseed.gen.Generator.new(.V1_7, "zoom:64")) else { return (move out, tally) }
+    let grid = bloodseed.gen.Grid {}
+    let gates = bloodseed.fit.Gates.new(goals.len(), id)
+    let waiting: Vec<bloodseed.fit.Found> = []
+    let seeds: Vec<u64> = []
+    while std.perf.now_ns() < until {
+        let now = std.perf.now_ns()
+        let turn = std.num.min(TURN, (until - std.num.min(until, now)) / 2)
+        tally.tries += bloodseed.fit.search(goals, mut gates, now + turn, reach, most, mut waiting)
+        // The best one is last.
+        waiting.sort_by({ (a: bloodseed.fit.Found, b: bloodseed.fit.Found) -> Ordering => a.worth.cmp(b.worth) })
+        if waiting.len() > WAITING { waiting = waiting.slice(waiting.len() - WAITING, waiting.len()) }
+        let end = std.num.min(until, std.perf.now_ns() + turn)
+        while std.perf.now_ns() < end {
+            let f = waiting.pop() catch { _ => break }
+            tally.solved += 1
+            seeds.clear()
+            solve(f, goals[f.goal], mut seeds)
+            for seed in seeds.slice(0, std.num.min(SEEDS, seeds.len())) {
+                let q = goals[f.goal]
+                g.fill(seed, f.x, f.z, q.nx, q.nz, mut grid)
+                if grid.cells.any({ c => c != bloodseed.gen.DEEP_OCEAN }) { continue }
+                tally.hits += 1
+                let (rank, game) = eye.look(q, seed, f.x, f.z)
+                out.push(Hit { seed, goal: f.goal, x: f.x, z: f.z, cells: f.cells, game, rank })
+            }
+        }
+    }
+    (move out, tally)
+}
+
+/// Adds the seeds that have land in all cells of the pattern and none in those that touch it.
+@overflow(wrap)
+fn solve(f: bloodseed.fit.Found, q: bloodseed.fit.Goal, mut out: Vec<u64>) {
+    let (land, ring): (Vec<(i64, i64)>, Vec<(i64, i64)>) = ([], [])
+    for j in 0..q.nz { for i in 0..q.nx {
+        let (near, at) = (f.near(i, j), (f.x + i.to_i64(), f.z + j.to_i64()))
+        if f.has(i, j) { land.push(at) } else if near { ring.push(at) }
+    } }
+    let draws: Vec<bloodseed.close.Third> = []
+    for second in [false, true] { for c in land { draws.push(.{ salt: SALT, x: c.0, z: c.1, second }) } }
+    let first = out.len()
+    let _ = bloodseed.close.seeds(f.low, draws, 0.1, mut out)
+    let all = out.slice(first, out.len())
+    out.truncate(first)
+    let layer = bloodseed.rng.layer_salt(SALT)
+    for seed in all {
+        let salt = bloodseed.rng.start_salt(seed, layer)
+        let start = bloodseed.rng.step(salt, 0)
+        if land.all({ c => rises(start, salt, c.0, c.1) }) && !ring.any({ c => rises(start, salt, c.0, c.1) }) { out.push(seed) }
+    }
+}
+
+/// Judges a place by the map a player walks on, in cells of 4 blocks.
+pub struct Eye { makers: Vec<bloodseed.fine.Maker>, grid: bloodseed.gen.Grid, full: Vec<u8> }
+
+/// Islets look alike in 1.7 to 1.12 and in 1.13 to 1.17, but the seeds of rare biomes differ.
+const GAMES: [(bloodseed.fine.Release, str); 2] = [(.V1_16, "1.16.5"), (.V1_7, "1.12.2")]
+
+pub fn Eye.new() -> Eye fails { bloodseed.version.UnknownLayer } {
+    let makers: Vec<bloodseed.fine.Maker> = []
+    for g in GAMES { makers.push(bloodseed.fine.Maker.new(g.0, "full:4")?) }
+    Eye { makers, grid: bloodseed.gen.Grid {}, full: [] }
+}
+
+/// How clearly the pattern at cell (`x`, `z`) of 64 blocks shows its picture, and in which version it is clearest.
+/// Half the width of the picture on all sides is in sight too, and other land there takes off a little.
+pub fn Eye.look(mut e: Eye, q: bloodseed.fit.Goal, seed: u64, x: i64, z: i64) -> (f64, str) {
+    let (nx, nz) = (16 * q.nx - 30, 16 * q.nz - 30)
+    let more = (2.0 * q.box.w).to_u64()
+    let (best, game): (f64, str) = (0.0, "")
+    for k in 0..GAMES.len() {
+        e.makers[k].fill(seed, 16 * x - more.to_i64(), 16 * z - more.to_i64(), nx + 2 * more, nz + 2 * more, mut e.grid)
+        e.full.clear()
+        let (land, ours): (u64, u64) = (0, 0)
+        for j in 0..e.grid.h { for i in 0..e.grid.w {
+            let dry = !bloodseed.fine.is_water(e.grid.at(i, j))
+            if dry { land += 1 }
+            if i < more || j < more || i >= more + nx || j >= more + nz { continue }
+            e.full.push(if dry { 1 } else { 0 })
+            if dry { ours += 1 }
+        } }
+        let rank = q.rank(e.full) * std.f64.sqrt(ours.to_f64() / std.num.max(land, 1).to_f64())
+        if rank > best {
+            best = rank
+            game = GAMES[k].1.clone()
+        }
+    }
+    (best, move game)
+}
+
+/// The block in the middle of the picture when the pattern's corner is cell (`x`, `z`).
+pub fn middle(q: bloodseed.fit.Goal, x: i64, z: i64) -> (i64, i64) {
+    let b = bloodseed.fit.nearer(q.box)
+    (64 * x + (4.0 * b.x + 2.0 * b.w).to_i64(), 64 * z + (4.0 * b.z + 2.0 * b.h).to_i64())
+}

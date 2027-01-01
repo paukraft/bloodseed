@@ -1,0 +1,58 @@
+namespace bloodseed.sweep
+
+/// All even low seed parts below `2 * count` whose draws at `cells` pass, one by one.
+fn slowly(cells: [bloodseed.sweep.Cell], salt: u64, count: u64, mask: u64) -> Vec<u64> {
+    let layer = bloodseed.rng.layer_salt(salt)
+    let out: Vec<u64> = []
+    for half in 0..count {
+        let start = bloodseed.rng.step(bloodseed.rng.start_salt(2 * half, layer), 0)
+        let all = true
+        for c in cells { if bloodseed.rng.cell(start, c.x, c.z) >> 24 & mask != 0 { all = false; break } }
+        if all { out.push(2 * half) }
+    }
+    move out
+}
+
+fn quickly(s: bloodseed.sweep.Strings, cells: [bloodseed.sweep.Cell], below: u64) -> Vec<u64> {
+    let all: Vec<u64> = []
+    s.find(cells, 0, 0, mut all)
+    let out = all.filter { v => v < below }
+    out.sort()
+    move out
+}
+
+test "a sweep finds the same as single draws" {
+    let cells: Vec<bloodseed.sweep.Cell> = [.{ x: -17, z: 5 }, .{ x: 1234567, z: -7654321 }, .{ x: 0, z: 0 }, .{ x: 3, z: 2 }]
+    let none = slowly(cells, 5, 1048576, 3)
+    assert none.len() > 1000
+    assert quickly(bloodseed.sweep.Strings.none(5), cells, 2097152) == none
+    assert quickly(bloodseed.sweep.Strings.even(200), cells, 2097152) == slowly(cells, 200, 1048576, 1)
+}
+
+test "many patterns at once find the same as one after the other" {
+    let plans: Vec<bloodseed.ink.Plan> = []
+    let kind = bloodseed.ink.MUSHROOM
+    // A row of four with three different cells above it.
+    for k in 0..3u64 {
+        let ink: Vec<u8> = Vec.filled(64, 0)
+        for i in 2..6 { ink[5 * 8 + i] = 1 }
+        for c in [3 * 8 + 2 + k, 2 * 8 + 3, 3 * 8 + 5 - k] { ink[c] = 1 }
+        plans.push(bloodseed.ink.Plan { kind, nx: 8, nz: 8, ink, box: .{}, shares: [], parts: [] })
+    }
+    let set = bloodseed.many.Set.new(plans, 4, 1, 6, 5)
+    let (lows, found): (Vec<u64>, Vec<bloodseed.many.Found>) = ([], [])
+    set.sweep(100, -200, mut lows, mut found)
+    let s = bloodseed.sweep.Strings.none(5)
+    let count: u64 = 0
+    for k in set.plan {
+        let q = plans[k]
+        let cells: Vec<bloodseed.sweep.Cell> = []
+        for j in 0..8u64 { for i in 0..8u64 { if q.ink[j * 8 + i] == 1 { cells.push(.{ x: i.to_i64(), z: j.to_i64() }) } } }
+        let one: Vec<u64> = []
+        s.find(cells, 100 - 2, -200 - 5, mut one)
+        count += one.len()
+        for low in one { assert found.any { f => f.plan == k && f.low == low && f.x == 98 && f.z == -205 } }
+    }
+    assert count > 0
+    assert count == found.len()
+}

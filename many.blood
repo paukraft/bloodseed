@@ -1,0 +1,476 @@
+/// Sweeps hundreds of patterns at once.
+///
+/// All patterns of a [[Set]] share a row of ink, their trunk. [[bloodseed.sweep]] finds the low seed bits
+/// that draw the trunk. For each of them the 8 by 8 cells around it are made in one go as a 64 bit
+/// number, and that is compared with eight patterns per instruction.
+namespace bloodseed.many
+
+const A32: u32 = bloodseed.rng.A.to_u32()
+const B32: u32 = bloodseed.rng.B.to_u32()
+const A32_INV: u32 = inv32(A32)
+
+@overflow(wrap)
+fn inv32(odd: u32) -> u32 {
+    let x = odd
+    for _ in 0..4 { x = x * (2 - odd * x) }
+    x
+}
+
+/// Patterns with the same trunk.
+pub struct Set {
+    layer: u32
+    a_layer: u32
+    strings: bloodseed.sweep.Strings
+    trunk: Vec<bloodseed.sweep.Cell>
+    /// Bit `8 * j + i` is the cell `i` east and `j` south of the window's corner. Filled up to a
+    /// multiple of eight with patterns that never fit.
+    wanted: Vec<u64>
+    /// Which plan a pattern came from, and where the plan's corner lies seen from the window's corner.
+    plan: Vec<u64>
+    corner: Vec<(i64, i64)>
+    /// The trunk's left end in the window.
+    left: i64
+    row: i64
+    /// Most selective row gate applied directly on the 2048-bit masks before listing seeds.
+    mask_cells: Vec<bloodseed.sweep.Cell>
+    mask_any: Vec<u32>
+    /// Joint 65536-bit lookup table for `(mask_gate_row, gates[0].row)` when both exist.
+    joint_row: i64
+    joint_used: u32
+    joint_table: Vec<u64>
+    /// Remaining row gates evaluated after the mask-gated sweep.
+    gates: Vec<Gate>
+}
+
+/// What a row of the window has to contain: at least one of `any`, given as bits of its eight cells.
+struct Gate {
+    row: i64
+    any: Vec<u32>
+    /// Bitmask of columns referenced by at least one pattern in `any`.
+    used: u32
+    /// 256-bit lookup table: bit `v` is set iff row bitmask `v` satisfies `any`.
+    table: [u64; 4]
+    passes: f64
+}
+
+/// A plan that some low seed bits draw completely, with the plan's corner in cells.
+@derive(Copy)
+pub struct Found { pub plan: u64, pub low: u64, pub x: i64, pub z: i64 }
+
+/// The longest row of ink in a plan: its left end, its row and its length.
+pub fn longest(p: bloodseed.ink.Plan) -> (u64, u64, u64) {
+    let best: (u64, u64, u64) = (0, 0, 0)
+    for j in 0..p.nz {
+        let run: u64 = 0
+        for i in 0..p.nx {
+            run = if p.ink[j * p.nx + i] == 1 { run + 1 } else { 0 }
+            if run >= best.2 && run > 0 { best = (i + 1 - run, j, run) }
+        }
+    }
+    best
+}
+
+/// Computes minimal masks and exact pass probability of row patterns projected onto `col_mask`.
+fn project_gate(any: [u32], col_mask: u32) -> (Vec<u32>, f64) {
+    let proj: Vec<u32> = [w & col_mask for w in any]
+    proj.sort_by({ (a: u32, b: u32) -> Ordering => a.popcount().cmp(b.popcount()) })
+    let mins: Vec<u32> = []
+    for w in proj {
+        let known = false
+        for m in mins { if (m & w) == m { known = true; break } }
+        if !known { mins.push(w) }
+    }
+    let p: f64 = 0.0
+    for v in 0..256u32 {
+        let ok = false
+        for m in mins { if (v & m) == m { ok = true; break } }
+        if ok {
+            let pc = v.popcount().to_f64()
+            p += std.f64.pow(0.25, pc) * std.f64.pow(0.75, 8.0 - pc)
+        }
+    }
+    (move mins, p)
+}
+
+/// Joins the plans whose longest row has at least `trunk` cells and that fit into the window with the
+/// trunk's left end at (`left`, `row`). Of equal patterns the first counts. Ink is a draw of the layer
+/// with salt `salt` that is zero of four.
+@overflow(wrap)
+pub fn Set.new(plans: [bloodseed.ink.Plan], trunk: u64, left: i64, row: i64, salt: u64) -> Set {
+    let layer = bloodseed.rng.layer_salt(salt).to_u32()
+    let s = Set {
+        layer, a_layer: A32 * layer, strings: bloodseed.sweep.Strings.none(salt)
+        trunk: [bloodseed.sweep.Cell { x: i.to_i64(), z: 0 } for i in 0..trunk]
+        wanted: [], plan: [], corner: [], left, row
+        mask_cells: [], mask_any: []
+        joint_row: -1, joint_used: 0, joint_table: []
+        gates: []
+    }
+    for k in 0..plans.len() {
+        let p = plans[k]
+        let (ax, az, run) = longest(p)
+        let (cx, cz) = (left - ax.to_i64(), row - az.to_i64())
+        let bits: u64 = 0
+        let fits = run >= trunk
+        for j in 0..p.nz { for i in 0..p.nx {
+            if p.ink[j * p.nx + i] == 0 { continue }
+            let (x, z) = (i.to_i64() + cx, j.to_i64() + cz)
+            if x < 0 || z < 0 || x > 7 || z > 7 { fits = false; continue }
+            bits |= 1 << (8 * z + x).to_u64()
+        } }
+        if !fits || s.wanted.contains(bits) { continue }
+        s.wanted.push(bits)
+        s.plan.push(k)
+        s.corner.push((cx, cz))
+    }
+    let all_gates: Vec<Gate> = []
+    for r in 0..8i64 {
+        if r == row { continue }
+        let rows: Vec<u32> = [(w >> (8 * r).to_u64() & 255).to_u32() for w in s.wanted]
+        rows.sort_by({ (a: u32, b: u32) -> Ordering => a.popcount().cmp(b.popcount()) })
+        let g = Gate { row: r, any: [], used: 0, table: [0; 4], passes: 0.0 }
+        for w in rows {
+            let known = false
+            for k in g.any { if k & w == k { known = true; break } }
+            if known { continue }
+            g.any.push(w)
+            g.used |= w
+        }
+        // Exact pass probability over all 256 possible 8-cell row outcomes.
+        for v in 0..256u32 {
+            let ok = false
+            for w in g.any { if v & w == w { ok = true; break } }
+            if ok {
+                g.table[(v >> 6).to_u64()] |= 1 << (v & 63).to_u64()
+                let pc = v.popcount().to_f64()
+                g.passes += std.f64.pow(0.25, pc) * std.f64.pow(0.75, 8.0 - pc)
+            }
+        }
+        if g.passes < 0.6 && g.used != 0 { all_gates.push(move g) }
+    }
+    all_gates.sort_by({ (a: Gate, b: Gate) -> Ordering => a.passes.cmp(b.passes) })
+    let consumed: u64 = 0
+    if all_gates.len() >= 1 && trunk + all_gates[0].used.popcount().to_u64() <= 16 {
+        let g0 = all_gates[0]
+        // Greedily drop low-value gate columns when saving an L3 burst outweighs extra filter survivors.
+        let sel_mask = g0.used
+        let sel_any = g0.any.clone()
+        let sel_p = g0.passes
+        let best_cost = sel_mask.popcount().to_f64() + 12.0 * sel_p
+        let improved = true
+        while improved && sel_mask.popcount() > 2 {
+            improved = false
+            let (next_mask, next_any, next_p, next_cost) = (sel_mask, sel_any.clone(), sel_p, best_cost)
+            let try_m = sel_mask
+            while try_m != 0 {
+                let bit = 1u32 << try_m.trailing_zeros()
+                try_m = try_m & (try_m - 1)
+                let cand = sel_mask & ~bit
+                let (c_any, c_p) = project_gate(g0.any, cand)
+                if c_any.len() <= 5 && c_p < 0.5 {
+                    let c_cost = cand.popcount().to_f64() + 12.0 * c_p
+                    if c_cost < next_cost {
+                        next_mask = cand
+                        next_any = move c_any
+                        next_p = c_p
+                        next_cost = c_cost
+                        improved = true
+                    }
+                }
+            }
+            if improved {
+                sel_mask = next_mask
+                sel_any = move next_any
+                sel_p = next_p
+                best_cost = next_cost
+            }
+        }
+        let col_freq: Vec<(u64, u32)> = []
+        let mask = sel_mask
+        while mask != 0 {
+            let c = mask.trailing_zeros()
+            mask = mask & (mask - 1)
+            let cnt: u64 = 0
+            for w in sel_any { if (w >> c) & 1 != 0 { cnt += 1 } }
+            col_freq.push((cnt, c))
+        }
+        col_freq.sort_by({ (a: (u64, u32), b: (u64, u32)) -> Ordering => b.0.cmp(a.0) })
+        let n = col_freq.len().to_u32()
+        for idx in 0..col_freq.len() {
+            let c = col_freq[idx].1
+            s.mask_cells.push(bloodseed.sweep.Cell { x: c.to_i64() - left, z: g0.row - row })
+        }
+        for w in sel_any {
+            let cw: u32 = 0
+            for idx in 0..n {
+                if (w >> col_freq[idx.to_u64()].1) & 1 != 0 { cw |= 1u32 << idx }
+            }
+            s.mask_any.push(cw)
+        }
+        consumed = 1
+    }
+    for i in consumed..all_gates.len() { s.gates.push(all_gates[i].clone()) }
+    // Build a joint lookup table over `(g0.row, g1.row)` to prune incompatible row pairs before the 8x8 window.
+    if consumed == 1 && s.gates.len() >= 1 {
+        let r0 = all_gates[0].row
+        let r1 = s.gates[0].row
+        let u0 = all_gates[0].used.to_u64()
+        let u1 = s.gates[0].used.to_u64()
+        let pairs: Vec<u32> = [
+            ((((w >> (8 * r0).to_u64()) & u0) << 8) | ((w >> (8 * r1).to_u64()) & u1)).to_u32()
+            for w in s.wanted
+        ]
+        pairs.sort_by({ (a: u32, b: u32) -> Ordering => a.popcount().cmp(b.popcount()) })
+        let mins: Vec<u32> = []
+        for p in pairs {
+            let known = false
+            for m in mins { if (m & p) == m { known = true; break } }
+            if !known { mins.push(p) }
+        }
+        let jt: Vec<u64> = Vec.filled(1024, 0)
+        for v in 0..65536u32 {
+            let ok = false
+            for m in mins { if (v & m) == m { ok = true; break } }
+            if ok { jt[(v >> 6).to_u64()] |= 1u64 << (v & 63).to_u64() }
+        }
+        s.joint_row = r0
+        s.joint_used = all_gates[0].used
+        s.joint_table = move jt
+    }
+    while s.wanted.len() % 32 != 0 { s.wanted.push(std.u64.MAX) }
+    move s
+}
+
+/// Number of different patterns.
+pub fn Set.len(s: Set) -> u64 { s.plan.len() }
+
+@inline(always)
+fn all(x: u32) -> simd<u32, 16> { std.simd.u32x16.splat(x) }
+
+const COLUMNS: [u32; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7]
+const ROWS: [u32; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1]
+
+/// Keeps low bits in `lows[0..n]` whose row passes `g`, optionally packing the 8-bit row outcome in bits 32..39.
+/// Processes 32 seeds per step (two `u32x16` vectors in parallel) to saturate dual vector multipliers.
+@overflow(wrap)
+fn Set.filter(s: Set, g: Gate, wx: i64, wz: i64, pack_row: bool, n: u64, mut lows: Vec<u64>) -> u64 {
+    let (va, vb, va_inv, asalt) = (all(A32), all(B32), all(A32_INV), all(s.a_layer))
+    let z32 = (wz + g.row).to_u32()
+    let (vz, vaz) = (all(z32), all(A32 * z32))
+    let mask3 = all(0x300_0000)
+    let zero = all(0)
+    let col_ax: [u32; 8] = [0; 8]
+    let col_bit: [u32; 8] = [0; 8]
+    let nc: u64 = 0
+    let cols = g.used
+    while cols != 0 {
+        let i = cols.trailing_zeros()
+        cols = cols & (cols - 1)
+        col_ax[nc & 7] = A32 * (wx + i.to_i64()).to_u32()
+        col_bit[nc & 7] = 1u32 << i
+        nc += 1
+    }
+    let kept: u64 = 0
+    let at: u64 = 0
+    while at + 32 <= n {
+        let sA: [u32; 16] = [0; 16]
+        let sB: [u32; 16] = [0; 16]
+        for i in 0..16u64 {
+            sA[i] = lows[at + i].to_u32()
+            sB[i] = lows[at + 16 + i].to_u32()
+        }
+        let uA = std.simd.u32x16.from_array(sA) * va
+        let uB = std.simd.u32x16.from_array(sB) * va
+        for _ in 0..3 {
+            uA = uA * (uA + vb) + asalt
+            uB = uB * (uB + vb) + asalt
+        }
+        uA = uA * (uA + vb)
+        uB = uB * (uB + vb)
+        let (rowA, rowB) = (zero, zero)
+        for c in 0..nc {
+            let ax = all(col_ax[c & 7])
+            let bit = all(col_bit[c & 7])
+            let tA = uA + ax
+            let tB = uB + ax
+            tA = tA * (tA + vb) + vaz
+            tB = tB * (tB + vb) + vaz
+            tA = tA * (tA + vb) + ax
+            tB = tB * (tB + vb) + ax
+            let s3A = va_inv * (tA * (tA + vb)) + vz
+            let s3B = va_inv * (tB * (tB + vb)) + vz
+            rowA = rowA | std.simd.u32x16.select((s3A & mask3) == zero, bit, zero)
+            rowB = rowB | std.simd.u32x16.select((s3B & mask3) == zero, bit, zero)
+        }
+        let rA = std.simd.u32x16.to_array(rowA)
+        let rB = std.simd.u32x16.to_array(rowB)
+        for i in 0..16u64 {
+            let r = rA[i]
+            if (g.table[(r >> 6).to_u64()] >> (r & 63).to_u64()) & 1 != 0 {
+                lows[kept] = sA[i].to_u64() | (if pack_row { r.to_u64() << 32 } else { 0 })
+                kept += 1
+            }
+        }
+        for i in 0..16u64 {
+            let r = rB[i]
+            if (g.table[(r >> 6).to_u64()] >> (r & 63).to_u64()) & 1 != 0 {
+                lows[kept] = sB[i].to_u64() | (if pack_row { r.to_u64() << 32 } else { 0 })
+                kept += 1
+            }
+        }
+        at += 32
+    }
+    while at < n {
+        let some: [u32; 16] = [0; 16]
+        let count = std.num.min(16, n - at)
+        for i in 0..count { some[i] = lows[at + i].to_u32() }
+        let u = std.simd.u32x16.from_array(some) * va
+        for _ in 0..3 { u = u * (u + vb) + asalt }
+        u = u * (u + vb)
+        let row = zero
+        for c in 0..nc {
+            let ax = all(col_ax[c & 7])
+            let t = u + ax
+            t = t * (t + vb) + vaz
+            t = t * (t + vb) + ax
+            let s3 = va_inv * (t * (t + vb)) + vz
+            row = row | std.simd.u32x16.select((s3 & mask3) == zero, all(col_bit[c & 7]), zero)
+        }
+        let rows = std.simd.u32x16.to_array(row)
+        for i in 0..count {
+            let r = rows[i]
+            if (g.table[(r >> 6).to_u64()] >> (r & 63).to_u64()) & 1 != 0 {
+                lows[kept] = some[i].to_u64() | (if pack_row { r.to_u64() << 32 } else { 0 })
+                kept += 1
+            }
+        }
+        at += count
+    }
+    kept
+}
+
+/// Filters `lows[0..n]` (with `gates[0]` row packed in bits 32..39) using the joint `(joint_row, gates[0].row)` table.
+@overflow(wrap)
+fn Set.filter_joint(s: Set, wx: i64, wz: i64, n: u64, mut lows: Vec<u64>) -> u64 {
+    let (va, vb, va_inv, asalt) = (all(A32), all(B32), all(A32_INV), all(s.a_layer))
+    let z32 = (wz + s.joint_row).to_u32()
+    let (vz, vaz) = (all(z32), all(A32 * z32))
+    let mask3 = all(0x300_0000)
+    let zero = all(0)
+    let jt: [u64] = s.joint_table
+    let col_ax: [u32; 8] = [0; 8]
+    let col_bit: [u32; 8] = [0; 8]
+    let nc: u64 = 0
+    let cols = s.joint_used
+    while cols != 0 {
+        let i = cols.trailing_zeros()
+        cols = cols & (cols - 1)
+        col_ax[nc & 7] = A32 * (wx + i.to_i64()).to_u32()
+        col_bit[nc & 7] = 1u32 << i
+        nc += 1
+    }
+    let kept: u64 = 0
+    let at: u64 = 0
+    while at < n {
+        let some: [u32; 16] = [0; 16]
+        let r1s: [u32; 16] = [0; 16]
+        let count = std.num.min(16, n - at)
+        for i in 0..count {
+            let v = lows[at + i]
+            some[i] = v.to_u32()
+            r1s[i] = (v >> 32).to_u32()
+        }
+        let u = std.simd.u32x16.from_array(some) * va
+        for _ in 0..3 { u = u * (u + vb) + asalt }
+        u = u * (u + vb)
+        let row = zero
+        for c in 0..nc {
+            let ax = all(col_ax[c & 7])
+            let t = u + ax
+            t = t * (t + vb) + vaz
+            t = t * (t + vb) + ax
+            let s3 = va_inv * (t * (t + vb)) + vz
+            row = row | std.simd.u32x16.select((s3 & mask3) == zero, all(col_bit[c & 7]), zero)
+        }
+        let rows = std.simd.u32x16.to_array(row)
+        for i in 0..count {
+            let key = (rows[i] << 8) | r1s[i]
+            if (jt[(key >> 6).to_u64()] >> (key & 63).to_u64()) & 1 != 0 {
+                lows[kept] = some[i].to_u64()
+                kept += 1
+            }
+        }
+        at += count
+    }
+    kept
+}
+
+/// Appends every pattern that some even low 26 seed bits draw completely with the trunk at (`x`, `z`).
+/// `lows` is working memory.
+@overflow(wrap)
+pub fn Set.sweep(s: Set, x: i64, z: i64, mut lows: Vec<u64>, mut out: Vec<Found>) {
+    let n_lows: u64 = 0
+    if s.mask_cells.len() > 0 {
+        if lows.len() < 16384 { lows = Vec.filled(16384, 0) }
+        n_lows = s.strings.find_mask_gated(s.trunk, s.mask_cells, s.mask_any, x, z, mut lows)
+    } else {
+        lows.clear()
+        s.strings.find(s.trunk, x, z, mut lows)
+        n_lows = lows.len()
+    }
+    let (va, vb, va_inv) = (all(A32), all(B32), all(A32_INV))
+    let (mask3, zero32) = (all(0x300_0000), all(0))
+    let (wx, wz) = (x - s.left, z - s.row)
+    let vx = all(wx.to_u32()) + std.simd.u32x16.from_array(COLUMNS)
+    let vax = vx * va
+    let vz = all(wz.to_u32()) + std.simd.u32x16.from_array(ROWS)
+    let vaz = vz * va
+    let v2a = all(2 * A32)
+    let use_joint = s.joint_row >= 0 && s.gates.len() >= 1
+    for gi in 0..s.gates.len() {
+        let pack = use_joint && gi == 0
+        n_lows = s.filter(s.gates[gi], wx, wz, pack, n_lows, mut lows)
+        if pack { n_lows = s.filter_joint(wx, wz, n_lows, mut lows) }
+    }
+    let wanted: [u64] = s.wanted
+    let zero64 = std.simd.u64x8.splat(0)
+    for li in 0..n_lows {
+        let low = lows[li]
+        let u = A32 * low.to_u32()
+        u = u * (u + B32) + s.a_layer
+        u = u * (u + B32) + s.a_layer
+        u = u * (u + B32) + s.a_layer
+        u = u * (u + B32)
+        // Step 1 depends only on the column x, so compute it once for all four row pairs.
+        let u0 = all(u) + vax
+        let u0_sq = u0 * (u0 + vb)
+        let have: u64 = 0
+        let rz = vz
+        let raz = vaz
+        for pair in 0..4u32 {
+            let t = u0_sq + raz
+            t = t * (t + vb) + vax
+            let s3 = va_inv * (t * (t + vb)) + rz
+            have |= ((s3 & mask3) == zero32).bitmask().to_u64() << (16 * pair).to_u64()
+            rz = rz + all(2)
+            raz = raz + v2a
+        }
+        let lacks = std.simd.u64x8.splat(~have)
+        let g: u64 = 0
+        while g < wanted.len() {
+            let chunk: [u64] = wanted[g..g + 32]
+            let h0 = ((std.simd.u64x8.load_slice(chunk, 0) & lacks) == zero64).bitmask()
+            let h1 = ((std.simd.u64x8.load_slice(chunk, 8) & lacks) == zero64).bitmask()
+            let h2 = ((std.simd.u64x8.load_slice(chunk, 16) & lacks) == zero64).bitmask()
+            let h3 = ((std.simd.u64x8.load_slice(chunk, 24) & lacks) == zero64).bitmask()
+            let hit = h0 | (h1 << 8) | (h2 << 16) | (h3 << 24)
+            while hit != 0 {
+                let k = g + hit.trailing_zeros().to_u64()
+                hit = hit & (hit - 1)
+                let (cx, cz) = s.corner[k]
+                out.push(Found { plan: s.plan[k], low, x: wx + cx, z: wz + cz })
+            }
+            g += 32
+        }
+    }
+}

@@ -1,0 +1,165 @@
+namespace bloodseed.search
+
+/// Likes seeds whose twelve low digits are high, after two checks that share work with the score.
+@derive(Copy)
+struct Digits { seen: u64 = 0 }
+impl Judge for Digits {
+    fn checks() -> Vec<str> { ["even", "third"] }
+    fn check(mut d: Digits, n: u64, seed: u64, _at: Place) -> bool {
+        if n == 0 {
+            d.seen = seed
+            return seed % 4 == 0
+        }
+        assert d.seen == seed
+        seed % 3 == 0
+    }
+    fn score(mut d: Digits, seed: u64, at: Place) -> f64 {
+        assert d.seen == seed
+        if seed % 5 == 0 { return std.f64.NAN }
+        ((seed ^ at.x.to_u64()) % 1000000).to_f64()
+    }
+}
+
+/// Rare draws, so that a unit has about 2000 seeds and none needs a map.
+fn wishes() -> Vec<bloodseed.wish.Wish> { [.Raw { draw: bloodseed.solve.Draw { salt: 5, x: k, z: 1 - k, n: 25 }, scale: 256 } for k in 0..6i64] }
+
+fn quick(threads: u64, units: u64) -> Effort { Effort { threads, units, seconds: 0, keep: 20, quiet: true } }
+
+test "threads do not change the result" {
+    provide { std.tasks.PoolTasks, std.sys.SystemStdio } {
+        let s = Search { version: .V1_3, wishes: wishes(), places: around(1024, 1024) }
+        let one = run(s, quick(1, 24), Digits {})?
+        assert one.hits.len() == 20 && one.report.units == 24
+        for i in 1..20 { assert one.hits[i - 1].score >= one.hits[i].score }
+        for h in one.hits { assert h.seed % 12 == 0 && h.seed % 5 != 0 }
+        for threads in [2u64, 3, 65] { assert run(s, quick(threads, 24), Digits {})?.hits == one.hits }
+        // Every seed that enters a step was let through by the one before it.
+        let steps = one.report.steps
+        assert steps.len() == 5 && steps[2].name == "even"
+        for i in 1..5 { assert steps[i].seen == steps[i - 1].passed && steps[i].passed <= steps[i].seen }
+    }
+}
+
+/// Seeds so rare that a list fills up one by one.
+fn rare() -> Vec<bloodseed.wish.Wish> { [.Mushroom { x: 3, z: 0 }, .Mushroom { x: 7, z: 2 }, .Land { x: 1, z: 0 }] }
+
+/// Any order that has nothing to do with the seed's own.
+@derive(Copy)
+struct Shuffled {}
+impl Judge for Shuffled {
+    fn score(mut _s: Shuffled, seed: u64, _at: Place) -> f64 { (seed % 1000003).to_f64() }
+}
+
+test "a short list holds the best of a long one" {
+    provide { std.tasks.PoolTasks, std.sys.SystemStdio } {
+        let s = Search { version: .V1_3, wishes: rare() }
+        for shard in 0..2u64 {
+            let effort = Effort { shard, shards: 100000, units: 10, seconds: 0, quiet: true }
+            let all = run(s, Effort { keep: 1000000, threads: 1, ..effort }, Shuffled {})?
+            for keep in [1u64, 2, 3] {
+                let few = run(s, Effort { keep, threads: 1 + keep % 3, ..effort }, Shuffled {})?
+                assert few.hits == all.hits.slice(0, std.num.min(keep, all.hits.len()))
+            }
+        }
+    }
+}
+
+test "hits belong to the same unit however many units are solved at once" {
+    provide { std.tasks.PoolTasks, std.sys.SystemStdio } {
+        let s = Search { version: .V1_3, wishes: rare(), first: true }
+        let effort = Effort { units: 9000, seconds: 0, keep: 1000, quiet: true }
+        let one = run(s, Effort { threads: 1, ..effort }, Any {})?
+        assert one.hits.len() > 20
+        for threads in [1u64, 2, 5] { assert run(s, Effort { threads, ..effort }, Any {})?.hits == one.hits }
+    }
+}
+
+test "the first seeds are the same with any number of threads" {
+    provide { std.tasks.PoolTasks, std.sys.SystemStdio } {
+        let s = Search { version: .V1_3, wishes: wishes(), first: true }
+        let one = run(s, quick(1, 0), Any {})?
+        assert one.hits.len() == 20
+        assert run(s, quick(3, 0), Any {})?.hits == one.hits
+        // They really are the first: a search of the same units that keeps all has them in front.
+        let all = run(s, Effort { keep: 100000, ..quick(2, one.report.units) }, Any {})?
+        for i in 0..20 { assert all.hits[i] == one.hits[i] }
+    }
+}
+
+test "every seed with the wishes is in exactly one unit" {
+    let s = Search { version: .V1_3, wishes: [.Snow { x: 0, z: 0 }] }
+    let p = bloodseed.wish.plans(s.version, s.wishes, s.places)?
+    let slicing = Slicing.new(p, CROWD)
+    assert slicing.slices > 1
+    let maps = bloodseed.wish.Maps.new(s.version)?
+    let r = std.rand.seeded(3)
+    let found: u64 = 0
+    for _ in 0..60 {
+        let seed = r.next() & ~1u64
+        if !maps.hold(p[0], seed) { continue }
+        // The only slice whose draws the seed has.
+        let (slice, power): (u64, u64) = (0, 1)
+        for d in slicing.draws(0) {
+            let start = bloodseed.rng.step(bloodseed.rng.start_salt(seed, bloodseed.rng.layer_salt(d.salt)), 0)
+            slice += power * bloodseed.rng.draw(bloodseed.rng.cell(start, d.x, d.z), d.n.to_i64()).to_u64()
+            power *= d.n
+        }
+        let draws = p[0].draws.clone()
+        draws.append_move(slicing.draws(slice))
+        let part = (seed & 0xffffffff) / 2 % bloodseed.solve.PARTS
+        let seeds: Vec<u64> = []
+        let solver = bloodseed.solve.Solver.new(move draws)
+        solver.run(part, part + 1, mut seeds)
+        assert [x for x in seeds if x == seed].len() == 1
+        found += 1
+    }
+    assert found > 3
+}
+
+test "shards cover everything once" {
+    for (all, shards) in [(16777216u64, 1u64), (16777216, 7), (10, 32), (1000000007, 100)] {
+        let next: u64 = 0
+        for shard in 0..shards {
+            let (from, n) = Effort { shard, shards }.range(all)
+            assert from == next
+            next += n
+        }
+        assert next == all
+    }
+}
+
+test "a search that cannot run says what to change" {
+    provide { std.tasks.PoolTasks, std.sys.SystemStdio } {
+        let s = Search { version: .V1_3, wishes: wishes() }
+        let bad = try run(s, Effort { shard: 4, shards: 4 }, Any {})
+        assert bad is .Err(e) && e.message.contains("the last of 4 is 3")
+        assert (try run(s, Effort { keep: 0 }, Any {})).is_err()
+    }
+}
+
+/// Allocates for every seed, which the report has to notice.
+@derive(Copy)
+struct Wasteful {}
+impl Judge for Wasteful {
+    fn score(mut _w: Wasteful, seed: u64, _at: Place) -> f64 {
+        let v: Vec<u64> = [seed ^ i for i in 0..2000]
+        v[(seed % 2000)].to_f64()
+    }
+}
+
+test "the report says when the own score is slow" {
+    provide { std.tasks.PoolTasks, std.sys.SystemStdio } {
+        let s = Search { version: .V1_3, wishes: [.Land { x: 5, z: 5 }] }
+        let slow = run(s, quick(1, 1), Wasteful {})?
+        assert slow.report.hint().contains("allocate") && slow.report.text().contains("hint:")
+        assert slow.report.json().starts_with("{\"report\":{\"threads\":1,")
+        // The same work beside a solver that took far longer needs no advice.
+        slow.report.steps[0].ns = 100 * slow.report.steps[2].ns
+        assert slow.report.hint() == ""
+    }
+}
+
+test "places near the origin come first" {
+    let p = around(512, 256)
+    assert p.len() == 25 && p[0] == Place {} && p[24].x * p[24].x == 512 * 512
+}

@@ -1,0 +1,118 @@
+namespace bloodseed.gen
+
+/// Eight columns and three rows of one layer, made with cubiomes.
+struct Golden { release: str, layer: str, seed: u64, x: i64, z: i64, cells: [u16; 24] }
+
+priv const GOLDEN: [Golden; 14] = [
+    Golden { release: "b1.8", layer: "land:256", seed: 1, x: -6, z: -3, cells: [1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 0, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1] },
+    Golden { release: "b1.8.1", layer: "biome:256", seed: 0, x: -6, z: -3, cells: [0, 2, 5, 6, 5, 2, 3, 5, 5, 3, 6, 5, 4, 4, 5, 4, 2, 4, 4, 4, 1, 2, 5, 2] },
+    Golden { release: "1.0", layer: "continent", seed: 7, x: -3, z: -2, cells: [1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0] },
+    Golden { release: "1.1", layer: "biome:256", seed: 9223372036854775809, x: 100, z: -77, cells: [0, 0, 0, 0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 0, 0, 0] },
+    Golden { release: "1.2.5", layer: "biome:256", seed: 42, x: -1001, z: 2003, cells: [0, 0, 0, 0, 2, 0, 1, 5, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 21, 5] },
+    Golden { release: "1.6.4", layer: "land:256", seed: 12345, x: -4, z: -9, cells: [0, 0, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] },
+    Golden { release: "1.6.4", layer: "snow:1024", seed: 99, x: -4, z: -1, cells: [1, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0] },
+    Golden { release: "1.6.4", layer: "biome:256", seed: 18446744073709551611, x: -4, z: -1, cells: [5, 0, 3, 0, 6, 5, 4, 4, 2, 3, 0, 3, 3, 6, 21, 4, 0, 3, 5, 4, 21, 3, 4, 5] },
+    Golden { release: "1.7.10", layer: "special:1024", seed: 4, x: -5, z: -1, cells: [0, 1794, 3, 2, 3, 2, 0, 0, 1, 0, 1796, 3, 0, 0, 1, 0, 0, 4, 3, 0, 1, 0, 1, 0] },
+    Golden { release: "1.12.2", layer: "land:1024:3", seed: 3, x: -5, z: -1, cells: [0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 1, 1] },
+    Golden { release: "1.12.2", layer: "deep_ocean:256", seed: 4, x: -5, z: -1, cells: [0, 24, 0, 0, 2, 0, 24, 0, 24, 24, 24, 24, 0, 24, 24, 0, 24, 24, 24, 24, 24, 24, 24, 0] },
+    Golden { release: "1.13", layer: "biome:256", seed: 18364758544493064720, x: -5, z: -1, cells: [0, 27, 0, 24, 24, 24, 0, 24, 24, 0, 24, 24, 24, 24, 24, 0, 24, 24, 24, 24, 24, 24, 24, 24] },
+    Golden { release: "1.16.5", layer: "bamboo:256", seed: 23, x: -21, z: 30, cells: [4, 5, 4, 1, 5, 4, 1, 3, 5, 5, 1, 4, 5, 1, 3, 3, 4, 3, 3, 5, 3, 1, 168, 21] },
+    Golden { release: "1.17.1", layer: "zoom:64", seed: 6, x: -33, z: -17, cells: [24, 24, 24, 24, 0, 0, 0, 0, 24, 24, 24, 24, 24, 0, 0, 0, 24, 24, 24, 0, 0, 0, 0, 0] },
+]
+
+test "layers match cubiomes" {
+    for g in GOLDEN {
+        let v = bloodseed.version.Version.parse(g.release)?
+        let grid = map(v, g.seed, g.layer, g.x, g.z, 8, 3)?
+        assert grid.cells == g.cells.to_vec()
+        assert grid.at(7, 2) == g.cells[23]
+    }
+}
+
+test "every layer is the same whether made in one piece or cell by cell" {
+    for release in ["b1.8", "1.1", "1.2", "1.6.4", "1.12", "1.17"] {
+        let v = bloodseed.version.Version.parse(release)?
+        let cell = Grid {}
+        for layer in v.layer_names() {
+            let g = Generator.new(v, layer)?
+            let whole = map(v, 1 << 63, layer, -19, -3, 37, 6)?
+            for k in 0..37 * 6 {
+                g.fill(1 << 63, -19 + (k % 37).to_i64(), -3 + (k / 37).to_i64(), 1, 1, mut cell)
+                assert cell.cells[0] == whole.cells[k]
+            }
+        }
+    }
+}
+
+test "a generator allocates nothing when it repeats a size" {
+    let g = Generator.new(.V1_14, "zoom:64")?
+    let out = Grid {}
+    for (w, h) in [(1u64, 1u64), (2, 50), (64, 64)] {
+        for seed in 0..2 { g.fill(seed, 0, 0, w, h, mut out) }
+        let before = std.perf.heap_allocs()
+        for seed in 0..64 { g.fill(seed, seed.to_i64() - 30, seed.to_i64() / 8, w, h, mut out) }
+        assert std.perf.heap_allocs() == before
+    }
+}
+
+test "empty rectangles have no cells" {
+    assert map(.V1_3, 5, "biome:256", 1, 1, 0, 9)?.cells.len() == 0
+    assert map(.V1_3, 5, "biome:256", 1, 1, 9, 0)?.cells.len() == 0
+}
+
+test "vector draws equal the scalar draw" {
+    let r = std.rand.seeded(1)
+    for n in [2u64, 3, 4, 5, 6, 7, 10, 13, 15, 100] {
+        for k in 0..2000 {
+            // Also states around zero and around the largest and smallest numbers.
+            let s: u64 = if k % 4 == 0 { r.next() } else { (k << 22).wrapping_sub(1 << 32) ^ ((k % 2) << 63) }
+            let v = std.simd.u64x8.splat(s)
+            let want = bloodseed.rng.draw(s, n.to_i64()).to_u64()
+            assert draw(v, n).to_array()[3] == want
+            assert is_zero(v, n).to_array()[5] == (want == 0)
+        }
+    }
+}
+
+test "biome names and colours" {
+    assert biome_name(0) == "ocean" && biome_name(FOREST) == "forest" && biome_name(168) == "bamboo_jungle"
+    assert biome_name(255) == "unknown"
+    assert biome_colour(PLAINS) == 0x8db360 && biome_colour(255) == 0
+}
+
+test "layer names are stable" {
+    let old = "continent zoom:2048 land:2048 zoom:1024 land:1024 snow:1024 zoom:512 land:512 zoom:256 land:256 mushroom:256 biome:256 zoom:128 zoom:64"
+    assert std.text.join(bloodseed.version.Version.V1_3.layer_names(), " ") == old
+    let new = "continent zoom:2048 land:2048 zoom:1024 land:1024 land:1024:2 land:1024:3 island:1024 snow:1024 land:1024:4 cool:1024 heat:1024 special:1024 zoom:512 zoom:256 land:256 mushroom:256 deep_ocean:256 biome:256 bamboo:256 zoom:128 zoom:64"
+    assert std.text.join(bloodseed.version.Version.V1_14.layer_names(), " ") == new
+    let missing = try map(.V1_7, 0, "bamboo:256", 0, 0, 1, 1)
+    assert missing.is_err()
+}
+
+test "each zoom halves the scale" {
+    for v in [bloodseed.version.Version.Beta1_8, bloodseed.version.Version.V1_3, bloodseed.version.Version.V1_14] {
+        let layers = v.layers()
+        for i in 1..layers.len() {
+            let halves = layers[i].op is .FuzzyZoom | .Zoom
+            assert layers[i].scale * (if halves { 2 } else { 1 }) == layers[i - 1].scale
+        }
+        assert layers[layers.len() - 1].scale == 64
+    }
+}
+
+fn group(text: str) -> str {
+    let v = bloodseed.version.Version.parse(text) catch { e => return e.message.clone() }
+    v.releases()
+}
+
+test "releases map to their group" {
+    assert group("b1.8") == "Beta 1.8" && group("1.0") == "1.0 to 1.1" && group("1.1.0") == "1.0 to 1.1"
+    assert group("1.2.5") == "1.2" && group("1.3.1") == "1.3 to 1.6" && group("1.6.4") == "1.3 to 1.6"
+    assert group("1.7") == "1.7 to 1.13" && group("1.13.2") == "1.7 to 1.13" && group("1.17.1") == "1.14 to 1.17"
+}
+
+test "unknown releases get a helpful message" {
+    assert group("1.18").contains("1.18 and later place biomes with noise")
+    assert group("1.6.5").contains("the last 1.6 release is 1.6.4")
+    for bad in ["", "1", "2.0", "1.6.4.1", "1.x", "b1.7"] { assert group(bad).contains("write it like 1.6.4") }
+}

@@ -1,0 +1,4 @@
+Package {
+    name: "bloodseed.examples"
+    deps: [Dep { name: "bloodseed" }]
+}

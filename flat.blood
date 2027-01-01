@@ -1,0 +1,44 @@
+/// Tells when a search is hardly getting better, so that it can stop by itself.
+///
+/// The best finds of a random search grow with the logarithm of its time: each doubling brings about the same. So the
+/// last doubling tells what one more minute would bring.
+namespace bloodseed.flat
+
+/// How many of the best finds are averaged. The best one alone jumps with luck.
+const BEST: u64 = 10
+/// Rounds to wait for before judging.
+const LEAST: u64 = 4
+
+/// The best finds over time.
+pub struct Curve {
+    /// Stop when one more minute would bring less than so many percent. Zero never stops.
+    pub limit: f64
+    priv points: Vec<(f64, f64)>
+}
+
+pub fn Curve.new(limit: f64) -> Curve { Curve { limit, points: [] } }
+
+/// Notes the scores of all finds after so many seconds.
+pub fn Curve.add(mut c: Curve, seconds: f64, scores: [f64]) {
+    let all = [s for s in scores]
+    all.sort_by({ (a: f64, b: f64) -> Ordering => b.cmp(a) })
+    let n = std.num.min(BEST, all.len())
+    c.points.push((seconds, if n == 0 { 0.0 } else { all.slice(0, n).fold(0.0f64) { (a: f64, b: f64) -> f64 => a + b } / n.to_f64() }))
+}
+
+/// What one more minute would bring, in percent of the score. None while it is too early to tell.
+pub fn Curve.gain(c: Curve) -> Option<f64> {
+    if c.points.len() < LEAST { return .None }
+    let (now, best) = c.points[c.points.len() - 1]
+    let (then, before) = c.points[c.points.len() / 2 - 1]
+    if before <= 0.0 { return .None }
+    .Some(100.0 * (best - before) / best / std.f64.ln(now / then) * std.f64.ln((now + 60.0) / now))
+}
+
+pub fn Curve.is_flat(c: Curve) -> bool { c.limit > 0.0 && c.gain() is .Some(g) && g < c.limit }
+
+/// For people.
+pub fn Curve.note(c: Curve) -> str {
+    let at = if c.points.len() == 0 { 0.0 } else { c.points[c.points.len() - 1].0 }
+    if c.gain() is .Some(g) { "${std.f64.round(at)} s, one more minute would bring about ${std.f64.round(100.0 * g) / 100.0} %" } else { "${std.f64.round(at)} s" }
+}

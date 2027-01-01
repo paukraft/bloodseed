@@ -1,0 +1,485 @@
+/// One search: what must hold, how to score, how long to look.
+///
+/// `run` lists the seeds that have all wishes with the solver, spreads the work over threads and
+/// machines, sends every seed through the checks and the score of a `Judge`, and keeps the best.
+/// A `Judge` is a type parameter, so its code is compiled into the loop. Each thread works on its
+/// own clone, whose fields are the place for buffers and generators.
+///
+/// Work comes in units. A unit is one part of `bloodseed.solve` at one place. If the wishes are so
+/// loose that a part would list too many seeds, extra draws that Minecraft never makes cut it into
+/// slices. Every even seed is in exactly one unit per place, so shards and threads never overlap.
+/// Odd seeds are twins of even ones and have the same biome map, except for the temperature of the sea from 1.13 on.
+namespace bloodseed.search
+
+/// Something wrong with a search, and what to do about it.
+@derive(Eq)
+pub struct BadSearch { pub message: str }
+
+/// Somewhere in the world, in blocks. Moves all wishes of a search together.
+@derive(Copy, Eq)
+pub struct Place { pub x: i64 = 0, pub z: i64 = 0 }
+
+/// All places up to `reach` blocks from the origin in both directions, `step` blocks apart, the
+/// nearest first.
+pub fn around(reach: i64, step: i64) -> Vec<Place> requires step > 0 && reach >= 0 {
+    let side = 2 * (reach / step) + 1
+    let places = [Place { x: (k % side - side / 2) * step, z: (k / side - side / 2) * step } for k in 0..side * side]
+    places.sort_by({ (a: Place, b: Place) -> Ordering => (a.x * a.x + a.z * a.z).cmp(b.x * b.x + b.z * b.z) })
+    places
+}
+
+/// What to look for.
+pub struct Search {
+    pub version: bloodseed.version.Version
+    /// All of these must hold. `bloodseed.wish` has the kinds.
+    pub wishes: Vec<bloodseed.wish.Wish> = []
+    /// Where they may hold. Steps between places must be multiples of the cells of all wishes.
+    pub places: Vec<Place> = [Place {}]
+    /// Take the first seeds that pass instead of the best. Stops as soon as enough are found.
+    pub first: bool = false
+}
+
+/// How much to do. Also the options of every command line that searches.
+@derive(cli.Command, Copy)
+pub struct Effort {
+    @cli.Command(default: "0", help: "CPU threads, 0 for all")
+    pub threads: u64 = 0
+    @cli.Command(default: "60", help: "stop after this many seconds, 0 for never")
+    pub seconds: u64 = 60
+    @cli.Command(default: "0", help: "stop after this many units of work, 0 for all. Gives the same result on any machine")
+    pub units: u64 = 0
+    @cli.Command(default: "0", help: "which part of the whole search to do, from 0 to --shards minus 1")
+    pub shard: u64 = 0
+    @cli.Command(default: "1", help: "how many parts the whole search is split into, one per machine")
+    pub shards: u64 = 1
+    @cli.Command(default: "10", help: "how many seeds to keep")
+    pub keep: u64 = 10
+    @cli.Command(help: "print JSON, one object per line")
+    pub json: bool = false
+    @cli.Command(help: "no progress and no report on stderr")
+    pub quiet: bool = false
+}
+
+/// The first unit of the shard and how many it has. Shards differ by one unit at most.
+fn Effort.range(e: Effort, all: u64) -> (u64, u64) {
+    let (size, more) = (all / e.shards, all % e.shards)
+    (e.shard * size + std.num.min(e.shard, more), size + (if e.shard < more { 1 } else { 0 }))
+}
+
+/// Your own checks and score. Implement only what you need.
+///
+/// Every seed goes through the checks in order and then to the score before the next seed starts.
+/// What a check leaves in the fields is still there for the steps after it.
+/// All functions must depend on the seed and the place alone, so that every run gives the same.
+pub trait Judge {
+    /// The names of the checks, the cheapest first.
+    fn checks() -> Vec<str> { [] }
+    /// Whether the seed passes check number `n`. A seed that fails never reaches the next check.
+    fn check(mut _j: Self, _n: u64, _seed: u64, _at: Place) -> bool { true }
+    /// How good a seed is. Higher is better, and a seed without a number (NaN) is dropped.
+    fn score(mut _j: Self, _seed: u64, _at: Place) -> f64 { 0.0 }
+}
+
+/// Takes every seed that has the wishes.
+@derive(Copy)
+pub struct Any {}
+impl Judge for Any {}
+
+/// A seed that passed everything.
+@derive(Copy, Eq)
+pub struct Hit { pub score: f64, pub seed: u64, pub at: Place, priv unit: u64 }
+
+/// How many seeds went into one step, how many came out, and the time all threads spent in it.
+pub struct Step { pub name: str, pub seen: u64 = 0, pub passed: u64 = 0, pub ns: u64 = 0, priv timed: u64 = 0 }
+
+/// What a search did.
+pub struct Report {
+    pub threads: u64
+    pub seconds: f64
+    /// Units done without a gap from the start of the shard, and all units of the shard.
+    pub units: u64
+    pub of: u64
+    /// Seeds that are settled by these units, times places. Twins count.
+    pub seeds: f64
+    /// The solver, the check of the wishes on the map, your checks, your score.
+    pub steps: Vec<Step>
+    /// How often your checks and score allocated memory.
+    pub allocations: u64
+}
+
+pub struct Found { pub hits: Vec<Hit>, pub report: Report }
+
+/// Units that are done in a row before the next place gets its turn.
+const BLOCK: u64 = 4096
+/// Most seeds a unit should list: enough to pay for setting up the solver, few enough to hold.
+const CROWD: f64 = 262144.0
+/// The same when the first seeds will do, so that threads can stop soon.
+const SMALL_CROWD: f64 = 16384.0
+/// Seeds that are judged between two looks at the clock.
+const BATCH: u64 = 1024
+/// A thread takes more units at once until the solver works this long on them.
+const GRAIN: u64 = 200000
+/// Largest odd number a slicing draw uses. The solver tries that many remainders.
+const WIDEST: u64 = 127
+/// Minecraft has no layer with this salt, so slicing draws never meet a wish.
+const SLICER: u64 = 0x5eed
+/// Threads that one loop of `std.tasks` can use.
+const CROWDED: u64 = 64
+
+/// The slicing: `count` draws from `n` cut every part into `n` to the power of `count` slices.
+@derive(Copy)
+struct Slicing { count: u64, n: u64, slices: u64 }
+
+fn Slicing.new(plans: [bloodseed.wish.Plan], most: f64) -> Slicing {
+    let crowd: f64 = 0.0
+    for p in plans {
+        let seeds: f64 = 549755813888.0
+        for d in p.draws { seeds /= (d.n >> d.n.trailing_zeros()).to_f64() }
+        crowd = std.f64.max(crowd, seeds / most)
+    }
+    let s = Slicing { count: 0, n: 1, slices: 1 }
+    while s.slices.to_f64() < crowd {
+        if s.n == WIDEST || s.count == 0 {
+            s.count += 1
+            s.n = 1
+        }
+        s.n += 2
+        s.slices = 1
+        for _ in 0..s.count { s.slices *= s.n }
+    }
+    s
+}
+
+/// The draws of one slice.
+fn Slicing.draws(s: Slicing, slice: u64) -> Vec<bloodseed.solve.Draw> {
+    let left = slice
+    let out: Vec<bloodseed.solve.Draw> = []
+    for k in 0..s.count {
+        out.push(bloodseed.solve.Draw { salt: SLICER, x: k.to_i64(), z: 0, n: s.n, want: left % s.n })
+        left /= s.n
+    }
+    out
+}
+
+/// Everything the threads share.
+struct Job {
+    plans: Vec<bloodseed.wish.Plan>
+    slicing: Slicing
+    /// The units of this shard.
+    from: u64
+    to: u64
+    keep: u64
+    first: bool
+    quiet: bool
+    start: u64
+    until: u64
+    next: std.sync.Atomic<u64>
+    hits: std.sync.Atomic<u64>
+    /// When the next line of progress is due.
+    due: std.sync.Atomic<u64>
+}
+
+/// What one thread brings back. `cut` is the first unit it could not finish.
+struct Share { hits: Vec<Hit>, steps: Vec<Step>, judging: u64, allocations: u64, cut: u64 }
+
+/// Runs a search. Same search, shard and units: same result, whatever the number of threads.
+pub fn run<J: Judge + std.Clone + std.Shareable + std.Storable>(s: Search, effort: Effort, judge: J) -> Found needs { std.tasks.Tasks, std.sys.Stdio } fails { BadSearch } {
+    if effort.shards == 0 || effort.shard >= effort.shards {
+        fail BadSearch { message: "shard ${effort.shard} of ${effort.shards} does not exist: shards count from 0, so the last of ${effort.shards} is ${std.num.max(effort.shards, 1) - 1}" }
+    }
+    if effort.keep == 0 { fail BadSearch { message: "nothing to keep: ask for at least one seed" } }
+    let plans = bloodseed.wish.plans(s.version, s.wishes, s.places)?
+    let slicing = Slicing.new(plans, if s.first { SMALL_CROWD } else { CROWD })
+    if plans.len() > std.u64.MAX / bloodseed.solve.PARTS / slicing.slices {
+        fail BadSearch { message: "${plans.len()} places are too many for wishes this loose. Search fewer places or wish for more" }
+    }
+    let all = plans.len() * slicing.slices * bloodseed.solve.PARTS
+    let (from, of) = effort.range(all)
+    let start = std.perf.now_ns()
+    let job = Job {
+        plans, slicing, from
+        to: from + (if effort.units == 0 { of } else { std.num.min(of, effort.units) })
+        keep: effort.keep
+        first: s.first
+        quiet: effort.quiet
+        start
+        until: if effort.seconds == 0 { std.u64.MAX } else { start + effort.seconds * 1000000000 }
+        next: std.sync.Atomic.new(from)
+        hits: std.sync.Atomic.new(0u64)
+        due: std.sync.Atomic.new(start + 5000000000)
+    }
+    let threads = if effort.threads == 0 { std.tasks.Tasks.width() } else { effort.threads }
+    let maps = bloodseed.wish.Maps.new(s.version) catch { bloodseed.version.UnknownLayer { message } => fail BadSearch { message } }
+    // One loop of `std.tasks` uses at most CROWDED threads, so larger machines get a loop of loops.
+    let groups = (threads + CROWDED - 1) / CROWDED
+    let shares = std.tasks.for_n_bounded(groups, groups) { g =>
+        let n = std.num.min(CROWDED, threads - g * CROWDED)
+        std.tasks.for_n_bounded(n, n) { _ => work(job, judge.clone(), maps.clone()) }
+    }
+    let hits: Vec<Hit> = []
+    let done = std.num.min(job.next.load(.Relaxed), job.to)
+    let report = Report { threads, seconds: 0.0, units: 0, of, seeds: 0.0, steps: steps<J>(), allocations: 0 }
+    for group in shares { for share in group {
+        for h in share.hits { hits.push(h) }
+        for i in 0..report.steps.len() {
+            report.steps[i].seen += share.steps[i].seen
+            report.steps[i].passed += share.steps[i].passed
+            report.steps[i].ns += share.steps[i].ns
+        }
+        report.allocations += share.allocations
+        done = std.num.min(done, share.cut)
+    } }
+    trim(mut hits, effort.keep, s.first)
+    report.units = done - from
+    report.seeds = report.units.to_f64() * 1099511627776.0 / slicing.slices.to_f64()
+    report.seconds = (std.perf.now_ns() - start).to_f64() / 1.0e9
+    Found { hits, report }
+}
+
+fn steps<J: Judge>() -> Vec<Step> {
+    let out = [Step { name: "solver" }, Step { name: "wishes" }]
+    for name in move J.checks() { out.push(Step { name }) }
+    out.push(Step { name: "score" })
+    out
+}
+
+/// One thread.
+fn work<J: Judge>(job: Job, move judge: J, move maps: bloodseed.wish.Maps) -> Share needs { std.sys.Stdio } {
+    let share = Share { hits: [], steps: steps<J>(), judging: 0, allocations: 0, cut: std.u64.MAX }
+    let solver = bloodseed.solve.Solver.new([])
+    let ready = std.u64.MAX
+    let seeds: Vec<u64> = []
+    let take: u64 = 1
+    while !(job.first && job.hits.load(.Relaxed) >= job.keep) && std.perf.now_ns() < job.until {
+        let unit = job.next.fetch_add(take, .Relaxed)
+        let end = std.num.min(unit + take, job.to)
+        while unit < end {
+            // One run of the solver stays in one block, where place and slice are the same.
+            let block = unit / BLOCK
+            let n = std.num.min(end, (block + 1) * BLOCK) - unit
+            let (p, turn) = (block % job.plans.len(), block / job.plans.len())
+            let part = turn * BLOCK + unit % BLOCK
+            let slice = part / bloodseed.solve.PARTS
+            let plan = job.plans[p]
+            if ready != block {
+                let draws = plan.draws.clone()
+                draws.append_move(job.slicing.draws(slice))
+                solver = bloodseed.solve.Solver.new(move draws)
+                ready = block
+            }
+            seeds.clear()
+            let t = std.perf.now_ns()
+            let low = part % bloodseed.solve.PARTS
+            solver.run(low, low + n, mut seeds)
+            // In order, so that a thread with enough hits of its own can skip the rest.
+            if job.first { seeds.sort_by({ (a: u64, b: u64) -> Ordering => if place_in_block(a) != place_in_block(b) { place_in_block(a).cmp(place_in_block(b)) } else { a.cmp(b) } }) }
+            let now = std.perf.now_ns()
+            share.steps[0].ns += now - t
+            share.steps[0].seen += n
+            share.steps[0].passed += seeds.len()
+            if now - t < GRAIN / 2 && seeds.len() < BATCH && take < BLOCK { take *= 2 }
+            if (now - t > GRAIN * 2 || seeds.len() > 4 * BATCH) && take > 1 { take /= 2 }
+            let from: u64 = 0
+            while from < seeds.len() && !(job.first && share.hits.len() >= job.keep) {
+                if now > job.until {
+                    share.cut = unit
+                    share.split()
+                    return share
+                }
+                let to = std.num.min(from + BATCH, seeds.len())
+                now = judge_batch(job, mut judge, mut maps, mut share, mut seeds, from, to, plan, unit, now)
+                from = to
+                progress(job, share, now)
+            }
+            progress(job, share, now)
+            unit += n
+        }
+        if end == job.to { break }
+    }
+    share.split()
+    share
+}
+
+/// Sends `seeds[from..to]` through all steps after the solver. Returns the time.
+fn judge_batch<J: Judge>(job: Job, mut judge: J, mut maps: bloodseed.wish.Maps, mut share: Share, mut seeds: Vec<u64>, from: u64, to: u64, plan: bloodseed.wish.Plan, unit: u64, start: u64) -> u64 {
+    let left: u64 = 0
+    for k in from..to {
+        if !maps.hold(plan, seeds[k]) { continue }
+        seeds[from + left] = seeds[k]
+        left += 1
+    }
+    let now = std.perf.now_ns()
+    share.steps[1].seen += to - from
+    share.steps[1].passed += left
+    share.steps[1].ns += now - start
+
+    let score_step = share.steps.len() - 1
+    let full = share.hits.len() >= job.keep
+    let worst = if full { share.hits[job.keep - 1] } else { Hit { score: 0.0, seed: 0, at: plan.at, unit } }
+    let before = std.perf.heap_allocs()
+    let (grown, held): (u64, u64) = (0, share.hits.len())
+    let passed: u64 = 0
+    for k in from..from + left {
+        let seed = seeds[k]
+        let ok = for i in 2..score_step {
+            let t = share.steps[i].begin()
+            let passes = judge.check(i - 2, seed, plan.at)
+            share.steps[i].end(t, passes)
+            if !passes { break false }
+        } else { true }
+        if !ok { continue }
+        let t = share.steps[score_step].begin()
+        let score = judge.score(seed, plan.at)
+        share.steps[score_step].end(t, !score.is_nan())
+        if score.is_nan() { continue }
+        passed += 1
+        let hit = Hit { score, seed, at: plan.at, unit: unit - unit % BLOCK + place_in_block(seed) }
+        if !full || order(hit, worst, job.first) == .Less {
+            let mark = std.perf.heap_allocs()
+            share.hits.push(hit)
+            grown += std.perf.heap_allocs() - mark
+        }
+    }
+    share.allocations += std.perf.heap_allocs() - before - grown
+    let _ = job.hits.fetch_add(passed, .Relaxed)
+    share.judging += std.perf.now_ns() - now
+    // A full list has to be in order, since its last hit is the one to beat.
+    if share.hits.len() > held && share.hits.len() >= job.keep { trim(mut share.hits, job.keep, job.first) }
+    std.perf.now_ns()
+}
+
+/// Starts the clock for one seed in 32, since reading it takes longer than a quick check. The first
+/// thousand are all timed, so that rare steps count too.
+@inline
+fn Step.begin(mut s: Step) -> u64 {
+    s.seen += 1
+    if s.seen > 1024 && s.seen % 32 != 0 { return 0 }
+    s.timed += 1
+    std.perf.now_ns()
+}
+
+@inline
+fn Step.end(mut s: Step, begun: u64, passes: bool) {
+    if begun > 0 { s.ns += std.perf.now_ns() - begun }
+    if passes { s.passed += 1 }
+}
+
+/// Splits the measured time of all judging over its steps, by what the timed seeds took.
+fn Share.split(mut s: Share) {
+    let guess = [step.ns.to_f64() * step.seen.to_f64() / std.num.max(step.timed, 1).to_f64() for step in s.steps]
+    let sum: f64 = 1.0
+    for i in 2..guess.len() { sum += guess[i] }
+    for i in 2..guess.len() { s.steps[i].ns = (guess[i] / sum * s.judging.to_f64()).to_u64() }
+}
+
+/// The unit a seed belongs to, counted in its block. The solver runs several units at once, as many as the clock allows,
+/// so the seed itself has to tell.
+@inline
+fn place_in_block(seed: u64) -> u64 { (seed >> 1) % BLOCK }
+
+/// Which of two hits comes first: the better one, or the one that is earlier in the search.
+fn order(a: Hit, b: Hit, first: bool) -> Ordering {
+    if !first && a.score != b.score { return b.score.cmp(a.score) }
+    if a.unit != b.unit { return a.unit.cmp(b.unit) }
+    a.seed.cmp(b.seed)
+}
+
+fn trim(mut hits: Vec<Hit>, keep: u64, first: bool) {
+    hits.sort_by({ (a: Hit, b: Hit) -> Ordering => order(a, b, first) })
+    hits.truncate(std.num.min(keep, hits.len()))
+}
+
+/// A line on stderr every five seconds, from whichever thread gets there first.
+fn progress(job: Job, share: Share, now: u64) needs { std.sys.Stdio } {
+    let due = job.due.load(.Relaxed)
+    if job.quiet || now < due || !job.due.compare_exchange(due, now + 5000000000, .Relaxed, .Relaxed).1 { return }
+    let done = std.num.min(job.next.load(.Relaxed), job.to) - job.from
+    let part = 100.0 * done.to_f64() / (job.to - job.from).to_f64()
+    let best = if share.hits.len() > 0 && !job.first { ", this thread's best score ${share.hits[0].score}" } else { "" }
+    std.sys.Stdio.eprintln("${(now - job.start) / 1000000000} s: unit $done, ${std.text.fmt_f64_fixed(part, 4)} % of the shard, ${job.hits.load(.Relaxed)} seeds passed$best")
+}
+
+/// The time of all steps together.
+fn Report.busy(r: Report) -> f64 {
+    let ns: u64 = 0
+    for s in r.steps { ns += s.ns }
+    std.f64.max(ns.to_f64(), 1.0)
+}
+
+/// What to change if your own code holds the search back. Empty if it does not.
+pub fn Report.hint(r: Report) -> str {
+    let ns: u64 = 0
+    for i in 2..r.steps.len() { ns += r.steps[i].ns }
+    let (share, seen) = (100.0 * ns.to_f64() / r.busy(), r.steps[2].seen)
+    // Below a tenth of a microsecond per seed it is mostly the counting around your code.
+    if share < 50.0 || ns < 100 * seen || seen == 0 { return "" }
+    let out = "your checks and score take ${std.text.fmt_f64_fixed(share, 0)} % of the time, ${std.text.fmt_f64_fixed(ns.to_f64() / seen.to_f64(), 0)} ns for each seed that reaches them. "
+    if r.allocations > seen / 2 {
+        out.push("They allocate ${std.text.fmt_f64_fixed(r.allocations.to_f64() / seen.to_f64(), 1)} times per seed: keep Grid and Vec in fields of the judge and fill them again.")
+    } else {
+        out.push("Put a cheaper check before the slowest step, read a smaller map or a coarser layer, or add a wish.")
+    }
+    out
+}
+
+/// The report for people.
+pub fn Report.text(r: Report) -> str {
+    let busy = r.busy()
+    let work = std.f64.max(r.seconds * r.threads.to_f64(), 1.0e-9)
+    let out = "${std.text.fmt_f64_fixed(r.seconds, 2)} s on ${r.threads} threads. Units done: ${r.units} of ${r.of}. Seeds settled: ${std.text.fmt_f64_sci(r.seeds, 2)}\n"
+    out.push("per second and thread: ${std.text.fmt_f64_sci(r.seeds / work, 2)} seeds settled, ${std.text.fmt_f64_sci(r.steps[0].passed.to_f64() / work, 2)} candidates listed\n")
+    for i in 0..r.steps.len() {
+        let s = r.steps[i]
+        out.push("  ")
+        std.text.push_pad_end(mut out, s.name, 10, std.text.Char(32))
+        std.text.push_pad_start(mut out, std.text.fmt_f64_fixed(100.0 * s.ns.to_f64() / busy, 1), 6, std.text.Char(32))
+        out.push(if i == 0 { " %  ${s.passed} candidates" } else { " %  ${s.passed} of ${s.seen} passed, ${std.text.fmt_f64_fixed(s.ns.to_f64() / std.num.max(s.seen, 1).to_f64(), 0)} ns each" })
+        out.push("\n")
+    }
+    let hint = r.hint()
+    if hint.len() > 0 { out.push("hint: $hint\n") }
+    out
+}
+
+@derive(std.Json)
+struct StepJson { name: str, seen: u64, passed: u64, seconds: f64 }
+@derive(std.Json)
+struct ReportJson { threads: u64, seconds: f64, units: u64, of: u64, seeds: f64, steps: Vec<StepJson>, hint: str }
+@derive(std.Json)
+struct LastJson { report: ReportJson }
+/// Seeds are text, since many JSON readers round numbers above 2^53.
+@derive(std.Json)
+struct HitJson { seed: str, x: i64, z: i64, score: f64 }
+
+/// The report as one JSON object, `{"report": {...}}`.
+pub fn Report.json(r: Report) -> str {
+    let steps = [StepJson { name: s.name.clone(), seen: s.seen, passed: s.passed, seconds: s.ns.to_f64() / 1.0e9 } for s in r.steps]
+    std.json.encode(LastJson { report: ReportJson { threads: r.threads, seconds: r.seconds, units: r.units, of: r.of, seeds: r.seeds, steps, hint: r.hint() } })
+}
+
+/// One line per seed on stdout, best first. The report goes to stderr, or with `json` to stdout as
+/// the last line.
+pub fn Found.print(f: Found, effort: Effort) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = ""
+    for h in f.hits {
+        let seed = h.seed.to_i64()
+        out.push(if effort.json { "${std.json.encode(HitJson { seed: "$seed", x: h.at.x, z: h.at.z, score: h.score })}\n" } else { "seed=$seed x=${h.at.x} z=${h.at.z} score=${h.score}\n" })
+    }
+    if effort.json { out.push("${f.report.json()}\n") }
+    std.sys.Stdio.write_out(out)?
+    if !effort.json && !effort.quiet { std.sys.Stdio.eprintln(f.report.text().trim()) }
+}
+
+/// A whole program: reads the options of `Effort` from the command line, runs and prints. Returns
+/// the exit code.
+pub fn main<J: Judge + std.Clone + std.Shareable + std.Storable>(s: Search, judge: J) -> u8 needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    cli.run<Effort>() { effort =>
+        try {
+            run(s, effort, judge)?.print(effort)?
+            0
+        } catch {
+            BadSearch { message } => { std.sys.Stdio.eprintln("error: $message"); 2 }
+            std.sys.IoError { .. } => 1
+        }
+    }
+}

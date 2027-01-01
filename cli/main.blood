@@ -1,0 +1,331 @@
+/// The command line of bloodseed.
+namespace bloodseed.cli
+
+/// Finds Minecraft seeds without trying them all, and draws their maps.
+@derive(cli.Command)
+@cli.Command(name: "bloodseed", version: "0.1.0", after_help: "New here? Run `bloodseed guide`. Exit codes: 0 done, 1 cannot write to stdout, 2 wrong input or a file that cannot be read or written.")
+pub enum Command {
+    /// Search seeds that have what you wish for, such as `--mushroom 0,0 --land 1,0`.
+    ///
+    /// Cells count from the origin, west to east and north to south, and may be negative.
+    Find {
+        @cli.Command(default: "1.6.4", help: "Minecraft version") game: str
+        @cli.Command(value_name: "X,Z", help: "a continent starts in this cell of 4096 blocks (8192 in Beta 1.8)") land: Vec<Cell>
+        @cli.Command(value_name: "X,Z", help: "no continent starts in this cell of 4096 blocks") ocean: Vec<Cell>
+        @cli.Command(value_name: "X,Z", help: "snowy land in this cell of 1024 blocks") snow: Vec<Cell>
+        @cli.Command(value_name: "X,Z", help: "a mushroom island in this cell of 256 blocks") mushroom: Vec<Cell>
+        @cli.Command(value_name: "NAME@X,Z", help: "a biome in this cell of 256 blocks, up to 1.6") biome: Vec<BiomeCell>
+        @cli.Command(default: "0", help: "also try all wishes moved together, up to this many blocks each way") within: i64
+        @cli.Command(value_name: "FILE", help: "draw the first twelve as PNG") draw: Option<str>
+        effort: bloodseed.search.Effort
+    }
+    /// List the Minecraft versions this build knows.
+    Versions { @cli.Command(help: "print JSON") json: bool }
+    /// Draw a map as PNG.
+    Render {
+        @cli.Command(positional: true, allow_non_letter_hyphens: true, help: "world seed, as in the game") seed: i64
+        @cli.Command(short: "o", value_name: "FILE", help: "PNG to write") out: str
+        @cli.Command(default: "1.12.2", help: "Minecraft version") game: str
+        @cli.Command(default: "zoom:64", help: "map layer, such as full:4, zoom:64 or biome:256") layer: str
+        @cli.Command(default: "0", help: "block in the middle, west to east") x: i64
+        @cli.Command(default: "0", help: "block in the middle, north to south") z: i64
+        @cli.Command(default: "200", help: "cells per side") size: u64
+        @cli.Command(default: "4", help: "pixels per cell") pixels: u64
+        @cli.Command(help: "print JSON") json: bool
+    }
+    /// The other seed with the same land and biomes. From 1.13 on warm and cold oceans differ.
+    Twin {
+        @cli.Command(positional: true, allow_non_letter_hyphens: true, help: "world seed") seed: i64
+        @cli.Command(help: "print JSON") json: bool
+    }
+    /// Search a place that looks like a picture. Prints one line per seed, best first.
+    Picture {
+        @cli.Command(positional: true, help: "one figure on a plain ground, as PNG, JPEG, WebP or GIF") image: str
+        @cli.Command(default: "sand", help: "sand (1.0 and 1.1, fast, fine shapes), islands (1.0 to 1.17, clean shapes on empty sea, slow) or islets (1.7 to 1.17, about 400 blocks wide, slow)") ink: str
+        @cli.Command(default: "0", help: "CPU threads, 0 for all") threads: u64
+        @cli.Command(help: "how long to search. 60, or up to an hour with --flat") seconds: Option<u64>
+        @cli.Command(default: "0", value_name: "PERCENT", help: "stop by itself when one more minute would bring less than so many percent, such as 0.5") flat: f64
+        @cli.Command(default: "0", help: "number of this machine, so that machines never repeat each other") shard: u64
+        @cli.Command(default: "100000", help: "how far out to look, in units of 256 blocks") reach: u64
+        @cli.Command(default: "5", help: "pixels to widen thin gaps on each side") gap: i64
+        @cli.Command(default: "20", help: "smallest width, in units of 64 blocks, 16 for islets") from: u64
+        @cli.Command(default: "36", help: "largest width, in units of 64 blocks, 16 for islets") to: u64
+        @cli.Command(default: "13", help: "islands: number of land cells, each one more makes hits 25 times rarer. islets: most land cells") cells: u64
+        @cli.Command(default: "0.2", help: "islands: least agreement of the edges with the picture") edges: f64
+        @cli.Command(default: "50", help: "most seeds to print") keep: u64
+        @cli.Command(value_name: "FILE", help: "also draw the best twelve") draw: Option<str>
+        @cli.Command(help: "print JSON, one object per line") json: bool
+    }
+    /// Search the most Earth-like continents (1.0 to 1.6). Prints one line per seed, best first. x and z are the middle of the map, width is 180 W to 180 E, in blocks.
+    Earth {
+        @cli.Command(default: "0", help: "CPU threads, 0 for all") threads: u64
+        @cli.Command(help: "how long to search. 60, or up to an hour with --flat") seconds: Option<u64>
+        @cli.Command(default: "0", value_name: "PERCENT", help: "stop by itself when one more minute would bring less than so many percent, such as 0.5") flat: f64
+        @cli.Command(default: "0", help: "number of this machine, from 0") shard: u64
+        @cli.Command(default: "1", help: "how many machines search") shards: u64
+        @cli.Command(default: "50", help: "most seeds to print") keep: u64
+        @cli.Command(default: "6000", help: "how far the map's middle may be from 0, 0, in blocks each way") near: i64
+        @cli.Command(help: "search the whole world instead of `near`") anywhere: bool
+        @cli.Command(help: "let only the shared area count, even if a continent is missing") area: bool
+        @cli.Command(default: "24576", help: "smallest width of the map in blocks") from: u64
+        @cli.Command(default: "32768", help: "largest width of the map in blocks") to: u64
+        @cli.Command(value_name: "FILE", help: "also draw the best twelve under Earth's coastline") draw: Option<str>
+    }
+    /// Search land in the shape of a picture (1.0 to 1.6): a country, a logo. One minute is enough for a good one.
+    ///
+    /// The land is large, some 10000 to 30000 blocks. For a shape that fits on the screen in the game, see `picture
+    /// --ink islets`. Prints one line per seed, best first: `x`, `z` is the middle and `width` what `outline` needs.
+    Shape {
+        @cli.Command(positional: true, help: "one figure on a plain ground, as PNG, JPEG, WebP or GIF") image: str
+        @cli.Command(default: "0", help: "CPU threads, 0 for all") threads: u64
+        @cli.Command(help: "how long to search. 60, or up to an hour with --flat") seconds: Option<u64>
+        @cli.Command(default: "0", value_name: "PERCENT", help: "stop by itself when one more minute would bring less than so many percent, such as 0.5") flat: f64
+        @cli.Command(default: "0", help: "number of this machine, from 0") shard: u64
+        @cli.Command(default: "1", help: "how many machines search") shards: u64
+        @cli.Command(default: "50", help: "most seeds to print") keep: u64
+        @cli.Command(default: "0", help: "pixels to widen thin gaps on each side, or they close") gap: i64
+        @cli.Command(default: "24576", help: "smallest width of the map in blocks. The figure fills three quarters of its height") from: u64
+        @cli.Command(default: "40960", help: "largest width of the map in blocks") to: u64
+        @cli.Command(value_name: "FILE", help: "also draw the best twelve under the outline") draw: Option<str>
+    }
+    /// Draw a world under Earth's coastline, or under the outline of a picture, as PNG.
+    Outline {
+        @cli.Command(positional: true, allow_non_letter_hyphens: true, help: "world seed, as in the game") seed: i64
+        @cli.Command(short: "o", value_name: "FILE", help: "PNG to write") out: str
+        @cli.Command(value_name: "IMAGE", help: "the picture given to `shape`, instead of Earth") shape: Option<str>
+        @cli.Command(default: "0", help: "as given to `shape`") gap: i64
+        @cli.Command(default: "1.6.4", help: "Minecraft version") game: str
+        @cli.Command(help: "block in the middle of the map, west to east") x: i64
+        @cli.Command(help: "block in the middle, north to south") z: i64
+        @cli.Command(help: "width of the map in blocks") width: u64
+        @cli.Command(default: "0", help: "blocks in sight from west to east, to show what lies around the map") view: u64
+        @cli.Command(default: "4", help: "pixels per 64 blocks: 1, 2, 4 or 8") pixels: u64
+    }
+    /// Measure this machine: the solver, the picture sweep and the map generator, each on one core.
+    Bench {
+        @cli.Command(default: "1", help: "how long each measurement takes") seconds: u64
+        @cli.Command(help: "print JSON") json: bool
+    }
+    /// Run a search on many Boat machines (boat.dev) and merge the lines, best first. Needs the Boat CLI.
+    ///
+    /// Every machine gets its own --shard, and --shards where the command has it. All machines are deleted at the end,
+    /// also after Ctrl-C. Exit codes: 0 all shards done, 1 some are missing, 3 a machine may be left, 130 interrupted.
+    Fleet {
+        @cli.Command(help: "how many machines, 1 to 200") machines: u64
+        @cli.Command(default: "large", help: "machine size, as in `boat new --type`") type: str
+        @cli.Command(default: "50", help: "most lines to print") keep: u64
+        @cli.Command(default: "7200", help: "seconds after which Boat deletes a machine by itself. Must be longer than the command takes") ttl: u64
+        @cli.Command(default: "0", help: "number of the first shard, to go on where an earlier run stopped") first: u64
+        @cli.Command(default: "boat", env: "BLOODSEED_BOAT", help: "how to call the Boat CLI") boat: str
+        @cli.Command(positional: true, trailing_var_arg: true, allow_hyphen_values: true, value_name: "COMMAND", help: "bloodseed command to run, after --") command: Vec<str>
+    }
+    /// Short help for people and agents, by topic. Without a topic it lists them.
+    Guide { @cli.Command(positional: true, help: "what to read about") topic: Option<str> }
+}
+
+/// What went wrong, with the way out.
+struct Stop { message: str }
+
+fn version(text: str) -> bloodseed.version.Version fails { Stop } {
+    bloodseed.version.Version.parse(text) catch { bloodseed.version.UnknownVersion { message } => fail Stop { message: "$message. `bloodseed versions` lists all" } }
+}
+
+fn release(text: str) -> bloodseed.fine.Release fails { Stop } {
+    let _ = version(text)?
+    bloodseed.fine.Release.parse(text) catch { bloodseed.version.UnknownVersion { message } => fail Stop { message } }
+}
+
+/// The blocks per cell of a layer.
+fn blocks(r: bloodseed.fine.Release, layer: str) -> i64 fails { Stop } {
+    let n = r.scale(layer) catch { bloodseed.version.UnknownLayer { message } => fail Stop { message } }
+    n.to_i64()
+}
+
+fn map(r: bloodseed.fine.Release, seed: i64, layer: str, x: i64, z: i64, size: u64) -> bloodseed.gen.Grid fails { Stop } {
+    bloodseed.fine.map(r, seed.to_u64(), layer, x, z, size, size) catch { bloodseed.version.UnknownLayer { message } => fail Stop { message } }
+}
+
+fn write(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Stop } {
+    std.sys.Fs.write(path, bytes) catch { std.sys.IoError { .. } => fail Stop { message: "cannot write $path. Does its folder exist?" } }
+}
+
+/// Several maps in one PNG file.
+fn draw_sheet(path: str, maps: [bloodseed.gen.Grid], across: u64, zoom: u64) needs { std.sys.Fs } fails { Stop } {
+    write(path, bloodseed.render.sheet(maps, across, zoom) catch { _ => fail Stop { message: "cannot encode the picture" } })?
+}
+
+@derive(std.Json)
+struct Drawn { file: str, seed: str, game: str, layer: str, size: u64, scale: i64, x: i64, z: i64 }
+@derive(std.Json)
+struct Twins { seed: str, twin: str }
+@derive(std.Json)
+struct Release { releases: str, layers: Vec<str> }
+
+/// The world border at 30 million blocks, in units of 256.
+const FARTHEST: u64 = 117187
+
+fn picture(c: Command) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    let .Picture { image, ink, threads, seconds, flat, shard, reach, gap, from, to, cells, edges, keep, draw, json } = c else { return }
+    let p = read_picture(image)?
+    if from < 12 || to < from || to > 44 { fail Stop { message: "--from and --to must satisfy 12 <= from <= to <= 44" } }
+    if reach == 0 || reach > FARTHEST { fail Stop { message: "--reach must be 1 to $FARTHEST, which is the world border" } }
+    let wide = p.widen((p.w / 11).to_i64(), gap)
+    let o = bloodseed.hunt.Options { threads: if threads == 0 { std.tasks.Tasks.width() } else { threads }, seconds: limit(seconds, flat), shard, reach, small: from, large: to, keep, flat }
+    if flat > 0.0 && ink != "islets" { fail Stop { message: "--flat works for --ink islets, and for shape and earth" } }
+    let r = match ink {
+        "sand" => bloodseed.hunt.sand(wide, o)
+        "islands" => bloodseed.hunt.islands(wide, o, cells, edges)
+        "islets" => bloodseed.hunt.islets(wide, o, cells)
+        _ => fail Stop { message: "--ink is sand, islands or islets" }
+    }
+    std.sys.Stdio.eprintln(r.note)
+    let maps: Vec<bloodseed.gen.Grid> = []
+    // Cells per side of a drawing.
+    let across: u64 = if ink == "islets" { 150 } else { 50 }
+    for s in r.spots {
+        std.sys.Stdio.write_out(if json { "${std.json.encode(s)}\n" } else { "rank=${s.rank} seed=${s.seed} game=${s.game} layer=${s.layer} x=${s.x} z=${s.z} width=${s.width}\n" })?
+        if maps.len() == 12 { continue }
+        let seed = std.num.parse_i64(s.seed) catch { _ => fail Stop { message: "broken seed" } }
+        let r = release(s.game)?
+        let scale = blocks(r, s.layer)?
+        maps.push(map(r, seed, s.layer, std.i64.div_floor(s.x, scale) - across.to_i64() / 2, std.i64.div_floor(s.z, scale) - across.to_i64() / 2, across)?)
+    }
+    if draw is .Some(path) && maps.len() > 0 { draw_sheet(path, maps, 4, 300 / across)? }
+}
+
+fn render(c: Command) needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let .Render { seed, out, game, layer, x, z, size, pixels, json } = c else { return }
+    let r = release(game)?
+    if size == 0 || pixels == 0 || size > 16384 / pixels { fail Stop { message: "--size times --pixels must be 1 to 16384" } }
+    let scale = blocks(r, layer)?
+    let half = (size / 2).to_i64()
+    let grid = map(r, seed, layer, std.i64.div_floor(x, scale) - half, std.i64.div_floor(z, scale) - half, size)?
+    draw_sheet(out, [grid], 1, pixels)?
+    let made = Drawn { file: out.clone(), seed: "$seed", game: game.clone(), layer: layer.clone(), size, scale, x, z }
+    std.sys.Stdio.write_out(if json { "${std.json.encode(made)}\n" } else { "$out: $layer of seed $seed in $game, $size x $size cells of $scale blocks, middle at $x $z\n" })?
+}
+
+fn versions(json: bool) needs { std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let all: Vec<Release> = []
+    for name in ["b1.8", "1.0", "1.1", "1.2", "1.6", "1.12", "1.10", "1.13", "1.15", "1.17"] {
+        let r = release(name)?
+        all.push(Release { releases: r.releases(), layers: [l.0.clone() for l in r.layers()] })
+    }
+    if json {
+        std.sys.Stdio.write_out("${std.json.encode(all)}\n")?
+        return
+    }
+    for r in all { std.sys.Stdio.write_out("${r.releases}\n  ${std.text.join(r.layers, " ")}\n")? }
+}
+
+/// The figure in a picture file.
+fn figure(path: str, gap: i64) -> bloodseed.figure.Figure needs { std.sys.Fs } fails { Stop } {
+    let p = read_picture(path)?
+    bloodseed.figure.of(if gap > 0 { p.widen((p.w / 11).to_i64(), gap) } else { p })
+}
+
+fn read_picture(path: str) -> bloodseed.picture.Picture needs { std.sys.Fs } fails { Stop } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Stop { message: "cannot read $path" } }
+    bloodseed.picture.from_image(bytes) catch { _ => fail Stop { message: "$path is not a picture I can read. Use PNG, JPEG, WebP or GIF." } }
+}
+
+fn earth(c: Command) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    let .Earth { threads, seconds, flat, shard, shards, keep, near, anywhere, area, from, to, draw } = c else { return }
+    if near < 1024 { fail Stop { message: "--near must be at least 1024" } }
+    land(bloodseed.earthsearch.Search {
+        figure: bloodseed.figure.earth(), from: cells(from), to: cells(to), near: if anywhere { .None } else { .Some(near) }
+        whole: !area, threads, seconds: limit(seconds, flat).to_f64(), flat, shard, shards, keep
+    }, draw)?
+}
+
+fn shape(c: Command) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    let .Shape { image, threads, seconds, flat, shard, shards, keep, gap, from, to, draw } = c else { return }
+    land(bloodseed.earthsearch.Search {
+        figure: figure(image, gap)?, from: cells(from), to: cells(to), near: .None
+        threads, seconds: limit(seconds, flat).to_f64(), flat, shard, shards, keep
+    }, draw)?
+}
+
+/// How long a search may take.
+fn limit(seconds: Option<u64>, flat: f64) -> u64 { seconds ?? (if flat > 0.0 { 3600 } else { 60 }) }
+
+/// A width in blocks as continent cells, in halves.
+fn cells(width: u64) -> f64 { (width / 2048).to_f64() / 2.0 }
+
+/// Searches land, prints the worlds and draws the best.
+fn land(move s: bloodseed.earthsearch.Search, draw: Option<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    if s.from < 4.0 || s.to < s.from || s.to > 12.0 { fail Stop { message: "--from and --to must satisfy 16384 <= from <= to <= 49152" } }
+    if s.shard >= s.shards { fail Stop { message: "--shard counts from 0, so it must be less than --shards" } }
+    if s.seconds < 1.0 || s.keep == 0 { fail Stop { message: "--seconds and --keep must be at least 1" } }
+    if s.threads == 0 { s.threads = std.tasks.Tasks.width() }
+    if s.flat > 0.0 && s.near is .Some(_) { fail Stop { message: "--flat needs --anywhere, since there are only so many places near the origin" } }
+    let (worlds, t, curve) = s.run()
+    std.sys.Stdio.eprintln("aim=${s.figure.aim} covered=${t.covered()} lows=${t.lows} tries=${t.pairs} aims=${t.aims} solved=${t.seeds} drawn=${t.coasts} judged=${t.worlds} ${curve.note()}")
+    for w in worlds {
+        let (x, z, width) = w.place.middle()
+        let least = if s.figure.globe { " least=${w.least}" } else { "" }
+        std.sys.Stdio.write_out("rank=${w.rank} seed=${w.seed.to_i64()} x=$x z=$z score=${w.score}$least width=$width\n")?
+    }
+    if draw is .Some(path) && worlds.len() > 0 {
+        let shown = worlds.slice(0, std.num.min(12, worlds.len()))
+        write(path, bloodseed.outline.maps(s.figure, version("1.6.4")?, [w.seed for w in shown], [w.place for w in shown], 3, 2) catch { _ => fail Stop { message: "cannot encode the picture" } })?
+    }
+}
+
+fn outline(c: Command) needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let .Outline { seed, out, shape, gap, game, x, z, width, view, pixels } = c else { return }
+    if width < 4096 || width > 1048576 { fail Stop { message: "--width must be 4096 to 1048576" } }
+    if view > 1048576 { fail Stop { message: "--view must be at most 1048576" } }
+    if pixels != 1 && pixels != 2 && pixels != 4 && pixels != 8 { fail Stop { message: "--pixels must be 1, 2, 4 or 8" } }
+    let place = bloodseed.earth.Placement.around(x, z, width)
+    let f = if shape is .Some(path) { figure(path, gap)? } else { bloodseed.figure.earth() }
+    write(out, bloodseed.outline.maps(f, version(game)?, [seed.to_u64()], [place], 1, pixels, view) catch { _ => fail Stop { message: "version $game has no layer zoom:64" } })?
+    std.sys.Stdio.write_out("$out: seed $seed in $game, ${std.num.max(width, view)} blocks wide, middle at $x $z\n")?
+}
+
+fn run(c: Command) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    match c {
+        .Find { .. } => find(c)?
+        .Versions { json } => versions(json)?
+        .Render { .. } => render(c)?
+        .Twin { seed, json } => {
+            let twin = bloodseed.rng.twin(seed.to_u64()).to_i64()
+            std.sys.Stdio.write_out(if json { "${std.json.encode(Twins { seed: "$seed", twin: "$twin" })}\n" } else { "$twin\n" })?
+        }
+        .Picture { .. } => picture(c)?
+        .Earth { .. } => earth(c)?
+        .Shape { .. } => shape(c)?
+        .Outline { .. } => outline(c)?
+        .Bench { seconds, json } => bench(seconds, json)?
+        .Fleet { .. } => ()
+        .Guide { topic } => std.sys.Stdio.write_out(guide(topic ?? "")?)?
+    }
+}
+
+fn fleet(move c: Command) -> u8 needs { std.sys.Host } fails { Stop, std.sys.IoError } {
+    let .Fleet { machines, type: kind, keep, ttl, first, boat, command } = move c else { return 0 }
+    // A typing mistake should show here and not on many machines.
+    let probe = command.clone()
+    for a in ["--shard", "0"] { probe.push(a.clone()) }
+    let checked = cli.parse<Command>(probe) catch { cli.Usage { message, .. } => fail Stop { message: "this command cannot run on a fleet: ${message.lines()[0]}" } }
+    if checked is .Picture { draw: .Some(_), .. } | .Find { draw: .Some(_), .. } | .Earth { draw: .Some(_), .. } | .Shape { draw: .Some(_), .. } { fail Stop { message: "leave out --draw: the picture would stay on the machine. Draw the seeds you like with `bloodseed render`" } }
+    // These divide their search, so they have to know the number of shards. Without --shards that is the number of machines.
+    let divides = (checked is .Find { effort, .. } && effort.shards == 1) || checked is .Earth { shards: 1, .. } | .Shape { shards: 1, .. }
+    if divides && first > 0 { fail Stop { message: "with --first, this command also needs --shards N, the number of all shards" } }
+    let o = bloodseed.cli.fleet.Options { machines, kind, keep, ttl, first, shards: if divides { machines } else { 0 }, boat, command }
+    let end = bloodseed.cli.fleet.run(o) catch { bloodseed.cli.fleet.Refused { message } => fail Stop { message }, _ => ? }
+    end.code()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            let c = cli.parse_self<Command>()?
+            if c is .Fleet { .. } { fleet(move c)? } else { run(c)?; 0 }
+        } catch {
+            Stop { message } => { std.sys.Stdio.eprintln("error: $message"); 2 }
+            std.sys.IoError { .. } => 1
+            u => cli.report(u)
+        }
+    }
+}

@@ -1,0 +1,772 @@
+/// The exact biome layers below 1:64, for Beta 1.8 to 1.17: hills, rare biomes, shores and rivers, down
+/// to `full:4`, the map a player walks on in cells of 4 blocks.
+///
+/// It works like `bloodseed.gen` and knows its layers too. `map` makes one rectangle of one layer, `Maker`
+/// does the same again and again without allocating. The tables `TRUNK`, `MARKS`, `RIVERS` and `SEAS`
+/// are the only place that knows a salt or a scale.
+namespace bloodseed.fine
+
+/// Versions that generate identical biomes down to 1:4, oldest first.
+@derive(Copy, Eq, Ord)
+pub enum Release {
+    /// Beta 1.8.
+    Beta1_8
+    /// 1.0.
+    V1_0
+    /// 1.1: hills, beaches and rivers in swamps.
+    V1_1
+    /// 1.2.
+    V1_2
+    /// 1.3 to 1.6.
+    V1_3
+    /// 1.7, 1.8, 1.11 and 1.12: rare biomes.
+    V1_7
+    /// 1.9 and 1.10: birch forests get the wrong rare biome.
+    V1_9
+    /// 1.13: warm and cold oceans.
+    V1_13
+    /// 1.14 and 1.15.
+    V1_14
+    /// 1.16 and 1.17.
+    V1_16
+}
+
+/// Reads a release such as `1.6.4`, `1.12` or `b1.8.1`.
+pub fn Release.parse(text: str) -> Release fails { bloodseed.version.UnknownVersion } {
+    let v = bloodseed.version.Version.parse(text)?
+    if v == .Beta1_8 { return .Beta1_8 }
+    match std.num.parse_u64(text.split(".")[1]) ?? 0 {
+        0 => .V1_0
+        1 => .V1_1
+        2 => .V1_2
+        3 | 4 | 5 | 6 => .V1_3
+        7 | 8 | 11 | 12 => .V1_7
+        9 | 10 => .V1_9
+        13 => .V1_13
+        14 | 15 => .V1_14
+        _ => .V1_16
+    }
+}
+
+/// The version that `bloodseed.gen` knows, with the same layers down to 1:64.
+pub fn Release.coarse(v: Release) -> bloodseed.version.Version {
+    match v {
+        .Beta1_8 => .Beta1_8
+        .V1_0 | .V1_1 => .V1_0
+        .V1_2 => .V1_2
+        .V1_3 => .V1_3
+        .V1_7 | .V1_9 | .V1_13 => .V1_7
+        .V1_14 | .V1_16 => .V1_14
+    }
+}
+
+/// What a layer does.
+@derive(Copy, Eq)
+priv enum Op {
+    Zoom
+    Edge
+    Hills
+    Sunflower
+    Land
+    Shore
+    SwampRiver
+    Smooth
+    Mix
+    SeaMix
+    Noise
+    River
+    Warmth
+}
+
+/// One layer. Without a name it is only a step on the way.
+priv struct Row { name: str = "", op: Op, salt: u64, scale: u64, from: Release = .Beta1_8, to: Release = .V1_16 }
+
+/// From `zoom:64` down to what the player sees.
+priv const TRUNK: [Row; 15] = [
+    Row { name: "edge:64", op: .Edge, salt: 1000, scale: 64, from: .V1_7 }
+    Row { name: "hills:64", op: .Hills, salt: 1000, scale: 64, from: .V1_1 }
+    Row { name: "sunflower:64", op: .Sunflower, salt: 1001, scale: 64, from: .V1_7 }
+    Row { name: "zoom:32", op: .Zoom, salt: 1000, scale: 32 }
+    Row { name: "land:32", op: .Land, salt: 3, scale: 32 }
+    Row { name: "shore:32", op: .Shore, salt: 1000, scale: 32, from: .V1_0, to: .V1_0 }
+    Row { name: "zoom:16", op: .Zoom, salt: 1001, scale: 16 }
+    Row { name: "shore:16", op: .Shore, salt: 1000, scale: 16, from: .V1_1 }
+    Row { name: "swamp_river:16", op: .SwampRiver, salt: 1000, scale: 16, from: .V1_1, to: .V1_3 }
+    Row { name: "zoom:8", op: .Zoom, salt: 1002, scale: 8 }
+    Row { name: "zoom:4", op: .Zoom, salt: 1003, scale: 4 }
+    Row { name: "smooth:4", op: .Smooth, salt: 1000, scale: 4 }
+    Row { name: "full:4", op: .Mix, salt: 100, scale: 4, to: .V1_9 }
+    // From 1.13 on the oceans still miss their temperature here.
+    Row { name: "mix:4", op: .Mix, salt: 100, scale: 4, from: .V1_13 }
+    Row { name: "full:4", op: .SeaMix, salt: 100, scale: 4, from: .V1_13 }
+]
+
+/// Where hills and rare biomes are. Minecraft forgot to seed the zooms up to 1.12.
+priv const MARKS: [Row; 5] = [
+    Row { op: .Noise, salt: 100, scale: 256 }
+    Row { op: .Zoom, salt: 0, scale: 128, to: .V1_9 }
+    Row { op: .Zoom, salt: 0, scale: 64, to: .V1_9 }
+    Row { op: .Zoom, salt: 1000, scale: 128, from: .V1_13 }
+    Row { op: .Zoom, salt: 1001, scale: 64, from: .V1_13 }
+]
+
+/// The rivers: `river:4` is 7 where one may run and 0 elsewhere.
+priv const RIVERS: [Row; 13] = [
+    Row { op: .Noise, salt: 100, scale: 256 }
+    Row { op: .Zoom, salt: 1000, scale: 128 }
+    Row { op: .Zoom, salt: 1001, scale: 64 }
+    Row { op: .Zoom, salt: 1002, scale: 32, to: .V1_3 }
+    Row { op: .Zoom, salt: 1003, scale: 16, to: .V1_3 }
+    Row { op: .Zoom, salt: 1004, scale: 8, to: .V1_3 }
+    Row { op: .Zoom, salt: 1005, scale: 4, to: .V1_3 }
+    Row { op: .Zoom, salt: 1000, scale: 32, from: .V1_7 }
+    Row { op: .Zoom, salt: 1001, scale: 16, from: .V1_7 }
+    Row { op: .Zoom, salt: 1002, scale: 8, from: .V1_7 }
+    Row { op: .Zoom, salt: 1003, scale: 4, from: .V1_7 }
+    Row { op: .River, salt: 1, scale: 4 }
+    Row { name: "river:4", op: .Smooth, salt: 1000, scale: 4 }
+]
+
+/// The temperature of all water, as if there were no land.
+priv const SEAS: [Row; 7] = [
+    Row { op: .Warmth, salt: 2, scale: 256, from: .V1_13 }
+    Row { op: .Zoom, salt: 2001, scale: 128, from: .V1_13 }
+    Row { op: .Zoom, salt: 2002, scale: 64, from: .V1_13 }
+    Row { op: .Zoom, salt: 2003, scale: 32, from: .V1_13 }
+    Row { op: .Zoom, salt: 2004, scale: 16, from: .V1_13 }
+    Row { op: .Zoom, salt: 2005, scale: 8, from: .V1_13 }
+    Row { name: "sea:4", op: .Zoom, salt: 2006, scale: 4, from: .V1_13 }
+]
+
+priv fn rows(table: [Row], v: Release) -> Vec<Row> { table.to_vec().filter { r => r.from <= v && v <= r.to } }
+
+/// The releases a version stands for, such as `1.3 to 1.6`.
+pub fn Release.releases(v: Release) -> str {
+    match v {
+        .Beta1_8 => "Beta 1.8"
+        .V1_0 => "1.0"
+        .V1_1 => "1.1"
+        .V1_2 => "1.2"
+        .V1_3 => "1.3 to 1.6"
+        .V1_7 => "1.7, 1.8, 1.11 and 1.12"
+        .V1_9 => "1.9 and 1.10"
+        .V1_13 => "1.13"
+        .V1_14 => "1.14 and 1.15"
+        .V1_16 => "1.16 and 1.17"
+    }
+}
+
+/// The names of all layers and their scales: those of `bloodseed.gen`, those down to `full:4`, then
+/// the rivers and the temperature of the sea, which `full:4` mixes in.
+pub fn Release.layers(v: Release) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    let base = v.coarse()
+    let layers = base.layers()
+    let names = base.layer_names()
+    for i in 0..layers.len() { out.push((names[i].clone(), layers[i].scale)) }
+    for table in [TRUNK.to_vec(), RIVERS.to_vec(), SEAS.to_vec()] {
+        for r in rows(table, v) { if r.name.len() > 0 { out.push((r.name.clone(), r.scale)) } }
+    }
+    out
+}
+
+/// The blocks per cell of a named layer.
+pub fn Release.scale(v: Release, layer: str) -> u64 fails { bloodseed.version.UnknownLayer } {
+    let names: Vec<str> = []
+    for l in v.layers() {
+        if l.0 == layer { return l.1 }
+        names.push(l.0.clone())
+    }
+    fail bloodseed.version.UnknownLayer { message: "no layer '$layer' in Minecraft ${v.releases()}, use one of: ${std.text.join(names, ", ")}" }
+}
+
+/// The rectangle at (`x`, `z`) of a layer named as in `Release.layers`, such as `full:4`.
+pub fn map(v: Release, seed: u64, layer: str, x: i64, z: i64, w: u64, h: u64) -> bloodseed.gen.Grid
+    fails { bloodseed.version.UnknownLayer } {
+    let m = Maker.new(v, layer)?
+    let out = bloodseed.gen.Grid {}
+    m.fill(seed, x, z, w, h, mut out)
+    move out
+}
+
+/// Makes one layer again and again. It allocates only for a rectangle larger than those before.
+pub struct Maker {
+    priv v: Release
+    /// Ends with the wanted layer.
+    priv main: Chain
+    // What the layers of `main` read besides the layer before them.
+    priv marks: Chain
+    priv rivers: Chain
+    priv seas: Chain
+}
+
+/// A maker for one named layer.
+pub fn Maker.new(v: Release, layer: str) -> Maker fails { bloodseed.version.UnknownLayer } {
+    let _ = v.scale(layer)?
+    let noisy = match v {
+        .Beta1_8 => "land:256"
+        .V1_0 | .V1_1 | .V1_2 | .V1_3 => "mushroom:256"
+        _ => "deep_ocean:256"
+    }
+    let main = Chain.new(v, "zoom:64", rows(TRUNK, v))?
+    let marks = Chain.new(v, noisy, rows(MARKS, v))?
+    let rivers = Chain.new(v, noisy, rows(RIVERS, v))?
+    // The sea starts from noise and never uses the generator.
+    let seas = Chain.new(v, "continent", rows(SEAS, v))?
+    if v.coarse().layer_names().contains(layer) {
+        main = Chain.new(v, layer, [])?
+    } else if layer == "river:4" {
+        main = rivers.clone()
+    } else if layer == "sea:4" {
+        main = seas.clone()
+    } else {
+        for i in 0..main.rows.len() { if main.rows[i].name == layer { main.rows.truncate(i + 1); break } }
+        main.areas.truncate(main.rows.len())
+    }
+    Maker { v, main, marks, rivers, seas }
+}
+
+/// Fills `out` with the rectangle at (`x`, `z`).
+pub fn Maker.fill(mut m: Maker, seed: u64, x: i64, z: i64, w: u64, h: u64, mut out: bloodseed.gen.Grid) {
+    if m.main.rows.is_empty() || w == 0 || h == 0 {
+        m.main.top.fill(seed, x, z, w, h, mut out)
+        return
+    }
+    m.main.start(seed, Area { x, z, w, h })
+    for l in 0..m.main.rows.len() {
+        let a = m.main.areas[l]
+        match m.main.rows[l].op {
+            .Hills => { m.marks.make(m.v, seed, a); m.main.step(l, m.v, seed, m.marks.made, m.marks.last()) }
+            .Mix => { m.rivers.make(m.v, seed, a); m.main.step(l, m.v, seed, m.rivers.made, m.rivers.last()) }
+            .SeaMix => { m.seas.make(m.v, seed, a); m.main.step(l, m.v, seed, m.seas.made, m.seas.last()) }
+            _ => m.main.step(l, m.v, seed, [], a)
+        }
+    }
+    let from = m.main.last()
+    out.x = x
+    out.z = z
+    out.w = w
+    out.h = h
+    out.cells.truncate(std.num.min(w * h, out.cells.len()))
+    out.cells.reserve(w * h - out.cells.len())
+    while out.cells.len() < w * h { out.cells.push(0) }
+    for j in 0..h {
+        let at = from.index(x, z + j.to_i64())
+        narrow(mut out.cells[j * w..j * w + w], m.main.made[at..at + w])
+    }
+}
+
+priv fn narrow(mut to: [u16], from: [u32]) requires to.len() == from.len() {
+    for i in 0..to.len() { to[i] = from[i].to_u16() }
+}
+
+/// Layers that read only the one before them, on top of a layer of `bloodseed.gen`.
+priv struct Chain {
+    top: bloodseed.gen.Generator
+    map: bloodseed.gen.Grid
+    rows: Vec<Row>
+    /// The rectangle each layer fills.
+    areas: Vec<Area>
+    /// The cells of the layer before, and of the layer being made. 32 bits, because the river noise
+    /// goes up to 300000.
+    below: Vec<u32>
+    made: Vec<u32>
+}
+
+priv fn Chain.new(v: Release, top: str, move rows: Vec<Row>) -> Chain fails { bloodseed.version.UnknownLayer } {
+    let areas = Vec.filled(rows.len(), Area { x: 0, z: 0, w: 0, h: 0 })
+    Chain { top: bloodseed.gen.Generator.new(v.coarse(), top)?, map: bloodseed.gen.Grid {}, rows: move rows, areas, below: [], made: [] }
+}
+
+/// The area that `made` covers in the end.
+priv fn Chain.last(c: Chain) -> Area { c.areas[c.areas.len() - 1] }
+
+/// Runs all layers.
+priv fn Chain.make(mut c: Chain, v: Release, seed: u64, wanted: Area) {
+    c.start(seed, wanted)
+    for l in 0..c.rows.len() { c.step(l, v, seed, [], wanted) }
+}
+
+/// Sets the area of each layer, makes room for the largest and gets the cells to start from.
+priv fn Chain.start(mut c: Chain, seed: u64, wanted: Area) {
+    let need = wanted
+    // The same with odd corners in every layer, where zooms make the most. This way the room
+    // depends on the size alone, and moving a rectangle never allocates.
+    let most = Area { x: 1, z: 1, ..wanted }
+    let cells: u64 = 0
+    let l = c.rows.len()
+    while l > 0 {
+        l -= 1
+        let op = c.rows[l].op
+        c.areas[l] = made_for(op, need)
+        need = read_by(op, c.areas[l])
+        let largest = made_for(op, most)
+        cells = std.num.max(cells, largest.w * largest.h)
+        most = Area { x: 1, z: 1, ..read_by(op, largest) }
+    }
+    if c.rows[0].op == .Warmth { most = Area { x: 0, z: 0, w: 0, h: 0 } }
+    cells = std.num.max(cells, most.w * most.h)
+    // Vectors reach up to 48 cells past the end of an area.
+    if c.made.len() < cells + 48 {
+        c.made = Vec.filled(cells + 48, 0)
+        c.below = Vec.filled(cells + 48, 0)
+        c.top.fill(0, 1, 1, most.w, most.h, mut c.map)
+    }
+    if c.rows[0].op == .Warmth { return }
+    c.top.fill(seed, need.x, need.z, need.w, need.h, mut c.map)
+    let i: u64 = 0
+    for v in c.map.cells { c.made[i] = v.to_u32(); i += 1 }
+}
+
+/// Runs layer `l`. `side` covers `side_area` with what the layer reads besides the one before it.
+priv fn Chain.step(mut c: Chain, l: u64, v: Release, seed: u64, side: [u32], side_area: Area) {
+    let from = if l > 0 { c.areas[l - 1] } else { Area { x: c.map.x, z: c.map.z, w: c.map.w, h: c.map.h } }
+    std.mem.swap(mut c.below, mut c.made)
+    let (op, base) = (c.rows[l].op, c.rows[l].salt)
+    let salt = if base == 0 { 0 } else { bloodseed.rng.start_salt(seed, bloodseed.rng.layer_salt(base)) }
+    run(op, v, seed, salt, c.below, from, side, side_area, mut c.made, c.areas[l])
+}
+
+@derive(Copy)
+priv struct Area { x: i64, z: i64, w: u64, h: u64 }
+
+@inline(always) @overflow(wrap)
+priv fn Area.index(a: Area, x: i64, z: i64) -> u64 { (z - a.z).to_u64() * a.w + (x - a.x).to_u64() }
+
+/// What a layer makes when an area is needed. Zooms make whole 2x2 squares.
+@overflow(wrap)
+priv fn made_for(op: Op, a: Area) -> Area {
+    if op != .Zoom { return a }
+    let (x, z) = (a.x & -2, a.z & -2)
+    let (x_end, z_end) = ((a.x + a.w.to_i64() + 1) & -2, (a.z + a.h.to_i64() + 1) & -2)
+    Area { x, z, w: (x_end - x).to_u64(), h: (z_end - z).to_u64() }
+}
+
+/// What a layer reads to make an area.
+@overflow(wrap)
+priv fn read_by(op: Op, a: Area) -> Area {
+    match op {
+        .Zoom => Area { x: a.x >> 1, z: a.z >> 1, w: a.w / 2 + 1, h: a.h / 2 + 1 }
+        .Edge | .Hills | .Land | .Shore | .Smooth | .River => a.wider(1)
+        .SeaMix => a.wider(8)
+        .Sunflower | .SwampRiver | .Mix | .Noise | .Warmth => a
+    }
+}
+
+@overflow(wrap)
+priv fn Area.wider(a: Area, by: u64) -> Area { Area { x: a.x - by.to_i64(), z: a.z - by.to_i64(), w: a.w + 2 * by, h: a.h + 2 * by } }
+
+/// Runs one layer: reads `below`, which covers `from`, and fills `out`, which covers `a`.
+priv fn run(op: Op, v: Release, seed: u64, salt: u64, below: [u32], from: Area, side: [u32], side_area: Area, mut out: [u32], a: Area) {
+    let start = bloodseed.rng.step(salt, 0)
+    let row = from.w
+    match op {
+        .Zoom => zoom(mut out, a, below, from, start.to_u32(), salt.to_u32())
+        .Smooth => smooth(mut out, a, below, from, start.to_u32())
+        .River => river(mut out, a, below, from, v <= .V1_3)
+        .Mix => mix(mut out, a, below, side, side_area)
+        .Noise => each(mut out, a, from) { (x: i64, z: i64, at: u64) -> u32 =>
+            if below[at] == 0 { 0 } else { bloodseed.rng.draw(bloodseed.rng.cell(start, x, z), if v <= .V1_3 { 2 } else { 299999 }).to_u32() + 2 }
+        }
+        .Warmth => {
+            let noise = bloodseed.sea.Noise.new(seed)
+            each(mut out, a, a) { (x: i64, z: i64, _at: u64) -> u32 => warmth(noise.at(x, z)) }
+        }
+        .Edge => each(mut out, a, from) { (_x: i64, _z: i64, at: u64) -> u32 => edge(v, Cross.read(below, at, row)) }
+        .Hills => each(mut out, a, from) { (x: i64, z: i64, at: u64) -> u32 =>
+            hills(v, Cross.read(below, at, row), side[side_area.index(x, z)], bloodseed.rng.cell(start, x, z), salt)
+        }
+        .Sunflower => each(mut out, a, from) { (x: i64, z: i64, at: u64) -> u32 =>
+            if below[at] == PLAINS && bloodseed.rng.draw(bloodseed.rng.cell(start, x, z), 57) == 0 { SUNFLOWER_PLAINS } else { below[at] }
+        }
+        .Land => each(mut out, a, from) { (x: i64, z: i64, at: u64) -> u32 =>
+            let (c, corners) = (below[at], [below[at - row - 1], below[at - row + 1], below[at + row - 1], below[at + row + 1]])
+            if corners == [c; 4] { c } else { land(v, c, corners, bloodseed.rng.cell(start, x, z), salt) }
+        }
+        .Shore => each(mut out, a, from) { (_x: i64, _z: i64, at: u64) -> u32 => shore(v, Cross.read(below, at, row)) }
+        .SwampRiver => each(mut out, a, from) { (x: i64, z: i64, at: u64) -> u32 =>
+            let odds: i64 = match below[at] { 6 => 6, 21 | 22 => 8, _ => 0 }
+            if odds > 0 && bloodseed.rng.draw(bloodseed.rng.cell(start, x, z), odds) == 0 { RIVER } else { below[at] }
+        }
+        .SeaMix => each(mut out, a, from) { (x: i64, z: i64, at: u64) -> u32 => sea(below, at, row, side[side_area.index(x, z)]) }
+    }
+}
+
+/// Fills `out` cell by cell. `rule` gets the cell and where the layer below has it.
+@inline(always)
+priv fn each(mut out: [u32], a: Area, from: Area, rule: (i64, i64, u64) -> u32) {
+    for j in 0..a.h {
+        let z = a.z + j.to_i64()
+        let at = from.index(a.x, z)
+        for i in 0..a.w { out[j * a.w + i] = rule(a.x + i.to_i64(), z, at + i) }
+    }
+}
+
+// Rules for one cell.
+
+/// A cell and its four sides.
+@derive(Copy)
+priv struct Cross { c: u32, n: u32, e: u32, s: u32, w: u32 }
+
+@inline(always)
+priv fn Cross.read(below: [u32], at: u64, row: u64) -> Cross { Cross { c: below[at], n: below[at - row], e: below[at + 1], s: below[at + row], w: below[at - 1] } }
+
+/// Inside a biome nothing meets.
+@inline(always)
+priv fn Cross.alone(k: Cross) -> bool { k.n == k.c && k.e == k.c && k.s == k.c && k.w == k.c }
+
+/// How many sides are so.
+@inline(always)
+priv fn Cross.sides(k: Cross, so: u32 -> bool) -> u64 {
+    let n: u64 = 0
+    for id in [k.n, k.e, k.s, k.w] { if so(id) { n += 1 } }
+    n
+}
+
+@inline(always)
+priv fn Cross.beside(k: Cross, id: u32) -> bool { k.n == id || k.e == id || k.s == id || k.w == id }
+
+@inline(always)
+priv fn wet(id: u32) -> bool { id == OCEAN || id == DEEP_OCEAN }
+
+/// Biomes that do not touch each other get another one between them.
+priv fn edge(v: Release, k: Cross) -> u32 {
+    if k.alone() { return k.c }
+    let kin = k.sides { n => alike(v, n, k.c) } == 4
+    match k.c {
+        38 | 39 => if kin { k.c } else { BADLANDS }
+        32 => if kin { k.c } else { TAIGA }
+        2 => if k.beside(SNOWY_TUNDRA) { WOODED_MOUNTAINS } else { k.c }
+        6 => if k.beside(DESERT) || k.beside(SNOWY_TAIGA) || k.beside(SNOWY_TUNDRA) { PLAINS } else if k.beside(JUNGLE) || k.beside(BAMBOO_JUNGLE) { JUNGLE_EDGE } else { k.c }
+        _ => k.c
+    }
+}
+
+/// A third of the cells inside a biome become its hills, or an islet in the deep ocean. From 1.7 on the
+/// river noise `mark` makes one cell in 29 a rare biome and another one in 29 hills of a rare biome.
+priv fn hills(v: Release, k: Cross, mark: u32, s: u64, salt: u64) -> u32 {
+    let kin = KIN[k.c.to_u64()]
+    let new = v >= .V1_7
+    let m = if new && mark >= 2 { (mark - 2) % 29 } else { 2 }
+    if m == 1 && k.c != OCEAN { return if rare(v, k.c) is .Some(r) { r } else { k.c } }
+    if m != 0 && bloodseed.rng.draw(s, 3) != 0 { return k.c }
+    let next = bloodseed.rng.step(s, salt)
+    let to = if k.c == PLAINS && new && bloodseed.rng.draw(next, 3) == 0 { WOODED_HILLS } else if k.c == DEEP_OCEAN {
+        if bloodseed.rng.draw(next, 3) != 0 { return k.c }
+        if bloodseed.rng.draw(bloodseed.rng.step(next, salt), 2) == 0 { PLAINS } else { FOREST }
+    } else if new || k.c != OCEAN && k.c != MOUNTAINS { kin.hill } else { k.c }
+    if to == k.c { return k.c }
+    if m == 0 { to = if rare(v, to) is .Some(r) { r } else { return k.c } }
+    let inside = k.sides { n => alike(v, n, k.c) }
+    if inside == 4 || new && inside == 3 { to } else { k.c }
+}
+
+/// The rare form of a biome.
+priv fn rare(v: Release, id: u32) -> Option<u32> {
+    if v == .V1_9 && id == BIRCH_FOREST { return .Some(TALL_BIRCH_HILLS) }
+    if v == .V1_9 && id == BIRCH_FOREST_HILLS { return .None }
+    let r = KIN[id.to_u64()].rare
+    if r == id { .None } else { .Some(r) }
+}
+
+/// Whether `id` counts as the same biome as its neighbour `c`.
+@inline(always)
+priv fn alike(v: Release, id: u32, c: u32) -> bool {
+    let (one, two) = (KIN[id.to_u64()].family, KIN[c.to_u64()].family)
+    one == two || v < .V1_16 && one == .Badlands && two == .Plateau
+}
+
+/// `Land`, `LandOld` and `LandBeta` of `bloodseed.gen` for any biome. Not all `corners` are `c`.
+priv fn land(v: Release, c: u32, corners: [u32; 4], first: u64, salt: u64) -> u32 {
+    if v == .Beta1_8 {
+        // Written for a map of zeros and ones, so only plains drown, even beside other land.
+        if c > PLAINS { return c }
+        return if c == OCEAN { (bloodseed.rng.draw(first, 3) / 2).to_u32() } else { (1 - bloodseed.rng.draw(first, 5) / 4).to_u32() }
+    }
+    let (to, drowns, s) = (c, false, first)
+    if c == OCEAN {
+        let n: i64 = 0
+        for corner in corners {
+            if corner == OCEAN { continue }
+            n += 1
+            if bloodseed.rng.draw(s, n) == 0 { to = corner }
+            s = bloodseed.rng.step(s, salt)
+        }
+        if n == 0 { return OCEAN }
+        drowns = bloodseed.rng.draw(s, 3) != 0
+    } else {
+        for corner in corners { if corner == OCEAN { drowns = true } }
+        drowns = drowns && bloodseed.rng.draw(s, 5) == 0
+    }
+    // Forest is 4, the number of freezing land at 1:1024, which never drowns.
+    if !drowns || v >= .V1_7 && to == FOREST { return to }
+    if v < .V1_7 && to == SNOWY_TUNDRA { FROZEN_OCEAN } else { OCEAN }
+}
+
+/// Beaches and other seams.
+priv fn shore(v: Release, k: Cross) -> u32 {
+    if k.alone() { return k.c }
+    if k.c == MUSHROOM_FIELDS { return if k.beside(OCEAN) { MUSHROOM_FIELD_SHORE } else { k.c } }
+    if v <= .V1_0 || k.c == OCEAN || k.c == DEEP_OCEAN || k.c == RIVER || k.c == SWAMP { return k.c }
+    let coast = k.sides { n => wet(n) } > 0
+    if v < .V1_7 {
+        if k.c != MOUNTAINS { return if coast { BEACH } else { k.c } }
+        let inside = k.sides { n => n == MOUNTAINS } == 4
+        return if inside { k.c } else { MOUNTAIN_EDGE }
+    }
+    let kin = KIN[k.c.to_u64()]
+    if kin.family == .Jungle {
+        let fits = k.sides { n => KIN[n.to_u64()].family == .Jungle || n == FOREST || n == TAIGA || wet(n) } == 4
+        return if !fits { JUNGLE_EDGE } else if coast { BEACH } else { k.c }
+    }
+    if k.c == BADLANDS || k.c == WOODED_BADLANDS_PLATEAU {
+        let inside = k.sides { n => KIN[n.to_u64()].family is .Badlands | .Plateau } == 4
+        return if coast || inside { k.c } else { DESERT }
+    }
+    if !coast { k.c } else if k.c == MOUNTAINS || k.c == WOODED_MOUNTAINS { STONE_SHORE } else if kin.snowy { SNOWY_BEACH } else { BEACH }
+}
+
+priv fn warmth(t: f64) -> u32 {
+    if t > 0.4 { WARM_OCEAN } else if t > 0.2 { LUKEWARM_OCEAN } else if t < -0.4 { FROZEN_OCEAN } else if t < -0.2 { COLD_OCEAN } else { OCEAN }
+}
+
+/// Gives water its temperature. Near land it is never warm or frozen.
+priv fn sea(below: [u32], at: u64, row: u64, t: u32) -> u32 {
+    let c = below[at]
+    if !wet(c) { return c }
+    if t == WARM_OCEAN || t == FROZEN_OCEAN {
+        for j in 0..5u64 { for i in 0..5u64 {
+            if !wet(below[at + 4 * j * row + 4 * i - 8 * row - 8]) { return if t == WARM_OCEAN { LUKEWARM_OCEAN } else { COLD_OCEAN } }
+        } }
+    }
+    if c == OCEAN { return t }
+    match t { 0 => DEEP_OCEAN, 10 => 50, 45 => 48, 46 => 49, _ => t }
+}
+
+// Layers with a cell in every 4 blocks, sixteen cells at once.
+
+@inline(always)
+priv fn all(x: u32) -> simd<u32, 16> { std.simd.u32x16.splat(x) }
+
+@inline(always)
+priv fn pick(m: simd<bool, 16>, yes: simd<u32, 16>, no: simd<u32, 16>) -> simd<u32, 16> { std.simd.u32x16.select(m, yes, no) }
+
+@inline(always)
+priv fn load(cells: [u32], at: u64) -> simd<u32, 16> { std.simd.u32x16.load_slice(cells, at) }
+
+/// The low 32 bits of `bloodseed.rng.step`. Single bits of a draw below 32 need no more.
+@inline(always) @overflow(wrap)
+priv fn step(s: simd<u32, 16>, salt: simd<u32, 16>) -> simd<u32, 16> { s * (s * bloodseed.rng.A.to_u32() + bloodseed.rng.B.to_u32()) + salt }
+
+/// `zoom` of `bloodseed.gen` for cells of 32 bits. Columns go from east to west: what the last vector
+/// of a row writes past its end is overwritten by the cells that belong there.
+@overflow(wrap)
+priv fn zoom(mut out: [u32], a: Area, below: [u32], from: Area, start: u32, salt: u32) {
+    let i = (a.w / 2 + 15) / 16
+    while i > 0 {
+        i -= 1
+        let (px, x) = ((a.x >> 1) + (16 * i).to_i64(), a.x + (32 * i).to_i64())
+        let xs = std.simd.u32x16.from_array([0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30]) + x.to_u32()
+        let first = step(xs + start, all(0))
+        for j in 0..a.h / 2 {
+            let (pz, z) = ((a.z >> 1) + j.to_i64(), a.z + (2 * j).to_i64())
+            let (north, south) = (from.index(px, pz), from.index(px, pz + 1))
+            let (nw, ne) = (load(below, north), load(below, north + 1))
+            let (sw, se) = (load(below, south), load(below, south + 1))
+            let zs = all(z.to_u32())
+            let s1 = step(step(first + zs, zs * 0) + xs, zs)
+            let s2 = step(s1, all(salt))
+            let s3 = step(s2, all(salt))
+            let any = pick(bit(s3, 25), pick(bit(s3, 24), se, sw), pick(bit(s3, 24), ne, nw))
+            store_pairs(mut out, a.index(x, z), nw, pick(bit(s2, 24), ne, nw))
+            store_pairs(mut out, a.index(x, z + 1), pick(bit(s1, 24), sw, nw), majority(nw, ne, sw, se, any))
+        }
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn bit(s: simd<u32, 16>, k: u32) -> simd<bool, 16> { s & (1 << k) != 0 }
+
+/// The value most of the four share, or `any` if there is no single winner.
+@inline(always)
+priv fn majority(a: simd<u32, 16>, b: simd<u32, 16>, c: simd<u32, 16>, d: simd<u32, 16>, any: simd<u32, 16>) -> simd<u32, 16> {
+    let (ab, ac, ad, bc, bd, cd) = (a == b, a == c, a == d, b == c, b == d, c == d)
+    // Without a winner, each pair is equal exactly when the opposite pair is.
+    let winner = (ab ^ cd) | (ac ^ bd) | (ad ^ bc)
+    pick(winner, pick(ab | ac | ad, a, pick(cd, c, b)), any)
+}
+
+/// Stores a0 b0 a1 b1 and so on.
+@inline(always) @overflow(wrap)
+priv fn store_pairs(mut row: [u32], at: u64, a: simd<u32, 16>, b: simd<u32, 16>) {
+    let (p, q) = (a.to_array(), b.to_array())
+    let west = [p[0], q[0], p[1], q[1], p[2], q[2], p[3], q[3], p[4], q[4], p[5], q[5], p[6], q[6], p[7], q[7]]
+    let east = [p[8], q[8], p[9], q[9], p[10], q[10], p[11], q[11], p[12], q[12], p[13], q[13], p[14], q[14], p[15], q[15]]
+    std.simd.u32x16.store_slice(std.simd.u32x16.from_array(west), mut row, at)
+    std.simd.u32x16.store_slice(std.simd.u32x16.from_array(east), mut row, at + 16)
+}
+
+/// A cell between two equal ones becomes like them.
+@overflow(wrap)
+priv fn smooth(mut out: [u32], a: Area, below: [u32], from: Area, start: u32) {
+    for j in 0..a.h {
+        let z = a.z + j.to_i64()
+        let zs = all(z.to_u32())
+        for b in 0..(a.w + 15) / 16 {
+            let x = a.x + (16 * b).to_i64()
+            let at = from.index(x, z)
+            let (n, e, s, w) = (load(below, at - from.w), load(below, at + 1), load(below, at + from.w), load(below, at - 1))
+            let xs = std.simd.u32x16.from_array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]) + x.to_u32()
+            let r = step(step(step(xs + start, zs), xs), zs)
+            let (across, down) = (w == e, n == s)
+            let c = pick(across, w, pick(down, n, load(below, at)))
+            std.simd.u32x16.store_slice(pick(across & down & bit(r, 24), n, c), mut out, j * a.w + 16 * b)
+        }
+    }
+}
+
+/// A river runs where the noise changes, up to 1.6 also over all water.
+priv fn river(mut out: [u32], a: Area, below: [u32], from: Area, old: bool) {
+    for j in 0..a.h {
+        for b in 0..(a.w + 15) / 16 {
+            let at = from.index(a.x + (16 * b).to_i64(), a.z + j.to_i64())
+            let c = halves(load(below, at))
+            let calm = (halves(load(below, at - from.w)) == c) & (halves(load(below, at + 1)) == c) & (halves(load(below, at + from.w)) == c) & (halves(load(below, at - 1)) == c)
+            if old { calm = calm & (c != 0) }
+            std.simd.u32x16.store_slice(pick(calm, all(0), all(RIVER)), mut out, j * a.w + 16 * b)
+        }
+    }
+}
+
+/// The noise as water, even or odd.
+@inline(always)
+priv fn halves(n: simd<u32, 16>) -> simd<u32, 16> { pick(n < 2, n, (n & 1) + 2) }
+
+/// Puts the rivers on the land.
+priv fn mix(mut out: [u32], a: Area, below: [u32], rivers: [u32], from: Area) {
+    for j in 0..a.h {
+        let (to, at) = (j * a.w, from.index(a.x, a.z + j.to_i64()))
+        for b in 0..(a.w + 15) / 16 {
+            let (c, r) = (load(below, to + 16 * b), load(rivers, at + 16 * b))
+            let runs = (r != 0) & (c != OCEAN) & (c != DEEP_OCEAN)
+            let kind = pick(c == SNOWY_TUNDRA, all(FROZEN_RIVER), pick((c == MUSHROOM_FIELDS) | (c == MUSHROOM_FIELD_SHORE), all(MUSHROOM_FIELD_SHORE), all(RIVER)))
+            std.simd.u32x16.store_slice(pick(runs, kind, c), mut out, to + 16 * b)
+        }
+    }
+}
+
+// Biomes.
+
+priv const OCEAN: u32 = 0
+priv const PLAINS: u32 = 1
+priv const DESERT: u32 = 2
+priv const MOUNTAINS: u32 = 3
+priv const FOREST: u32 = 4
+priv const TAIGA: u32 = 5
+priv const SWAMP: u32 = 6
+priv const RIVER: u32 = 7
+priv const FROZEN_OCEAN: u32 = 10
+priv const FROZEN_RIVER: u32 = 11
+priv const SNOWY_TUNDRA: u32 = 12
+priv const MUSHROOM_FIELDS: u32 = 14
+priv const MUSHROOM_FIELD_SHORE: u32 = 15
+priv const BEACH: u32 = 16
+priv const WOODED_HILLS: u32 = 18
+priv const MOUNTAIN_EDGE: u32 = 20
+priv const JUNGLE: u32 = 21
+priv const JUNGLE_EDGE: u32 = 23
+priv const DEEP_OCEAN: u32 = 24
+priv const STONE_SHORE: u32 = 25
+priv const SNOWY_BEACH: u32 = 26
+priv const BIRCH_FOREST: u32 = 27
+priv const BIRCH_FOREST_HILLS: u32 = 28
+priv const SNOWY_TAIGA: u32 = 30
+priv const WOODED_MOUNTAINS: u32 = 34
+priv const BADLANDS: u32 = 37
+priv const WOODED_BADLANDS_PLATEAU: u32 = 38
+priv const WARM_OCEAN: u32 = 44
+priv const LUKEWARM_OCEAN: u32 = 45
+priv const COLD_OCEAN: u32 = 46
+priv const SUNFLOWER_PLAINS: u32 = 129
+priv const TALL_BIRCH_HILLS: u32 = 156
+priv const BAMBOO_JUNGLE: u32 = 168
+
+/// Biomes of one family count as the same.
+@derive(Copy, Eq)
+priv enum Family { Other, Water, Plains, Desert, Mountains, Forest, Taiga, Swamp, Snow, Mushroom, Jungle, Savanna, Badlands, Plateau }
+
+/// Oceans and rivers, frozen or not.
+pub fn is_water(id: u16) -> bool { id is 0 | 7 | 10 | 11 | 24 | 44 | 45 | 46 | 48 | 49 | 50 }
+
+/// The biome that a hill or a rare form belongs to.
+pub fn belongs_to(id: u16) -> Option<u16> {
+    for b in BIOMES {
+        let at = number(b.name)
+        let k = KIN[at.to_u64()]
+        if at != id.to_u32() && (k.hill == id.to_u32() || k.rare == id.to_u32()) { return .Some(at.to_u16()) }
+    }
+    .None
+}
+
+/// What a biome becomes, by name. Without a name it stays.
+priv struct Biome { name: str, family: Family, hill: str = "", rare: str = "" }
+
+/// All biomes that stand before or after a hills layer.
+priv const BIOMES: [Biome; 33] = [
+    Biome { name: "ocean", family: .Water, hill: "deep_ocean" }
+    Biome { name: "deep_ocean", family: .Water }
+    Biome { name: "frozen_ocean", family: .Water }
+    Biome { name: "plains", family: .Plains, hill: "forest", rare: "sunflower_plains" }
+    Biome { name: "desert", family: .Desert, hill: "desert_hills", rare: "desert_lakes" }
+    Biome { name: "mountains", family: .Mountains, hill: "wooded_mountains", rare: "gravelly_mountains" }
+    Biome { name: "wooded_mountains", family: .Mountains, rare: "modified_gravelly_mountains" }
+    Biome { name: "forest", family: .Forest, hill: "wooded_hills", rare: "flower_forest" }
+    Biome { name: "birch_forest", family: .Forest, hill: "birch_forest_hills", rare: "tall_birch_forest" }
+    Biome { name: "birch_forest_hills", family: .Forest, rare: "tall_birch_hills" }
+    Biome { name: "dark_forest", family: .Forest, hill: "plains", rare: "dark_forest_hills" }
+    Biome { name: "taiga", family: .Taiga, hill: "taiga_hills", rare: "taiga_mountains" }
+    Biome { name: "snowy_taiga", family: .Taiga, hill: "snowy_taiga_hills", rare: "snowy_taiga_mountains" }
+    Biome { name: "giant_tree_taiga", family: .Taiga, hill: "giant_tree_taiga_hills", rare: "giant_spruce_taiga" }
+    Biome { name: "giant_tree_taiga_hills", family: .Taiga, rare: "giant_spruce_taiga_hills" }
+    Biome { name: "swamp", family: .Swamp, rare: "swamp_hills" }
+    Biome { name: "snowy_tundra", family: .Snow, hill: "snowy_mountains", rare: "ice_spikes" }
+    Biome { name: "mushroom_fields", family: .Mushroom }
+    Biome { name: "jungle", family: .Jungle, hill: "jungle_hills", rare: "modified_jungle" }
+    Biome { name: "jungle_hills", family: .Jungle }
+    Biome { name: "jungle_edge", family: .Jungle, rare: "modified_jungle_edge" }
+    Biome { name: "bamboo_jungle", family: .Jungle, hill: "bamboo_jungle_hills" }
+    Biome { name: "bamboo_jungle_hills", family: .Jungle }
+    Biome { name: "modified_jungle", family: .Jungle }
+    Biome { name: "modified_jungle_edge", family: .Jungle }
+    Biome { name: "savanna", family: .Savanna, hill: "savanna_plateau", rare: "shattered_savanna" }
+    Biome { name: "savanna_plateau", family: .Savanna, rare: "shattered_savanna_plateau" }
+    Biome { name: "badlands", family: .Badlands, rare: "eroded_badlands" }
+    Biome { name: "eroded_badlands", family: .Badlands }
+    Biome { name: "modified_wooded_badlands_plateau", family: .Badlands }
+    Biome { name: "modified_badlands_plateau", family: .Badlands }
+    Biome { name: "wooded_badlands_plateau", family: .Plateau, hill: "badlands", rare: "modified_wooded_badlands_plateau" }
+    Biome { name: "badlands_plateau", family: .Plateau, hill: "badlands", rare: "modified_badlands_plateau" }
+]
+
+@derive(Copy)
+priv struct Kin { family: Family, hill: u32, rare: u32, snowy: bool }
+
+/// `BIOMES` by number.
+priv const KIN: [Kin; 256] = sort_in()
+
+priv fn sort_in() -> [Kin; 256] {
+    let out: [Kin; 256] = [Kin { family: .Other, hill: 0, rare: 0, snowy: false }; 256]
+    for i in 0..256u64 { out[i].hill = i.to_u32(); out[i].rare = i.to_u32() }
+    for b in BIOMES {
+        let id = number(b.name)
+        out[id.to_u64()] = Kin { family: b.family, hill: if b.hill == "" { id } else { number(b.hill) }, rare: if b.rare == "" { id } else { number(b.rare) }, snowy: false }
+    }
+    for id in [12u64, 13, 30, 31, 140, 158] { out[id].snowy = true }
+    out
+}
+
+priv fn number(name: str) -> u32 {
+    for b in bloodseed.gen.BIOMES { if b.name == name { return b.id.to_u32() } }
+    assert false
+    0
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "bloodseed"
+    version: "0.1.0"
+    entry: "bloodseed.cli.main"
+    deps: [Dep { name: "image", source: .Blood }]
+    // The benchmark is a program of its own, see bench/build-bloodseed.sh.
+    unloaded: ["bench/**"]
+}

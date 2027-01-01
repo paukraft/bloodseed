@@ -1,0 +1,91 @@
+namespace bloodseed.fine
+
+/// A rectangle of one layer and the FNV-1a hash of its cells, low byte first.
+struct Golden { release: str, layer: str, seed: i64, x: i64, z: i64, w: u64, h: u64, hash: u64 }
+
+/// From Mojang's own jars. Beta 1.8 and 1.9.4 are from cubiomes.
+priv const GOLDEN: [Golden; 27] = [
+    Golden { release: "b1.8", layer: "land:32", seed: 5874068372110211554, x: 524258, z: -130300, w: 140, h: 67, hash: 0xbd0a736b61e172c5 }
+    Golden { release: "b1.8", layer: "full:4", seed: 8304563240221943380, x: -3684581, z: 5838133, w: 61, h: 68, hash: 0x3133089aa4c08179 }
+    Golden { release: "1.0", layer: "shore:32", seed: -2483771373797103463, x: -81, z: -41, w: 160, h: 80, hash: 0x2eec0210ab8eb9b8 }
+    Golden { release: "1.0", layer: "full:4", seed: -5714579379225458668, x: -5541345, z: -5359753, w: 79, h: 78, hash: 0x1ef09c20df0b0e75 }
+    Golden { release: "1.1", layer: "hills:64", seed: -6773588381993086926, x: -80, z: -39, w: 160, h: 80, hash: 0x7692f028edb99ca2 }
+    Golden { release: "1.1", layer: "full:4", seed: -1221760525503179273, x: 5914082, z: 4611964, w: 94, h: 59, hash: 0x32ea41a116d3c845 }
+    Golden { release: "1.2.5", layer: "swamp_river:16", seed: 8462941368078534823, x: -79, z: -39, w: 160, h: 80, hash: 0x9ddf25e599f53811 }
+    Golden { release: "1.2.5", layer: "full:4", seed: 1262217024344670721, x: -5910520, z: -6216367, w: 73, h: 67, hash: 0x85f2f5d728c2ccee }
+    Golden { release: "1.6.4", layer: "hills:64", seed: 3279463561905429713, x: -37, z: -26, w: 40, h: 33, hash: 0x7fd3fe48add4f4a8 }
+    Golden { release: "1.6.4", layer: "full:4", seed: 12345, x: 4989188, z: -2456036, w: 74, h: 60, hash: 0xf6820464a95ec8e5 }
+    Golden { release: "1.7.10", layer: "edge:64", seed: -572882397995687745, x: 120137, z: -85220, w: 125, h: 54, hash: 0xae4568764876cf1e }
+    Golden { release: "1.7.10", layer: "full:4", seed: -4165934851706887385, x: 3187102, z: -4876871, w: 118, h: 56, hash: 0xdaee3ce8a95c28de }
+    Golden { release: "1.9.4", layer: "hills:64", seed: 4543604958541000022, x: -313561, z: 163005, w: 51, h: 48, hash: 0xbf8707e7679c9b69 }
+    Golden { release: "1.9.4", layer: "full:4", seed: 5656592046738741546, x: -4390890, z: -5285300, w: 26, h: 100, hash: 0xde6ebbf0566b9245 }
+    Golden { release: "1.12.2", layer: "hills:64", seed: -70359507, x: -79, z: -40, w: 160, h: 80, hash: 0xdea6e12d5e288eb1 }
+    Golden { release: "1.12.2", layer: "sunflower:64", seed: 248514720937724199, x: -80, z: -41, w: 160, h: 80, hash: 0xbbc3c906ff34dcf4 }
+    Golden { release: "1.12.2", layer: "shore:16", seed: -6526083364881415039, x: 147014, z: 1669944, w: 114, h: 70, hash: 0x195fb2610bc5a3c4 }
+    Golden { release: "1.12.2", layer: "full:4", seed: 320461577, x: -5132320, z: -2597958, w: 122, h: 57, hash: 0x31eb469e3352081f }
+    Golden { release: "1.13.2", layer: "hills:64", seed: 384487302899705095, x: -2, z: -29, w: 40, h: 33, hash: 0x71a95e7414b2eec7 }
+    Golden { release: "1.13.2", layer: "mix:4", seed: -6242962317722616170, x: 1497547, z: 5417261, w: 31, h: 31, hash: 0x9e56f2ac8f9f730d }
+    Golden { release: "1.13.2", layer: "full:4", seed: 9116655893668545519, x: -1950919, z: 2994070, w: 124, h: 49, hash: 0xef308d3ab22c9513 }
+    Golden { release: "1.15.2", layer: "hills:64", seed: -5258704345686666704, x: -361658, z: -209097, w: 120, h: 73, hash: 0x34d7bb353cf0c2d0 }
+    Golden { release: "1.15.2", layer: "full:4", seed: -1354194575022991255, x: 1639233, z: -4453389, w: 118, h: 54, hash: 0xdcdb57d32ca14c22 }
+    Golden { release: "1.16.5", layer: "hills:64", seed: -6148656986279356510, x: -39, z: -13, w: 40, h: 33, hash: 0x85c17eb016345e5b }
+    Golden { release: "1.16.5", layer: "shore:16", seed: 42, x: -24, z: -31, w: 40, h: 33, hash: 0xcd9289ce73ce4aaf }
+    Golden { release: "1.16.5", layer: "full:4", seed: 523426752, x: -5557118, z: 6945709, w: 125, h: 67, hash: 0x98796e8a911d2cd2 }
+    Golden { release: "1.16.5", layer: "full:4", seed: 3852731687938979369, x: 3137536, z: 1303929, w: 83, h: 62, hash: 0xb310818efccfa1c3 }
+]
+
+fn hash(cells: [u16]) -> u64 {
+    let f: u64 = 0xcbf29ce484222325
+    for c in cells { for byte in [c & 255, c >> 8] { f = (f ^ byte.to_u64()).wrapping_mul(0x100000001b3) } }
+    f
+}
+
+test "layers match the game" {
+    for g in GOLDEN {
+        let grid = map(Release.parse(g.release)?, g.seed.to_u64(), g.layer, g.x, g.z, g.w, g.h)?
+        std.test.assert_eq("${g.release} ${g.layer}", hash(grid.cells), g.hash)
+    }
+}
+
+test "every layer is the same whether made in one piece or cell by cell" {
+    for release in ["b1.8", "1.1", "1.12", "1.17"] {
+        let v = Release.parse(release)?
+        let cell = bloodseed.gen.Grid {}
+        for (layer, _scale) in v.layers() {
+            let m = Maker.new(v, layer)?
+            let whole = map(v, 1 << 63, layer, -19, -3, 37, 4)?
+            for k in 0..37 * 4 {
+                m.fill(1 << 63, -19 + (k % 37).to_i64(), -3 + (k / 37).to_i64(), 1, 1, mut cell)
+                assert cell.cells[0] == whole.cells[k]
+            }
+        }
+    }
+}
+
+test "a maker allocates nothing when it repeats a size" {
+    let m = Maker.new(.V1_16, "full:4")?
+    let out = bloodseed.gen.Grid {}
+    for (w, h) in [(1u64, 1u64), (2, 50), (64, 64)] {
+        m.fill(0, 0, 0, w, h, mut out)
+        let before = std.perf.heap_allocs()
+        for seed in 1..64u64 { m.fill(seed, seed.to_i64() - 30, seed.to_i64() / 8, w, h, mut out) }
+        assert std.perf.heap_allocs() == before
+    }
+}
+
+test "releases with other rules are told apart" {
+    assert Release.parse("1.8.9")? == .V1_7 && Release.parse("1.10")? == .V1_9 && Release.parse("1.12.2")? == .V1_7
+    assert Release.parse("1.0")? == .V1_0 && Release.parse("1.1")? == .V1_1 && Release.parse("1.15")? == .V1_14
+    assert (try Release.parse("1.18")).is_err() && (try map(.V1_0, 0, "hills:64", 0, 0, 1, 1)).is_err()
+}
+
+test "layers of gen come out unchanged" {
+    assert map(.V1_9, 7, "zoom:64", -9, 4, 20, 20)?.cells == bloodseed.gen.map(.V1_7, 7, "zoom:64", -9, 4, 20, 20)?.cells
+    assert map(.V1_9, 7, "full:4", 1, 1, 0, 9)?.cells.len() == 0
+}
+
+test "every biome has a colour seen from above" {
+    for b in bloodseed.gen.BIOMES { assert bloodseed.palette.seen(b.id) != 0 || b.colour == 0 }
+    assert bloodseed.palette.seen(7) == bloodseed.palette.seen(0) && bloodseed.palette.seen(16) == bloodseed.palette.seen(2)
+    assert bloodseed.palette.seen(18) == bloodseed.palette.seen(4) && bloodseed.palette.seen(161) == bloodseed.gen.biome_colour(161)
+}

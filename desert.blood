@@ -1,0 +1,879 @@
+/// Searches a picture as desert on other land, in 1.0 and 1.1.
+///
+/// Every wanted desert cell needs an even draw, which the low 25 seed bits decide. So most lower halves
+/// drop out in the sweep, and only for the rest the solver runs. The two zooms after the biomes are known
+/// from the low 26 bits too, so lower halves that give clean edges and calm surroundings go first.
+namespace bloodseed.desert
+
+/// A lower part worth solving.
+@derive(Copy)
+pub struct Aim { pub value: f64, pub edges: f64, pub low: u64, pub x: i64, pub z: i64, pub plan: u64 }
+
+@derive(Copy)
+pub struct Hit { pub rank: f64, pub shape: f64, pub seed: u64, pub fit: bloodseed.match.Fit }
+
+/// A number that looks random, from a counter.
+@overflow(wrap)
+fn scramble(n: u64) -> u64 {
+    let s = n * 0x9e3779b97f4a7c15
+    s = (s ^ s >> 30) * 0xbf58476d1ce4e5b9
+    s = (s ^ s >> 27) * 0x94d049bb133111eb
+    s ^ s >> 31
+}
+
+pub fn best_first(mut v: Vec<Aim>, keep: u64) {
+    v.sort_by({ (a: Aim, b: Aim) -> Ordering => b.value.cmp(a.value) })
+    v.truncate(std.num.min(keep, v.len()))
+}
+
+@derive(Copy)
+priv struct CalmChunk { x: simd<u32, 16>, z: simd<u32, 16>, mask: u32 }
+
+@derive(Copy)
+priv struct PartRow { j: u64, mask: u64, off: u64 }
+
+const QSCALE: f32 = 1048576.0
+const QINV: f32 = 1.0 / 1048576.0
+
+@derive(Copy)
+priv struct SimdRow { j: u64, chunk: u64, off: u64 }
+
+priv struct BitPart {
+    rows: Vec<PartRow>
+    weights: Vec<f32>
+    srows: Vec<SimdRow>
+    qweights: Vec<u32>
+    whole: f32
+    cells: u64
+}
+
+priv struct SweepPlan {
+    nx: u64
+    nz: u64
+    fw: u64
+    fh: u64
+    cells: Vec<bloodseed.sweep.Cell>
+    calm_v: Vec<CalmChunk>
+    first: u64
+    supply: f64
+    fast: bool
+    ink_rows: Vec<u32>
+    all: f32
+    var_f: f32
+    n_f: f32
+    share_masks: Vec<u64>
+    share_srows: Vec<SimdRow>
+    share_qweights: Vec<u32>
+    parts: Vec<BitPart>
+    has_gaps: bool
+    gaps: BitPart
+}
+
+@inline(always) @overflow(wrap)
+priv fn step32(s: u32, salt: u32) -> u32 {
+    s * (s * bloodseed.rng.A.to_u32() + bloodseed.rng.B.to_u32()) + salt
+}
+
+@inline(always) @overflow(wrap)
+priv fn step32x16(s: simd<u32, 16>, salt: simd<u32, 16>) -> simd<u32, 16> {
+    let a = std.simd.u32x16.splat(bloodseed.rng.A.to_u32())
+    let b = std.simd.u32x16.splat(bloodseed.rng.B.to_u32())
+    s * (s * a + b) + salt
+}
+
+@inline(always) @overflow(wrap)
+priv fn spread16(x: u32) -> u32 {
+    let v = x & 0xFFFFu32
+    v = (v | (v << 8)) & 0x00FF_00FFu32
+    v = (v | (v << 4)) & 0x0F0F_0F0Fu32
+    v = (v | (v << 2)) & 0x3333_3333u32
+    (v | (v << 1)) & 0x5555_5555u32
+}
+
+@inline(always) @overflow(wrap)
+priv fn start_salt32(seed: u32, layer: u32) -> u32 {
+    step32(step32(step32(seed, layer), layer), layer)
+}
+
+@inline(always) @overflow(wrap)
+priv fn cell32(start: u32, x: u32, z: u32) -> u32 {
+    step32(step32(step32(start + x, z), x), z)
+}
+
+priv fn build_bit_part(src: [f32], fw: u64, fh: u64) -> BitPart {
+    let whole: f32 = 1.0e-6
+    let rows: Vec<PartRow> = []
+    let weights: Vec<f32> = []
+    let srows: Vec<SimdRow> = []
+    let qweights: Vec<u32> = []
+    let cells: u64 = 0
+    let chunks = (fw + 15) / 16
+    for j in 0..fh {
+        let mask: u64 = 0
+        let base = j * fw
+        for i in 0..fw {
+            let wt = src[base + i]
+            whole += wt
+            if wt > 0.0 {
+                mask |= 1u64 << i
+                cells += 1
+            }
+        }
+        if mask != 0 {
+            let off = weights.len()
+            for i in 0..fw { weights.push(src[base + i]) }
+            rows.push(PartRow { j, mask, off })
+            for c in 0..chunks {
+                let cm = (mask >> (16 * c)) & 0xFFFFu64
+                if cm == 0 { continue }
+                let qoff = qweights.len()
+                for k in 0..16u64 {
+                    let col = 16 * c + k
+                    let qv: u32 = if col < fw { (src[base + col] * QSCALE + 0.5).to_u32() } else { 0u32 }
+                    qweights.push(qv)
+                }
+                srows.push(SimdRow { j, chunk: c, off: qoff })
+            }
+        }
+    }
+    BitPart { rows, weights, srows, qweights, whole, cells }
+}
+
+priv fn build_sweep_plan(q: bloodseed.ink.Plan) -> SweepPlan {
+    let cells: Vec<bloodseed.sweep.Cell> = []
+    let calm: Vec<bloodseed.sweep.Cell> = []
+    for j in 1..q.nz - 1 { for i in 1..q.nx - 1 {
+        let c = bloodseed.sweep.Cell { x: i.to_i64(), z: j.to_i64() }
+        if q.ink[j * q.nx + i] == 1 { cells.push(c) } else { calm.push(c) }
+    } }
+    let calm_v: Vec<CalmChunk> = []
+    let ci: u64 = 0
+    while ci < calm.len() {
+        let rem = std.num.min(16u64, calm.len() - ci)
+        let xs: [u32; 16] = [0; 16]
+        let zs: [u32; 16] = [0; 16]
+        for k in 0..rem {
+            xs[k] = calm[ci + k].x.to_u32()
+            zs[k] = calm[ci + k].z.to_u32()
+        }
+        let mask: u32 = if rem == 16 { 0xFFFFu32 } else { (1u32 << rem.to_u32()) - 1 }
+        calm_v.push(CalmChunk { x: std.simd.u32x16.from_array(xs), z: std.simd.u32x16.from_array(zs), mask })
+        ci += 16
+    }
+    let first = std.num.min(cells.len(), bloodseed.sweep.CELLS)
+    let supply = 38.0 - 1.58496 * cells.len().to_f64()
+    let fw = 4 * q.nx - 6
+    let fh = 4 * q.nz - 6
+    let hw = 2 * (q.nx - 1)
+    let fast = fw <= 64 && hw <= 32
+    let ink_rows: Vec<u32> = Vec.filled(if fast { q.nz } else { 0 }, 0)
+    let share_masks: Vec<u64> = Vec.filled(if fast { fh } else { 0 }, 0)
+    let share_srows: Vec<SimdRow> = []
+    let share_qweights: Vec<u32> = []
+    let (all, sq): (f32, f32) = (0.0, 0.0)
+    let parts: Vec<BitPart> = []
+    let has_gaps = q.parts.len() > 0
+    let gaps = BitPart { rows: [], weights: [], srows: [], qweights: [], whole: 1.0e-6, cells: 0 }
+    if fast {
+        for j in 0..q.nz {
+            let row: u32 = 0
+            for i in 0..q.nx {
+                if q.ink[j * q.nx + i] == 1 { row |= 1u32 << i.to_u32() }
+            }
+            ink_rows[j] = row
+        }
+        let chunks = (fw + 15) / 16
+        for j in 0..fh {
+            let mask: u64 = 0
+            let base = j * fw
+            for i in 0..fw {
+                let f = q.shares[base + i]
+                all += f
+                sq += f * f
+                if f > 0.0 { mask |= 1u64 << i }
+            }
+            share_masks[j] = mask
+            if mask != 0 {
+                for c in 0..chunks {
+                    let cm = (mask >> (16 * c)) & 0xFFFFu64
+                    if cm == 0 { continue }
+                    let qoff = share_qweights.len()
+                    for k in 0..16u64 {
+                        let col = 16 * c + k
+                        let qv: u32 = if col < fw { (q.shares[base + col] * QSCALE + 0.5).to_u32() } else { 0u32 }
+                        share_qweights.push(qv)
+                    }
+                    share_srows.push(SimdRow { j, chunk: c, off: qoff })
+                }
+            }
+        }
+        for k in 0..q.parts.len() {
+            let bp = build_bit_part(q.parts[k], fw, fh)
+            if k + 1 < q.parts.len() { parts.push(move bp) } else { gaps = move bp }
+        }
+        parts.sort_by({ (a: BitPart, b: BitPart) -> Ordering => a.srows.len().cmp(b.srows.len()) })
+    }
+    let n_f = q.shares.len().to_f32()
+    let var_f = sq - all * all / n_f
+    SweepPlan {
+        nx: q.nx, nz: q.nz, fw, fh,
+        cells, calm_v, first, supply, fast, ink_rows,
+        all, var_f, n_f, share_masks, share_srows, share_qweights, parts, has_gaps, gaps
+    }
+}
+
+/// 16-wide SIMD bit-packed first zoom for both `low` and `low | 2^25` in one RNG pass.
+@overflow(wrap)
+priv fn zoom1_bits_both(
+    ink: [u32], nx: u64, nz: u64, x: i64, z: i64, low32: u32, salt32: u32,
+    mut half0: [u32], mut half1: [u32],
+) {
+    let st = start_salt32(low32, salt32)
+    let start = step32(st, 0)
+    let st_v = std.simd.u32x16.splat(st)
+    let zero16 = std.simd.u32x16.splat(0u32)
+    let bit24 = std.simd.u32x16.splat(1u32 << 24)
+    let bit25 = std.simd.u32x16.splat(1u32 << 25)
+    let iota2 = std.simd.u32x16.from_array([0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30])
+    let hw = 2 * (nx - 1)
+    let hw_mask: u32 = if hw == 32 { std.u32.MAX } else { (1u32 << hw.to_u32()) - 1 }
+    let xs = iota2 + std.simd.u32x16.splat((2 * x).to_u32())
+    let first = step32x16(xs + std.simd.u32x16.splat(start), zero16)
+    for j in 0..nz - 1 {
+        let r0 = ink[j]
+        let r1 = ink[j + 1]
+        if (r0 | r1) == 0 {
+            half0[2 * j] = 0
+            half0[2 * j + 1] = 0
+            half1[2 * j] = 0
+            half1[2 * j + 1] = 0
+            continue
+        }
+        let uz = std.simd.u32x16.splat((2 * (z + j.to_i64())).to_u32())
+        let s1 = step32x16(step32x16(first + uz, zero16) + xs, uz)
+        let s2 = step32x16(s1, st_v)
+        let s3 = step32x16(s2, st_v)
+        let b_down = std.simd.boolx16.bitmask((s1 & bit24) != zero16)
+        let b_right = std.simd.boolx16.bitmask((s2 & bit24) != zero16)
+        let b_p0 = std.simd.boolx16.bitmask((s3 & bit24) != zero16)
+        let b_p1 = std.simd.boolx16.bitmask((s3 & bit25) != zero16)
+        let a = r0 & 0xFFFFu32
+        let r = (r0 >> 1) & 0xFFFFu32
+        let d = r1 & 0xFFFFu32
+        let c = (r1 >> 1) & 0xFFFFu32
+        let (e0, o0) = zoom2_row_pair(a, r, d, c, b_down, b_right, b_p0, b_p1)
+        let (e1, o1) = zoom2_row_pair(a, r, d, c, b_down, b_right, b_p0, ~b_p1 & 0xFFFFu32)
+        half0[2 * j] = e0 & hw_mask
+        half0[2 * j + 1] = o0 & hw_mask
+        half1[2 * j] = e1 & hw_mask
+        half1[2 * j + 1] = o1 & hw_mask
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn zoom2_row_pair(a: u32, r: u32, d: u32, c: u32, b_down: u32, b_right: u32, b_p0: u32, b_p1: u32) -> (u32, u32) {
+    let p01 = (a & ~b_right) | (r & b_right)
+    let p10 = (a & ~b_down) | (d & b_down)
+    let ge2 = (a & (r | d | c)) | (r & (d | c)) | (d & c)
+    let ge3 = (a & r & (d | c)) | (d & c & (a | r))
+    let any = (~b_p1 & ((~b_p0 & a) | (b_p0 & r))) | (b_p1 & ((~b_p0 & d) | (b_p0 & c)))
+    let p11 = ge3 | (ge2 & any)
+    (spread16(a) | (spread16(p01) << 1), spread16(p10) | (spread16(p11) << 1))
+}
+
+/// 16-wide SIMD bit-packed second zoom for both `low` (bit 25 = 0) and `low | 2^25` (bit 25 = 1)
+/// in a single RNG pass. Since `2*A*s + B` is always odd, flipping bit 25 of the seed keeps bit 24
+/// unchanged and flips bit 25 of every RNG state.
+@overflow(wrap)
+priv fn zoom2_bits_both(
+    half0: [u32], half1: [u32], hw: u64, hh: u64, x: i64, z: i64, low32: u32, salt32: u32,
+    mut full0: [u64], mut full1: [u64],
+) {
+    let st = start_salt32(low32, salt32)
+    let start = step32(st, 0)
+    let st_v = std.simd.u32x16.splat(st)
+    let zero16 = std.simd.u32x16.splat(0u32)
+    let bit24 = std.simd.u32x16.splat(1u32 << 24)
+    let bit25 = std.simd.u32x16.splat(1u32 << 25)
+    let iota2 = std.simd.u32x16.from_array([0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30])
+    let cols = hw - 1
+    let fw = 2 * cols
+    let fw_mask = if fw == 64 { std.u64.MAX } else { (1u64 << fw) - 1 }
+    let xs0 = iota2 + std.simd.u32x16.splat((2 * x).to_u32())
+    let first0 = step32x16(xs0 + std.simd.u32x16.splat(start), zero16)
+    let two_chunks = cols > 16
+    let xs1 = xs0 + std.simd.u32x16.splat(32u32)
+    let first1 = if two_chunks { step32x16(xs1 + std.simd.u32x16.splat(start), zero16) } else { zero16 }
+    for j in 0..hh - 1 {
+        let (r0a, r1a) = (half0[j], half0[j + 1])
+        let (r0b, r1b) = (half1[j], half1[j + 1])
+        if (r0a | r1a | r0b | r1b) == 0 {
+            full0[2 * j] = 0
+            full0[2 * j + 1] = 0
+            full1[2 * j] = 0
+            full1[2 * j + 1] = 0
+            continue
+        }
+        let uz = std.simd.u32x16.splat((2 * (z + j.to_i64())).to_u32())
+        let s1 = step32x16(step32x16(first0 + uz, zero16) + xs0, uz)
+        let s2 = step32x16(s1, st_v)
+        let s3 = step32x16(s2, st_v)
+        let b_down = std.simd.boolx16.bitmask((s1 & bit24) != zero16)
+        let b_right = std.simd.boolx16.bitmask((s2 & bit24) != zero16)
+        let b_p0 = std.simd.boolx16.bitmask((s3 & bit24) != zero16)
+        let b_p1 = std.simd.boolx16.bitmask((s3 & bit25) != zero16)
+        let b_p1_inv = ~b_p1 & 0xFFFFu32
+
+        let (e0, o0) = zoom2_row_pair(r0a & 0xFFFFu32, (r0a >> 1) & 0xFFFFu32, r1a & 0xFFFFu32, (r1a >> 1) & 0xFFFFu32, b_down, b_right, b_p0, b_p1)
+        let (e1, o1) = zoom2_row_pair(r0b & 0xFFFFu32, (r0b >> 1) & 0xFFFFu32, r1b & 0xFFFFu32, (r1b >> 1) & 0xFFFFu32, b_down, b_right, b_p0, b_p1_inv)
+        let even0 = e0.to_u64()
+        let odd0 = o0.to_u64()
+        let even1 = e1.to_u64()
+        let odd1 = o1.to_u64()
+
+        if two_chunks {
+            let s1b = step32x16(step32x16(first1 + uz, zero16) + xs1, uz)
+            let s2b = step32x16(s1b, st_v)
+            let s3b = step32x16(s2b, st_v)
+            let bd = std.simd.boolx16.bitmask((s1b & bit24) != zero16)
+            let br = std.simd.boolx16.bitmask((s2b & bit24) != zero16)
+            let bp0 = std.simd.boolx16.bitmask((s3b & bit24) != zero16)
+            let bp1 = std.simd.boolx16.bitmask((s3b & bit25) != zero16)
+            let bp1_inv = ~bp1 & 0xFFFFu32
+            let (e0b, o0b) = zoom2_row_pair((r0a >> 16) & 0xFFFFu32, (r0a >> 17) & 0xFFFFu32, (r1a >> 16) & 0xFFFFu32, (r1a >> 17) & 0xFFFFu32, bd, br, bp0, bp1)
+            let (e1b, o1b) = zoom2_row_pair((r0b >> 16) & 0xFFFFu32, (r0b >> 17) & 0xFFFFu32, (r1b >> 16) & 0xFFFFu32, (r1b >> 17) & 0xFFFFu32, bd, br, bp0, bp1_inv)
+            even0 |= e0b.to_u64() << 32
+            odd0 |= o0b.to_u64() << 32
+            even1 |= e1b.to_u64() << 32
+            odd1 |= o1b.to_u64() << 32
+        }
+        full0[2 * j] = even0 & fw_mask
+        full0[2 * j + 1] = odd0 & fw_mask
+        full1[2 * j] = even1 & fw_mask
+        full1[2 * j + 1] = odd1 & fw_mask
+    }
+}
+
+/// Branchless 16-wide AVX-512 integer sum of quantized weights masked by `full_rows`.
+@inline(always) @overflow(wrap)
+priv fn sum_simd(srows: [SimdRow], qweights: [u32], full_rows: [u64]) -> f32 {
+    let zero = std.simd.u32x16.splat(0u32)
+    let bit_pos = std.simd.u32x16.from_array([1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768])
+    let acc = zero
+    for sr in srows {
+        let bits = (full_rows[sr.j] >> (16 * sr.chunk)).to_u32() & 0xFFFFu32
+        if bits == 0 { continue }
+        let m = (std.simd.u32x16.splat(bits) & bit_pos) != zero
+        let w = std.simd.u32x16.load_slice(qweights, sr.off)
+        acc = std.simd.u32x16.select(m, acc + w, acc)
+    }
+    std.simd.u32x16.reduce_add(acc).to_f32() * QINV
+}
+
+/// Fast branchless SIMD integer-sum estimate of `Plan.judge`; falls back to bit-exact `judge_bits`
+/// only when the estimate is within 2e-3 of `need_exact`.
+priv fn judge_simd_exact(sp: SweepPlan, shares: [f32], full_rows: [u64], need_exact: f64) -> f64 {
+    let need_est = if need_exact > 2.0e-3 { ((need_exact - 2.0e-3) / 1.0002).to_f32() } else { 0.0f32 }
+    let least: f32 = 1.0
+    for k in 0..sp.parts.len() {
+        let bp = sp.parts[k]
+        let here = sum_simd(bp.srows, bp.qweights, full_rows)
+        let ratio = here / bp.whole
+        if ratio < least { least = ratio }
+        if least < need_est { return 0.0 }
+    }
+    let gap_factor: f32 = 1.0
+    if sp.has_gaps {
+        let here = sum_simd(sp.gaps.srows, sp.gaps.qweights, full_rows)
+        gap_factor = 1.0 - here / sp.gaps.whole
+        if least * gap_factor < need_est { return 0.0 }
+    }
+    let ink_u: u64 = 0
+    for j in 0..sp.fh { ink_u += full_rows[j].popcount() }
+    let ink = ink_u.to_f32()
+    let both = sum_simd(sp.share_srows, sp.share_qweights, full_rows)
+    let shared = both - sp.all * ink / sp.n_f
+    let result = shared * shared / (sp.var_f * (ink - ink * ink / sp.n_f) + 1.0e-6)
+    let est = (result * gap_factor * least).to_f64()
+    if est <= need_exact - 2.0e-3 { return 0.0 }
+    judge_bits(sp, shares, full_rows, 0.0f32)
+}
+
+/// Bit-exact `Plan.judge` on bit-packed `full_rows` with early exit when below `need_bound`.
+priv fn judge_bits(sp: SweepPlan, shares: [f32], full_rows: [u64], need_bound: f32) -> f64 {
+    let least: f32 = 1.0
+    for k in 0..sp.parts.len() {
+        let bp = sp.parts[k]
+        let here: f32 = 0.0
+        for pr in bp.rows {
+            let bits = full_rows[pr.j] & pr.mask
+            let off = pr.off
+            while bits != 0 {
+                let i = bits.trailing_zeros()
+                bits &= bits - 1
+                here += bp.weights[off + i]
+            }
+        }
+        let ratio = here / bp.whole
+        if ratio < least { least = ratio }
+        if least < need_bound { return 0.0 }
+    }
+    let gap_factor: f32 = 1.0
+    if sp.has_gaps {
+        let here: f32 = 0.0
+        for pr in sp.gaps.rows {
+            let bits = full_rows[pr.j] & pr.mask
+            let off = pr.off
+            while bits != 0 {
+                let i = bits.trailing_zeros()
+                bits &= bits - 1
+                here += sp.gaps.weights[off + i]
+            }
+        }
+        gap_factor = 1.0 - here / sp.gaps.whole
+        if least * gap_factor < need_bound { return 0.0 }
+    }
+    let both: f32 = 0.0
+    let ink_u: u64 = 0
+    for j in 0..sp.fh {
+        let r = full_rows[j]
+        ink_u += r.popcount()
+        let bits = r & sp.share_masks[j]
+        let off = j * sp.fw
+        while bits != 0 {
+            let i = bits.trailing_zeros()
+            bits &= bits - 1
+            both += shares[off + i]
+        }
+    }
+    let ink = ink_u.to_f32()
+    let shared = both - sp.all * ink / sp.n_f
+    let result = shared * shared / (sp.var_f * (ink - ink * ink / sp.n_f) + 1.0e-6)
+    (result * gap_factor * least).to_f64()
+}
+
+/// Sweeps random places up to `reach` cells of 256 blocks from the origin until `until`, and keeps the
+/// best lower parts. Returns them with the number of places.
+@overflow(wrap)
+pub fn sweep(plans: [bloodseed.ink.Plan], strings: bloodseed.sweep.Strings, id: u64, until: u64, reach: u64, keep: u64) -> (Vec<Aim>, u64) {
+    let out: Vec<Aim> = []
+    let zm = bloodseed.ink.Zoomer.new()
+    let salts = bloodseed.ink.DESERT.salts()
+    let salt0 = salts.0.to_u32()
+    let salt1 = salts.1.to_u32()
+    let layer32 = bloodseed.rng.layer_salt(200).to_u32()
+    let pre: Vec<SweepPlan> = [build_sweep_plan(q) for q in plans]
+    let half0: [u32; 32] = [0; 32]
+    let half1: [u32; 32] = [0; 32]
+    let full0: [u64; 64] = [0; 64]
+    let full1: [u64; 64] = [0; 64]
+    let lows: Vec<u64> = []
+    let places: u64 = 0
+    let least: f64 = 0.0
+    while std.perf.now_ns() < until {
+        let r = scramble(id << 32 | places)
+        places += 1
+        let pick = r % plans.len()
+        let sp = pre[pick]
+        let q = plans[pick]
+        let x = (scramble(r) % (2 * reach)).to_i64() - reach.to_i64() - (sp.nx / 2).to_i64()
+        let z = (scramble(r + 1) % (2 * reach)).to_i64() - reach.to_i64() - (sp.nz / 2).to_i64()
+        lows.clear()
+        strings.find(sp.cells.view_of()[0..sp.first], x, z, mut lows)
+        let hw = 2 * (sp.nx - 1)
+        let hh = 2 * (sp.nz - 1)
+        let x_v = std.simd.u32x16.splat(x.to_u32())
+        let z_v = std.simd.u32x16.splat(z.to_u32())
+        let zero16 = std.simd.u32x16.splat(0u32)
+        let bit24 = std.simd.u32x16.splat(1u32 << 24)
+        for low in lows {
+            let low32 = low.to_u32()
+            let start = step32(start_salt32(low32, layer32), 0)
+            let even = true
+            for c in sp.cells.view_of()[sp.first..sp.cells.len()] {
+                if cell32(start, (c.x + x).to_u32(), (c.z + z).to_u32()) >> 24 & 1 == 1 { even = false; break }
+            }
+            if !even { continue }
+            // An odd cell can never be desert. An even one is with one third.
+            let start_v = std.simd.u32x16.splat(start)
+            let open_cnt: u64 = 0
+            for cg in sp.calm_v {
+                let vx = cg.x + x_v
+                let vz = cg.z + z_v
+                let st = step32x16(step32x16(step32x16(start_v + vx, vz), vx), vz)
+                let ev = std.simd.boolx16.bitmask((st & bit24) == zero16) & cg.mask
+                open_cnt += ev.popcount().to_u64()
+            }
+            let open = open_cnt.to_f64() * 0.58496
+            let rare = std.num.min(0.0, sp.supply - open) * 0.012
+            if rare + 0.6 < least { continue }
+            if !sp.fast {
+                for top in 0..2u64 {
+                    let edges = q.agrees(low | top << 25, x, z, salts, mut zm)
+                    let value = edges + rare
+                    if value > least { out.push(Aim { value, edges, low: low | top << 25, x, z, plan: pick }) }
+                }
+                continue
+            }
+            let need_exact = if least > rare { least - rare } else { 0.0 }
+            zoom1_bits_both(sp.ink_rows, sp.nx, sp.nz, x, z, low32, salt0, mut half0[0..hh], mut half1[0..hh])
+            zoom2_bits_both(half0[0..hh], half1[0..hh], hw, hh, 2 * x, 2 * z, low32, salt1, mut full0[0..sp.fh], mut full1[0..sp.fh])
+            let edges0 = judge_simd_exact(sp, q.shares, full0[0..sp.fh], need_exact)
+            let value0 = edges0 + rare
+            if value0 > least { out.push(Aim { value: value0, edges: edges0, low, x, z, plan: pick }) }
+            let edges1 = judge_simd_exact(sp, q.shares, full1[0..sp.fh], need_exact)
+            let value1 = edges1 + rare
+            if value1 > least { out.push(Aim { value: value1, edges: edges1, low: low | 1u64 << 25, x, z, plan: pick }) }
+        }
+        if out.len() > 4 * keep {
+            best_first(mut out, keep)
+            least = out[out.len() - 1].value
+        }
+    }
+    best_first(mut out, keep)
+    (move out, places)
+}
+
+@derive(Copy)
+priv struct ContCell { x: i64, z: i64, row: u64, bit: u32 }
+
+@derive(Copy)
+priv struct PartRule { lo: u64, hi: u64, w: f32 }
+
+/// Propagates 128-bit dependency masks through one zoom layer.
+priv fn zoom_masks(from_lo: [u64], from_hi: [u64], w: u64, h: u64, codes: [u8]) -> (Vec<u64>, Vec<u64>) {
+    let wide = 2 * (w - 1)
+    let size = wide * 2 * (h - 1)
+    let out_lo: Vec<u64> = Vec.filled(size, 0)
+    let out_hi: Vec<u64> = Vec.filled(size, 0)
+    for j in 0..h - 1 {
+        for i in 0..w - 1 {
+            let i00 = j * w + i
+            let i01 = i00 + 1
+            let i10 = i00 + w
+            let i11 = i10 + 1
+            let (alo, rlo, dlo, clo) = (from_lo[i00], from_lo[i01], from_lo[i10], from_lo[i11])
+            let (ahi, rhi, dhi, chi) = (from_hi[i00], from_hi[i01], from_hi[i10], from_hi[i11])
+            let code = codes[j * (w - 1) + i]
+            let at = 2 * j * wide + 2 * i
+            out_lo[at] = alo
+            out_hi[at] = ahi
+            if (code & 1) != 0 { out_lo[at + wide] = dlo; out_hi[at + wide] = dhi } else { out_lo[at + wide] = alo; out_hi[at + wide] = ahi }
+            if (code & 2) != 0 { out_lo[at + 1] = rlo; out_hi[at + 1] = rhi } else { out_lo[at + 1] = alo; out_hi[at + 1] = ahi }
+            out_lo[at + wide + 1] = alo | rlo | dlo | clo
+            out_hi[at + wide + 1] = ahi | rhi | dhi | chi
+        }
+    }
+    (move out_lo, move out_hi)
+}
+
+/// Collapses quarter-cell weights that share the same 1:256 dependency bitmask into one rule.
+priv fn build_part_rules(weights: [f32], dep_lo: [u64], dep_hi: [u64]) -> (Vec<PartRule>, f32) {
+    let whole: f32 = 1.0e-6
+    let rules: Vec<PartRule> = []
+    for idx in 0..weights.len() {
+        let wt = weights[idx]
+        whole += wt
+        if wt <= 0.0 { continue }
+        let lo = dep_lo[idx]
+        let hi = dep_hi[idx]
+        if (lo | hi) == 0 { continue }
+        let merged = false
+        for r in 0..rules.len() {
+            if rules[r].lo == lo && rules[r].hi == hi {
+                rules[r].w += wt
+                merged = true
+                break
+            }
+        }
+        if !merged { rules.push(PartRule { lo, hi, w: wt }) }
+    }
+    (move rules, whole)
+}
+
+/// Precomputes zoom decision codes for a grid of `w` by `h` cells at (`x`, `z`), given `low`.
+@overflow(wrap)
+priv fn zoom_codes(w: u64, h: u64, x: i64, z: i64, low: u64, salt: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled((w - 1) * (h - 1), 0)
+    let st = bloodseed.rng.start_salt(low, salt)
+    let start = bloodseed.rng.step(st, 0)
+    for j in 0..h - 1 {
+        for i in 0..w - 1 {
+            let s = bloodseed.rng.cell(start, 2 * (x + i.to_i64()), 2 * (z + j.to_i64()))
+            let t = bloodseed.rng.step(s, st)
+            let u = bloodseed.rng.step(t, st)
+            let code = ((s >> 24 & 1) | ((t >> 24 & 1) << 1) | ((u >> 24 & 3) << 2)).to_u8()
+            out[j * (w - 1) + i] = code
+        }
+    }
+    move out
+}
+
+/// Filters `seeds` in 16-wide SIMD using linear windows of even-draw calm cells.
+/// Keeps only seeds with at most 5 desert draws among `even_calm`.
+@overflow(wrap)
+priv fn filter_calm(seeds: [u64], even_calm: [bloodseed.sweep.Cell], mut kept: Vec<u64>) {
+    kept.clear()
+    let m = even_calm.len()
+    if m <= 5 {
+        for s in seeds { kept.push(s) }
+        return
+    }
+    let wins: Vec<bloodseed.solve.Window> = Vec.filled(m, bloodseed.solve.Window { at: 0, by: 0, width: 0 })
+    let zero16 = std.simd.u32x16.splat(0u32)
+    let one16 = std.simd.u32x16.splat(1u32)
+    let five16 = std.simd.u32x16.splat(5u32)
+    let n = seeds.len()
+    let pos: u64 = 0
+    while pos < n {
+        let low32 = seeds[pos] & 0xFFFF_FFFFu64
+        let run_end = pos + 1
+        while run_end < n && (seeds[run_end] & 0xFFFF_FFFFu64) == low32 { run_end += 1 }
+        for k in 0..m {
+            let c = even_calm[k]
+            wins[k] = bloodseed.solve.window(low32, bloodseed.solve.Draw { salt: 200, x: c.x, z: c.z, n: 6, want: 0 })
+        }
+        let p = pos
+        while p < run_end {
+            let rem = std.num.min(16u64, run_end - p)
+            let hs: [u32; 16] = [0; 16]
+            for i in 0..rem { hs[i] = (seeds[p + i] >> 32).to_u32() }
+            let vh = std.simd.u32x16.from_array(hs)
+            let spots = zero16
+            let mask: u32 = if rem == 16 { 0xFFFFu32 } else { (1u32 << rem.to_u32()) - 1 }
+            let alive = mask
+            for k in 0..m {
+                let wk = wins[k]
+                let hit = (std.simd.u32x16.splat(wk.at) + vh * std.simd.u32x16.splat(wk.by)) <= std.simd.u32x16.splat(wk.width)
+                spots = std.simd.u32x16.select(hit, spots + one16, spots)
+                if k >= 5 {
+                    alive = std.simd.boolx16.bitmask(spots <= five16) & mask
+                    if alive == 0 { break }
+                }
+            }
+            while alive != 0 {
+                let lane = alive.trailing_zeros().to_u64()
+                alive &= alive - 1
+                kept.push(seeds[p + lane])
+            }
+            p += 16
+        }
+        pos = run_end
+    }
+}
+
+/// Packs `grid.cells` (`w` stride, offset by 8, 8) `== DESERT` into `fh` bitmask rows `full_rows`.
+@inline(always) @overflow(wrap)
+priv fn pack_desert_rows(cells: [u16], fw: u64, fh: u64, w: u64, mut full_rows: [u64]) {
+    let desert16 = std.simd.u16x16.splat(bloodseed.gen.DESERT)
+    let fw_mask = if fw == 64 { std.u64.MAX } else { (1u64 << fw) - 1 }
+    let chunks = (fw + 15) / 16
+    for j in 0..fh {
+        let base = (j + 8) * w + 8
+        let row: u64 = 0
+        for c in 0..chunks {
+            let v = std.simd.u16x16.load_slice(cells, base + 16 * c)
+            row |= std.simd.boolx16.bitmask(v == desert16).to_u64() << (16 * c)
+        }
+        full_rows[j] = row & fw_mask
+    }
+}
+
+/// All seeds of one aim that look right on the real map, best first, at most two.
+pub fn solve(a: Aim, q: bloodseed.ink.Plan, p: bloodseed.picture.Picture, colours: [bloodseed.match.Lab], v: bloodseed.version.Version) -> Vec<Hit> {
+    let draws: Vec<bloodseed.solve.Draw> = []
+    let calm: Vec<bloodseed.sweep.Cell> = []
+    for j in 1..q.nz - 1 { for i in 1..q.nx - 1 {
+        let (x, z) = (a.x + i.to_i64(), a.z + j.to_i64())
+        if q.ink[j * q.nx + i] == 1 { draws.push(bloodseed.solve.Draw { salt: 200, x, z, n: 6 }) } else { calm.push(.{ x, z }) }
+    } }
+    let layer = bloodseed.rng.layer_salt(200)
+    let b_low = bloodseed.rng.step(bloodseed.rng.start_salt(a.low, layer), 0)
+    let even_calm: Vec<bloodseed.sweep.Cell> = []
+    for c in calm {
+        if bloodseed.rng.cell(b_low, c.x, c.z) >> 24 & 1 == 0 { even_calm.push(c) }
+    }
+    let solver = bloodseed.solve.Solver.new(move draws)
+    let out: Vec<Hit> = []
+    let Result.Ok(g) = try bloodseed.gen.Generator.new(v, "zoom:64") else { return out }
+    let grid = bloodseed.gen.Grid {}
+    let seeds: Vec<u64> = []
+    let (fw, fh) = (4 * q.nx - 6, 4 * q.nz - 6)
+    let sp = build_sweep_plan(q)
+    let use_simd_judge = sp.fast && fh <= 64
+    let full: Vec<u8> = Vec.filled(if use_simd_judge { 0 } else { fw * fh }, 0)
+    let full_rows: [u64; 64] = [0; 64]
+    let guess = bloodseed.match.Fit { ..q.box }
+    guess.x += 8.0
+    guess.z += 8.0
+    let (w, h) = (fw + 16, fh + 16)
+    let target = bloodseed.match.Mask.new(w, h, p, guess.x, guess.z, guess.w, guess.h)
+    let thresh = 0.5 * a.edges
+    let cur_thresh = thresh
+
+    // Fast land and 1:256 bitmask upper-bound prefilter for 1.0 to 1.6.
+    let cx = std.i64.div_floor(a.x, 16)
+    let cz = std.i64.div_floor(a.z, 16)
+    let cw = (std.i64.div_floor(a.x + q.nx.to_i64() - 1, 16) - cx + 1).to_u64()
+    let ch = (std.i64.div_floor(a.z + q.nz.to_i64() - 1, 16) - cz + 1).to_u64()
+    let use_land = (v is .V1_0 | .V1_2 | .V1_3) && thresh > 0.0 && cw <= bloodseed.land.MAX_WIDTH && ch <= bloodseed.land.MAX_HEIGHT && q.nx * q.nz <= 128
+    let land = bloodseed.land.Land.new(cx, cz, if use_land { cw } else { 1 }, if use_land { ch } else { 1 })
+    let cont_layer = bloodseed.rng.layer_salt(1)
+    let cont_cells: Vec<ContCell> = []
+    let origin_rows: Vec<u32> = Vec.filled(if use_land { ch + 3 } else { 4 }, 0)
+    let has_origin = false
+    let even_lo: u64 = 0
+    let even_hi: u64 = 0
+    let part_rules: Vec<Vec<PartRule>> = []
+    let part_whole: Vec<f32> = []
+    let part_need: Vec<f32> = []
+    let lx0 = (a.x - cx * 16).to_u64()
+    let lz0 = (a.z - cz * 16).to_u64()
+    if use_land {
+        let cont_low = bloodseed.rng.step(bloodseed.rng.start_salt(a.low, cont_layer), 0)
+        for r in 0..ch + 3 {
+            let z = cz - 1 + r.to_i64()
+            for b in 0..cw + 3 {
+                let x = cx - 1 + b.to_i64()
+                let bit = 1u32 << b.to_u32()
+                if x == 0 && z == 0 {
+                    origin_rows[r] |= bit
+                    has_origin = true
+                } else if bloodseed.rng.cell(cont_low, x, z) >> 24 & 1 == 0 {
+                    cont_cells.push(ContCell { x, z, row: r, bit })
+                }
+            }
+        }
+        let n256 = q.nx * q.nz
+        let base_lo: Vec<u64> = Vec.filled(n256, 0)
+        let base_hi: Vec<u64> = Vec.filled(n256, 0)
+        for j in 0..q.nz {
+            for i in 0..q.nx {
+                let idx = j * q.nx + i
+                let is_even = if v == .V1_0 { bloodseed.rng.cell(b_low, a.x + i.to_i64(), a.z + j.to_i64()) >> 24 & 1 == 0 } else { true }
+                if is_even {
+                    if idx < 64 {
+                        let bit = 1u64 << idx
+                        base_lo[idx] = bit
+                        even_lo |= bit
+                    } else {
+                        let bit = 1u64 << (idx - 64)
+                        base_hi[idx] = bit
+                        even_hi |= bit
+                    }
+                }
+            }
+        }
+        if q.parts.len() > 1 {
+            let salts = bloodseed.ink.DESERT.salts()
+            let zc1 = zoom_codes(q.nx, q.nz, a.x, a.z, a.low, salts.0)
+            let zc2 = zoom_codes(2 * (q.nx - 1), 2 * (q.nz - 1), 2 * a.x, 2 * a.z, a.low, salts.1)
+            let (h_lo, h_hi) = zoom_masks(base_lo, base_hi, q.nx, q.nz, zc1)
+            let (f_lo, f_hi) = zoom_masks(h_lo, h_hi, 2 * (q.nx - 1), 2 * (q.nz - 1), zc2)
+            let factor = (thresh / 1.0002).to_f32()
+            for k in 0..q.parts.len() - 1 {
+                let (rules_k, whole) = build_part_rules(q.parts[k], f_lo, f_hi)
+                part_rules.push(move rules_k)
+                part_whole.push(whole)
+                part_need.push(factor * whole)
+            }
+        }
+    }
+    let rows: Vec<u32> = Vec.filled(origin_rows.len(), 0)
+    let land_h = ch * 16
+
+    solver.run_low(a.low, mut seeds)
+    let kept: Vec<u64> = []
+    filter_calm(seeds, even_calm, mut kept)
+    {
+        for seed in kept {
+            if use_land {
+                for r in 0..rows.len() { rows[r] = origin_rows[r] }
+                let any_cont = has_origin
+                let cstart = bloodseed.rng.step(bloodseed.rng.start_salt(seed, cont_layer), 0)
+                for cc in cont_cells {
+                    if bloodseed.rng.draw(bloodseed.rng.cell(cstart, cc.x, cc.z), 10) == 0 {
+                        rows[cc.row] |= cc.bit
+                        any_cont = true
+                    }
+                }
+                if !any_cont { continue }
+                land.start(seed)
+                land.set_continents(rows)
+                let _ = land.to_2048()
+                let _ = land.to_1024()
+                let _ = land.to_512()
+                let mask = land.to_256()
+                let can_lo: u64 = 0
+                let can_hi: u64 = 0
+                let row_mask = (1u64 << q.nx) - 1
+                let w0 = lx0 / 64
+                let sh = lx0 % 64
+                for j in 0..q.nz {
+                    let lz = lz0 + j
+                    let word = mask[w0 * land_h + lz] >> sh
+                    if sh + q.nx > 64 { word |= mask[(w0 + 1) * land_h + lz] << (64 - sh) }
+                    let bits = word & row_mask
+                    let pos = j * q.nx
+                    if pos < 64 {
+                        can_lo |= bits << pos
+                        if pos + q.nx > 64 { can_hi |= bits >> (64 - pos) }
+                    } else {
+                        can_hi |= bits << (pos - 64)
+                    }
+                }
+                can_lo &= even_lo
+                can_hi &= even_hi
+                if (can_lo | can_hi) == 0 { continue }
+                if part_rules.len() > 0 {
+                    let possible = true
+                    for k in 0..part_rules.len() {
+                        let here: f32 = 0.0
+                        for pr in part_rules[k] {
+                            if ((can_lo & pr.lo) | (can_hi & pr.hi)) != 0 { here += pr.w }
+                        }
+                        if here < part_need[k] { possible = false; break }
+                    }
+                    if !possible { continue }
+                }
+            }
+            g.fill(seed, 4 * a.x - 8, 4 * a.z - 8, w, h, mut grid)
+            let shape = if use_simd_judge {
+                pack_desert_rows(grid.cells, fw, fh, w, mut full_rows[0..fh])
+                judge_simd_exact(sp, q.shares, full_rows[0..fh], cur_thresh)
+            } else {
+                for j in 0..fh { for i in 0..fw { full[j * fw + i] = if grid.cells[(j + 8) * w + i + 8] == bloodseed.gen.DESERT { 1 } else { 0 } } }
+                q.judge(full)
+            }
+            if shape < cur_thresh { continue }
+            let f = target.score(grid.cells, w, 0, 0, colours)
+            f.x += (4 * a.x - 8).to_f64()
+            f.z += (4 * a.z - 8).to_f64()
+            let hit = Hit { rank: shape * std.f64.sqrt(f.share), shape, seed, fit: f }
+            if out.len() < 2 {
+                out.push(hit)
+                if out.len() == 2 && out[1].rank > out[0].rank {
+                    let tmp = out[0]
+                    out[0] = out[1]
+                    out[1] = tmp
+                }
+            } else if hit.rank > out[1].rank {
+                if hit.rank > out[0].rank {
+                    out[1] = out[0]
+                    out[0] = hit
+                } else {
+                    out[1] = hit
+                }
+            }
+            if out.len() == 2 {
+                let cut = out[1].rank * (1.0 - 1.0e-12)
+                if cut > cur_thresh {
+                    cur_thresh = cut
+                    let factor = (cur_thresh / 1.0002).to_f32()
+                    for k in 0..part_need.len() { part_need[k] = factor * part_whole[k] }
+                }
+            }
+        }
+    }
+    move out
+}

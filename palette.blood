@@ -1,0 +1,50 @@
+/// Colours for maps and for contrast.
+namespace bloodseed.palette
+
+@derive(Copy)
+struct Mix { id: u16, grass: u32, leaves: u32, sand: u32, stone: u32, snow: u32, water: u32 }
+
+/// What covers a biome seen from above, in percent. Estimates, good enough to judge contrast.
+const COVER: [Mix; 14] = [
+    Mix { id: 1, grass: 97, leaves: 3, sand: 0, stone: 0, snow: 0, water: 0 }
+    Mix { id: 2, grass: 0, leaves: 0, sand: 100, stone: 0, snow: 0, water: 0 }
+    Mix { id: 3, grass: 75, leaves: 5, sand: 0, stone: 20, snow: 0, water: 0 }
+    Mix { id: 4, grass: 30, leaves: 70, sand: 0, stone: 0, snow: 0, water: 0 }
+    Mix { id: 5, grass: 0, leaves: 35, sand: 0, stone: 0, snow: 65, water: 0 }
+    Mix { id: 6, grass: 60, leaves: 20, sand: 0, stone: 0, snow: 0, water: 20 }
+    Mix { id: 10, grass: 0, leaves: 0, sand: 0, stone: 0, snow: 100, water: 0 }
+    Mix { id: 11, grass: 0, leaves: 0, sand: 0, stone: 0, snow: 100, water: 0 }
+    Mix { id: 12, grass: 0, leaves: 2, sand: 0, stone: 0, snow: 98, water: 0 }
+    Mix { id: 16, grass: 0, leaves: 0, sand: 100, stone: 0, snow: 0, water: 0 }
+    Mix { id: 21, grass: 10, leaves: 90, sand: 0, stone: 0, snow: 0, water: 0 }
+    Mix { id: 25, grass: 0, leaves: 0, sand: 0, stone: 100, snow: 0, water: 0 }
+    Mix { id: 26, grass: 0, leaves: 0, sand: 0, stone: 0, snow: 100, water: 0 }
+    Mix { id: 30, grass: 0, leaves: 35, sand: 0, stone: 0, snow: 65, water: 0 }
+]
+
+/// The average colour of a biome from above, mixed from the colours of the game's own maps, as
+/// 0xRRGGBB. Hills and rare forms look like the biome they belong to, all other biomes without an
+/// estimate keep their atlas colour.
+pub fn seen(id: u16) -> u32 {
+    // Mycelium is on no map of the old versions. This is its texture on average.
+    if id == 14 || id == 15 { return 0x6f6265 }
+    let like = Option.Some(id)
+    while like is .Some(at) {
+        for m in COVER { if m.id == at { return m.colour() } }
+        if bloodseed.fine.is_water(at) { return WATER }
+        like = bloodseed.fine.belongs_to(at)
+    }
+    bloodseed.gen.biome_colour(id)
+}
+
+const WATER: u32 = 0x4040ff
+
+fn Mix.colour(m: Mix) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let sum: u32 = 0
+        for (c, n) in [(0x7fb238u32, m.grass), (0x007c00, m.leaves), (0xf7e9a3, m.sand), (0x707070, m.stone), (0xffffff, m.snow), (WATER, m.water)] { sum += (c >> shift & 255) * n }
+        out = out << 8 | sum / 100
+    }
+    out
+}

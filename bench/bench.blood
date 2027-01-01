@@ -1,0 +1,259 @@
+/// Times bloodseed on the questions of README.md, in the same form as bench.c: bench QUESTION THREADS [NAME OF THE BUILD].
+namespace bench
+
+const CELLS: [(i64, i64); 8] = [(-3, -2), (-3, -1), (-2, 1), (1, -2), (2, -2), (3, -2), (1, 1), (4, 1)]
+/// The highest seed that bench.c checks behind one low part of 25 bits, in the continents question.
+const CHECK: u64 = 1 << 53
+const SHROOM: bloodseed.solve.Draw = bloodseed.solve.Draw { salt: 5, x: 10, z: -5, n: 100 }
+/// Seeds of the maps, and how many of them are compared with the other tools.
+const N: u64 = 2000
+const CHECKED: u64 = 200
+
+fn say(q: str, threads: u64, rate: f64, unit: str, check: str) needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let a = std.os.args()
+    let build = if a.len() == 3 { ", ${a[2]}" } else { "" }
+    std.sys.Stdio.write_out("$q\tbloodseed$build\t$threads\t$rate\t$unit\t$check\n")?
+}
+
+/// Sixteen hex digits.
+fn hex(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let text = ""
+    for k in 0..16u64 { let d = v >> (60 - 4 * k) & 15; text.push(digits[d..d + 1]) }
+    text
+}
+
+fn seconds(since: u64) -> f64 { (std.perf.now_ns() - since).to_f64() / 1.0e9 }
+
+@overflow(wrap)
+fn seeds() -> Vec<u64> {
+    let s: u64 = 1
+    let all: Vec<u64> = []
+    for _ in 0..N {
+        s = s * bloodseed.rng.A + bloodseed.rng.B
+        all.push(s)
+    }
+    all
+}
+
+@overflow(wrap)
+fn total(parts: Vec<u64>) -> u64 {
+    let t: u64 = 0
+    for p in parts { t = t + p }
+    t
+}
+
+@overflow(wrap)
+fn map_hash(cells: Vec<u16>) -> u64 {
+    let a: u64 = 0
+    for c in cells { a = a * 31 + c.to_u64() }
+    a
+}
+
+@overflow(wrap)
+fn mask_hash(mask: [u64]) -> u64 {
+    let a: u64 = 0
+    for word in mask { a = (a ^ word) * 0x100_0000_01b3 }
+    a
+}
+
+/// Biome maps of 160 x 80 cells. Every thread takes every `threads`-th seed.
+fn maps(q: str, game: str, threads: u64, times: u64) needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, bloodseed.version.UnknownVersion, bloodseed.version.UnknownLayer } {
+    let v = bloodseed.version.Version.parse(game)?
+    v.find_layer("biome:256")?
+    let all = seeds()
+    let check = std.tasks.for_n_bounded(threads, threads) { k => fill(v, all, k, threads, CHECKED, true) }
+    let start = std.perf.now_ns()
+    let touch = std.tasks.for_n_bounded(threads, threads) { k => fill(v, all, k, threads, N * times, false) }
+    let took = seconds(start)
+    if total(touch) == 1 { std.sys.Stdio.eprintln("") }
+    say(q, threads, (N * times).to_f64() / took, "maps", hex(total(check)))?
+}
+
+@overflow(wrap)
+fn fill(v: bloodseed.version.Version, all: Vec<u64>, from: u64, by: u64, n: u64, check: bool) -> u64 {
+    let g = bloodseed.gen.Generator.new(v, "biome:256") catch { bloodseed.version.UnknownLayer { .. } => return 0 }
+    let grid = bloodseed.gen.Grid {}
+    let sum: u64 = 0
+    let i = from
+    while i < n {
+        g.fill(all[i % N], -80, -40, 160, 80, mut grid)
+        sum = sum + if check { map_hash(grid.cells) } else { grid.cells[i % grid.cells.len()].to_u64() }
+        i += by
+    }
+    sum
+}
+
+/// The same down to 1:4, with hills, rivers and beaches.
+fn fine(q: str, game: str, threads: u64) needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, bloodseed.version.UnknownVersion, bloodseed.version.UnknownLayer } {
+    let v = bloodseed.fine.Release.parse(game)?
+    v.scale("full:4")?
+    let all = seeds()
+    let check = std.tasks.for_n_bounded(threads, threads) { k => fill_fine(v, all, k, threads, CHECKED, true) }
+    let start = std.perf.now_ns()
+    let n = N * 20 * threads
+    let touch = std.tasks.for_n_bounded(threads, threads) { k => fill_fine(v, all, k, threads, n, false) }
+    let took = seconds(start)
+    if total(touch) == 1 { std.sys.Stdio.eprintln("") }
+    say(q, threads, n.to_f64() / took, "maps", hex(total(check)))?
+}
+
+@overflow(wrap)
+fn fill_fine(v: bloodseed.fine.Release, all: Vec<u64>, from: u64, by: u64, n: u64, check: bool) -> u64 {
+    let m = bloodseed.fine.Maker.new(v, "full:4") catch { bloodseed.version.UnknownLayer { .. } => return 0 }
+    let grid = bloodseed.gen.Grid {}
+    let sum: u64 = 0
+    let i = from
+    while i < n {
+        m.fill(all[i % N], -80, -40, 160, 80, mut grid)
+        sum = sum + if check { map_hash(grid.cells) } else { grid.cells[i % grid.cells.len()].to_u64() }
+        i += by
+    }
+    sum
+}
+
+fn land(threads: u64) needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let all = seeds()
+    let times: u64 = 100 * threads
+    let check = std.tasks.for_n_bounded(threads, threads) { k => coasts(all, k, threads, CHECKED, true) }
+    let start = std.perf.now_ns()
+    let touch = std.tasks.for_n_bounded(threads, threads) { k => coasts(all, k, threads, N * times, false) }
+    let took = seconds(start)
+    if total(touch) == 1 { std.sys.Stdio.eprintln("") }
+    say("land", threads, (N * times).to_f64() / took, "maps", hex(total(check)))?
+}
+
+@overflow(wrap)
+fn coasts(all: Vec<u64>, from: u64, by: u64, n: u64, check: bool) -> u64 {
+    let l = bloodseed.land.Land.new(-5, -3, 10, 6)
+    let sum: u64 = 0
+    let i = from
+    while i < n {
+        l.start(all[i % N])
+        l.continents()
+        l.to_2048()
+        l.to_1024()
+        l.to_512()
+        let mask = l.to_256()
+        sum = sum + if check { mask_hash(mask) } else { mask[i % mask.len()] }
+        i += by
+    }
+    sum
+}
+
+/// All seeds with eight given continent cells of land.
+fn continents(threads: u64) needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let draws = [bloodseed.solve.Draw { salt: 1, x: c.0, z: c.1, n: 10 } for c in CELLS]
+    // The check: the first low part of 25 bits that fits, and the seeds below 2^53 behind it.
+    let low: u64 = 0
+    while !low_part_fits(low, draws) { low += 1 }
+    let s = bloodseed.solve.Solver.new(draws.clone())
+    let out: Vec<u64> = []
+    for h in 0..2u64 { s.run_low(low | (h << 25), mut out) }
+    let hits = [x for x in out if x < CHECK]
+    // The timing: parts spread evenly over all 2^24, each a set of 2^40 seeds.
+    let parts: u64 = 65536 * threads
+    let start = std.perf.now_ns()
+    let found = std.tasks.for_n_bounded(threads, threads) { k => solve(draws, k, threads, parts) }
+    let took = seconds(start)
+    say("continents", threads, parts.to_f64() * 1099511627776.0 / took, "seeds", "low part 1: ${hits.len()} seeds, sum ${hex(total(hits))}")?
+    std.sys.Stdio.eprintln("parts $parts in $took s, found ${total(found)}, expected ${parts.to_f64() * 549755813888.0 / 1.0e8}")
+}
+
+/// The same question for all 2^64 seeds. Every even seed is listed and stands for its odd twin too.
+fn every_continent(threads: u64) needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let draws = [bloodseed.solve.Draw { salt: 1, x: c.0, z: c.1, n: 10 } for c in CELLS]
+    let start = std.perf.now_ns()
+    let found = std.tasks.for_n_bounded(threads, threads) { k => solve(draws, k, threads, bloodseed.solve.PARTS) }
+    say("continents-all", threads, 2.0 * total(found).to_f64() / seconds(start), "hits", "all: ${2 * total(found)} seeds")?
+}
+
+fn low_part_fits(low: u64, draws: Vec<bloodseed.solve.Draw>) -> bool {
+    for d in draws { if !bloodseed.solve.low_fits(low, d) { return false } }
+    true
+}
+
+fn solve(draws: Vec<bloodseed.solve.Draw>, from: u64, by: u64, parts: u64) -> u64 {
+    let s = bloodseed.solve.Solver.new(draws.clone())
+    let out: Vec<u64> = []
+    let n: u64 = 0
+    let i = from
+    while i < parts {
+        let part = i * 0x9e3779b1 % bloodseed.solve.PARTS
+        s.run(part, part + 1, mut out)
+        n += out.len()
+        out.clear()
+        i += by
+    }
+    n
+}
+
+/// Seeds with a mushroom island at one cell: lists the seeds with the right draw, then looks at the map of each.
+fn mushroom(threads: u64) needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, bloodseed.version.UnknownVersion } {
+    let v = bloodseed.version.Version.parse("1.12.2")?
+    let low: u64 = 0
+    while !bloodseed.solve.low_fits(low, SHROOM) { low += 1 }
+    // The check: the seeds below 2^44 behind the first low part of 26 bits that fits.
+    let g = bloodseed.gen.Generator.new(v, "biome:256") catch { bloodseed.version.UnknownLayer { .. } => return }
+    let grid = bloodseed.gen.Grid {}
+    let hits: Vec<u64> = []
+    for h in 0..64u64 {
+        let l = low | (h << 26)
+        let w = bloodseed.solve.window(l, SHROOM)
+        let back = bloodseed.solve.inverse(w.by)
+        for p in 0..=w.width {
+            let seed = place(l, w, back, p)
+            if seed < 1 << 44 && is_shroom(mut g, mut grid, seed) { hits.push(seed) }
+        }
+    }
+    let each: u64 = 1024000
+    let start = std.perf.now_ns()
+    let found = std.tasks.for_n_bounded(threads, threads) { k => islands(v, k, each) }
+    let took = seconds(start)
+    say("mushroom", threads, total(found).to_f64() / took, "hits", "low part 1: ${hits.len()} seeds, sum ${hex(total(hits))}")?
+}
+
+/// The `p`-th seed of a window. `back` is the inverse of the window's step.
+@inline(always) @overflow(wrap)
+fn place(low: u64, w: bloodseed.solve.Window, back: u32, p: u32) -> u64 { low | ((p - w.at) * back).to_u64() << 32 }
+
+fn is_shroom(mut g: bloodseed.gen.Generator, mut grid: bloodseed.gen.Grid, seed: u64) -> bool {
+    g.fill(seed, SHROOM.x, SHROOM.z, 1, 1, mut grid)
+    grid.cells[0] == bloodseed.gen.MUSHROOM_FIELDS
+}
+
+/// How many candidates have the island depends on the low 26 bits of the seed, so 256 lower halves take turns.
+@overflow(wrap)
+fn islands(v: bloodseed.version.Version, k: u64, n: u64) -> u64 {
+    let g = bloodseed.gen.Generator.new(v, "biome:256") catch { bloodseed.version.UnknownLayer { .. } => return 0 }
+    let grid = bloodseed.gen.Grid {}
+    let found: u64 = 0
+    for turn in 0..256u64 {
+        let low = (k * 256 + turn + 1) * 0x9e3779b1 & 0xffffffff
+        while !bloodseed.solve.low_fits(low, SHROOM) { low = (low + 1) & 0xffffffff }
+        let w = bloodseed.solve.window(low, SHROOM)
+        let back = bloodseed.solve.inverse(w.by)
+        for p in 0..n / 256 { if is_shroom(mut g, mut grid, place(low, w, back, p.to_u32())) { found += 1 } }
+    }
+    found
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, bloodseed.version.UnknownVersion, bloodseed.version.UnknownLayer } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let a = std.os.args()
+        let threads = if a.len() is 2 | 3 { std.num.parse_u64(a[1]) ?? 0 } else { 0 }
+        if threads == 0 { std.sys.Stdio.eprintln("usage: bench map-1.6|map-1.12|fine-1.6|fine-1.12|land|continents|continents-all|mushroom THREADS [BUILD]"); return 2 }
+        match a[0] {
+            "map-1.6" => maps(a[0], "1.6.4", threads, 40 * threads)?
+            "map-1.12" => maps(a[0], "1.12.2", threads, 40 * threads)?
+            "fine-1.6" => fine(a[0], "1.6.4", threads)?
+            "fine-1.12" => fine(a[0], "1.12.2", threads)?
+            "land" => land(threads)?
+            "continents" => continents(threads)?
+            "continents-all" => every_continent(threads)?
+            "mushroom" => mushroom(threads)?
+            _ => { std.sys.Stdio.eprintln("unknown question ${a[0]}"); return 2 }
+        }
+        0
+    }
+}

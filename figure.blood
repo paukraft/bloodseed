@@ -1,0 +1,220 @@
+/// What the land of a world is compared with: Earth, or the outline in any picture.
+///
+/// A figure is a black and white map, twice as wide as high. `earth.Placement` says where it lies in a world.
+namespace bloodseed.figure
+
+pub const COLUMNS: u64 = 720
+pub const ROWS: u64 = 360
+/// The figure of a picture fits into so many of them, which leaves sea on all sides.
+const WIDEST: f64 = 640.0
+const HIGHEST: f64 = 280.0
+/// Columns of sea beside it that have to stay free.
+const SHORE: u64 = 40
+/// What land counts further away. It is in sight, but not at the coast.
+const FAR: f64 = 0.5
+/// Cells of the care, in columns and rows.
+const COARSE: u64 = 5
+/// Sea closer than this to two pieces is the gap between them, and land there counts so many times.
+const GAP: f64 = 36.0
+const BRIDGE: f64 = 8.0
+
+pub struct Figure {
+    /// One bit per cell, the lowest bit first.
+    rows: Vec<[u64; 12]>
+    /// How much more land counts that is missing here, in cells of `COARSE`. Earth has its own, see `parts.care`.
+    care: Vec<f64>
+    /// What land counts that should not be here, in the same cells.
+    sea: Vec<f64>
+    /// The pieces of the figure, when it has several. They have to stay apart.
+    pub pieces: Vec<Vec<[u64; 12]>>
+    /// The part of the map that counts, from west to east.
+    pub left: f64
+    pub right: f64
+    /// Whether rows count with their surface on a globe.
+    pub globe: bool
+    /// How much worse land outside is than land that is missing, and a hole than the same gaps spread out.
+    pub outside: u64
+    pub hole: f64
+    /// The score that the sums of the search aim at, the land of map or figure as a part of the whole at that
+    /// score, and the score that decides which places are worth their time.
+    pub aim: f64
+    pub either: f64
+    pub goal: f64
+}
+
+/// Earth's land.
+pub fn earth() -> Figure {
+    Figure { rows: [r for r in bloodseed.earth.MASK], care: [], sea: [], pieces: [], left: 0.0, right: 1.0, globe: true, outside: 1, hole: 0.0, aim: 0.5, either: 0.4, goal: 0.54 }
+}
+
+/// The figure of a picture, in the middle and as large as it fits.
+pub fn of(p: bloodseed.picture.Picture) -> Figure {
+    let (w, h) = (p.w.to_f64(), p.h.to_f64())
+    let size = std.num.min(WIDEST / w, HIGHEST / h)
+    let (x0, y0) = ((COLUMNS.to_f64() - w * size) / 2.0, (ROWS.to_f64() - h * size) / 2.0)
+    // Land above and left of every corner.
+    let sum: Vec<u32> = Vec.filled((COLUMNS + 1) * (ROWS + 1), 0)
+    let (first, last): (u64, u64) = (COLUMNS, 0)
+    let rows = drawn(p, size, x0, y0)
+    for y in 0..ROWS {
+        for x in 0..COLUMNS {
+            let land = has(rows, x, y)
+            if land {
+                first = std.num.min(first, x)
+                last = std.num.max(last, x)
+            }
+            let at = (y + 1) * (COLUMNS + 1) + x + 1
+            sum[at] = sum[at - 1] + sum[at - COLUMNS - 1] - sum[at - COLUMNS - 2] + (if land { 1 } else { 0 })
+        }
+    }
+    let care: Vec<f64> = []
+    let near: u64 = 32
+    for j in 0..ROWS / COARSE {
+        for i in 0..COLUMNS / COARSE {
+            let (x, y) = (i * COARSE + COARSE / 2, j * COARSE + COARSE / 2)
+            let (a, b) = (x.saturating_sub(near), y.saturating_sub(near))
+            let (c, d) = (std.num.min(COLUMNS, x + near), std.num.min(ROWS, y + near))
+            let n = COLUMNS + 1
+            let land = sum[d * n + c].to_f64() + sum[b * n + a].to_f64() - sum[b * n + c].to_f64() - sum[d * n + a].to_f64()
+            // Where less than half of the neighbourhood is land, the figure is narrow. That gives it its shape.
+            care.push(std.num.clamp(1.0 + 5.0 * (0.5 - land / (4 * near * near).to_f64()), 1.0, 2.8))
+        }
+    }
+    let pieces = [drawn(q, size, x0, y0) for q in p.parts()]
+    if pieces.len() < 2 { pieces.clear() }
+    let sea: Vec<f64> = []
+    for j in 0..ROWS / COARSE {
+        for i in 0..COLUMNS / COARSE {
+            let beside: u64 = 0
+            for q in pieces { if near_to(q, i * COARSE + COARSE / 2, j * COARSE + COARSE / 2) { beside += 1 } }
+            let middle = i * COARSE + COARSE / 2
+            let far = middle + SHORE < first || middle > last + SHORE
+            sea.push(if beside > 1 { BRIDGE } else if far { FAR } else { 2.0 })
+        }
+    }
+    let part = sum[sum.len() - 1].to_f64() / (COLUMNS * ROWS).to_f64()
+    let f = Figure {
+        rows, care, sea, pieces, globe: false, outside: 2, hole: 2.5, aim: 0.8, either: 1.35 * part, goal: 0.76
+        left: first.saturating_sub(SHORE).to_f64() / COLUMNS.to_f64()
+        right: std.num.min(COLUMNS, last + SHORE).to_f64() / COLUMNS.to_f64()
+    }
+    f.aim = 0.95 * f.reachable()
+    f.goal = f.aim - 0.04
+    f
+}
+
+/// The picture on the map, where its corner is at (`x0`, `y0`) and one pixel `size` wide.
+fn drawn(p: bloodseed.picture.Picture, size: f64, x0: f64, y0: f64) -> Vec<[u64; 12]> {
+    let (w, h) = (p.w.to_f64() * size, p.h.to_f64() * size)
+    let rows: Vec<[u64; 12]> = Vec.filled(ROWS, [0; 12])
+    for y in 0..ROWS {
+        for x in 0..COLUMNS {
+            let (l, t) = ((x.to_f64() - x0) / w, (y.to_f64() - y0) / h)
+            let (r, b) = (l + 1.0 / w, t + 1.0 / h)
+            if r > 0.0 && b > 0.0 && l < 1.0 && t < 1.0 && p.share(l, t, r, b) >= 0.5 { rows[y][x >> 6] |= 1 << (x & 63) }
+        }
+    }
+    move rows
+}
+
+fn has(rows: [[u64; 12]], x: u64, y: u64) -> bool { rows[y][x >> 6] >> (x & 63) & 1 == 1 }
+
+/// Whether a piece has land within `GAP` of a place.
+fn near_to(rows: [[u64; 12]], x: u64, y: u64) -> bool {
+    let n = GAP.to_u64()
+    for b in y.saturating_sub(n)..std.num.min(ROWS, y + n + 1) {
+        for a in x.saturating_sub(n)..std.num.min(COLUMNS, x + n + 1) {
+            let (dx, dy) = (a.to_f64() - x.to_f64(), b.to_f64() - y.to_f64())
+            if has(rows, a, b) && dx * dx + dy * dy <= GAP * GAP { return true }
+        }
+    }
+    false
+}
+
+/// What a cell counts when it is land of the figure and missing, and when it is land but should not. Both
+/// coordinates run from 0 to 1.
+pub fn Figure.weighs(f: Figure, across: f64, down: f64) -> (f64, f64) {
+    if f.globe {
+        let care = bloodseed.parts.care(across * 360.0 - 180.0, 90.0 - down * 180.0)
+        return (care, care)
+    }
+    let (w, h) = (COLUMNS / COARSE, ROWS / COARSE)
+    let i = std.num.min(w - 1, (std.num.max(0.0, across) * w.to_f64()).to_u64())
+    let j = std.num.min(h - 1, (std.num.max(0.0, down) * h.to_f64()).to_u64())
+    (f.care[j * w + i], f.sea[j * w + i])
+}
+
+/// The share of every grid cell that is land on the placed map, row by row. Nothing outside of the
+/// map is land.
+pub fn Figure.land_share(f: Figure, p: bloodseed.earth.Placement, g: bloodseed.earth.Grid) -> Vec<f64> { share_of(f.rows, p, g) }
+
+/// The same for one of the `pieces`.
+pub fn share_of(rows: [[u64; 12]], p: bloodseed.earth.Placement, g: bloodseed.earth.Grid) -> Vec<f64> {
+    let per_block = COLUMNS.to_f64() / (p.scale * bloodseed.earth.CONTINENT)
+    let share: Vec<f64> = Vec.filled(g.width * g.height, 0.0)
+    let west: Vec<f64> = Vec.filled(g.width + 1, 0.0)
+    for r in 0..ROWS {
+        // land west of every column border in this row
+        for i in 0..=g.width { west[i] = land_west(rows[r], (g.x - p.x + i.to_i64() * g.side).to_f64() * per_block) }
+        let first = r.to_f64()
+        for j in 0..g.height {
+            let top = (g.z - p.z + j.to_i64() * g.side).to_f64() * per_block
+            let high = std.num.min(top + g.side.to_f64() * per_block, first + 1.0) - std.num.max(top, first)
+            if high > 0.0 {
+                for i in 0..g.width { share[j * g.width + i] += high * (west[i + 1] - west[i]) }
+            }
+        }
+    }
+    let cell = g.side.to_f64() * per_block
+    for i in 0..share.len() { share[i] /= cell * cell }
+    share
+}
+
+/// The share of the whole surface that lies north of block row `z`.
+pub fn Figure.surface_north(f: Figure, p: bloodseed.earth.Placement, z: i64) -> f64 {
+    let down = std.num.clamp((z - p.z).to_f64() / (p.scale * bloodseed.earth.CONTINENT / 2.0), 0.0, 1.0)
+    if f.globe { (1.0 - std.f64.cos(down * 3.141592653589793)) / 2.0 } else { down }
+}
+
+/// How much of a row is land west of column `t`.
+fn land_west(row: [u64; 12], t: f64) -> f64 {
+    let at = std.num.clamp(t, 0.0, COLUMNS.to_f64())
+    let whole = at.to_u64()
+    let (word, bit) = (whole >> 6, whole & 63)
+    let n: u64 = 0
+    for w in 0..word { n += std.u64.popcount(row[w]) }
+    let last = row[word]
+    n += std.u64.popcount(last & ((1 << bit) - 1))
+    n.to_f64() + ((last >> bit) & 1).to_f64() * (at - whole.to_f64())
+}
+
+/// The best score of a map whose coast follows cells of 2048 blocks, at a middling size. Fine shapes reach less, and
+/// a search that aims too high would rather have no land at all.
+fn Figure.reachable(f: Figure) -> f64 {
+    let p = bloodseed.earth.Placement { scale: 8.0, x: 0, z: 0 }
+    let best: f64 = 0.0
+    for dx in 0..4i64 {
+        for dz in 0..4i64 {
+            let g = bloodseed.earth.Grid { x: -512 * dx, z: -512 * dz, side: 2048, width: 17, height: 9 }
+            let share = f.land_share(p, g)
+            let cells: Vec<(f64, f64)> = []
+            let all: f64 = 0.0
+            for j in 0..g.height {
+                for i in 0..g.width {
+                    let s = share[j * g.width + i]
+                    cells.push((s, 1.0 - s))
+                    all += s
+                }
+            }
+            // The best set of cells for a score is known, and so is the score of that set. They settle quickly.
+            let score: f64 = 0.5
+            for _ in 0..30 {
+                let (both, more): (f64, f64) = (0.0, 0.0)
+                for c in cells { if c.0 > score * f.outside.to_f64() * c.1 { both += c.0; more += f.outside.to_f64() * c.1 } }
+                score = both / (all + more)
+            }
+            best = std.num.max(best, score)
+        }
+    }
+    best
+}

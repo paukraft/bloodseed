@@ -1,0 +1,180 @@
+/// `bloodseed guide`: what an agent has to know, in topics short enough to read whole.
+namespace bloodseed.cli
+
+struct Topic { name: str, about: str, text: str }
+
+const TOPICS: [Topic; 7] = [
+    Topic { name: "overview", about: "what it does, first steps, limits", text: r#"bloodseed finds Minecraft Java seeds by their biome map, for Beta 1.8 to 1.17.
+
+It does not try seeds one by one. Biomes come from random draws, and the solver computes which seeds
+have the draws you want. What a draw cannot say is checked on the exact map.
+
+  bloodseed find --mushroom 0,0 --land 1,0          seeds with a mushroom island at the origin
+  bloodseed find --snow 0,0 --snow 1,0 --draw a.png  the same for snow, with pictures
+  bloodseed render SEED -o map.png --game 1.6.4      one map
+  bloodseed picture logo.png                         a place that looks like a picture
+  bloodseed bench                                    the speed of this machine
+
+find, picture, render, versions, twin, bench and your own searches take --json. Seeds in JSON are text,
+because many readers round large numbers.
+Results go to stdout, progress and reports to stderr. Exit codes: 0 done, 1 cannot
+write to stdout, 2 wrong input or a file that cannot be read or written. No seeds found is also 0.
+
+Limits:
+- 1.18 and later place biomes with noise. They are not supported.
+- Only biomes, down to cells of 4 blocks: no structures, terrain or spawn point, no large biomes worlds.
+  Wishes look at the layers down to 1:256. Rivers, beaches and hills are on the map of the layer full:4.
+- Every biome map has two seeds, see `bloodseed twin`. Searches print the even one. Terrain and
+  structures differ between the two, and from 1.13 on also which oceans are warm or cold.
+"# },
+    Topic { name: "sdk", about: "write your own search and score in Blood", text: r#"A search of your own is one short file. It says what must hold and, if you want, how to score.
+
+  namespace mine
+
+  pub struct Snowy { maps: bloodseed.gen.Generator, grid: bloodseed.gen.Grid }
+
+  impl bloodseed.search.Judge for Snowy {
+      fn score(mut s: Snowy, seed: u64, at: bloodseed.search.Place) -> f64 {
+          s.maps.fill(seed, at.x / 256 - 16, at.z / 256 - 16, 32, 32, mut s.grid)
+          let n: f64 = 0.0
+          for c in s.grid.cells { if c == bloodseed.gen.SNOWY_TUNDRA { n += 1.0 } }
+          n / 1024.0
+      }
+  }
+
+  pub fn main() -> u8 {
+      provide { std.sys.Host, std.tasks.PoolTasks } {
+          let maps = bloodseed.gen.Generator.new(.V1_3, "biome:256") catch { _ => return 2 }
+          bloodseed.search.main(
+              bloodseed.search.Search { version: .V1_3, wishes: [.Snow { x: 0, z: 0 }, .Snow { x: 1, z: 0 }] },
+              Snowy { maps, grid: bloodseed.gen.Grid {} },
+          )
+      }
+  }
+
+Save it as examples/mine.blood in this repository and run
+  BLOOD_CPU=x86-64-v4 blood build mine.main -o build/mine && build/mine --seconds 30
+The program has all options of a search: --threads --seconds --units --shard --shards --keep --json.
+No score at all? Pass `bloodseed.search.Any {}` and set `first: true` in the Search.
+
+- The fields of your struct are the buffers of one thread. Every thread gets a clone.
+- `checks` names cheap tests, the cheapest first, and `check` runs number n. A seed that fails one
+  never reaches the next. Checks and score run seed by seed, so a check may leave work in the fields
+  for the steps after it.
+- Checks and score must depend on seed and place alone.
+- `bloodseed.search.run` returns the seeds and the report instead of printing them.
+- Working examples: examples/mushroom.blood, snow.blood, island.blood. Pieces to build on: gen
+  (exact maps down to 1:64), fine (the same down to 1:4, with fine.Maker), land (fast coasts for 1.0 to
+  1.6), solve (the solver itself), render (PNG).
+"# },
+    Topic { name: "draws", about: "wishes, cells and what they cost", text: r#"Cells count from the origin, west to east and north to south, and may be negative. Cell X,Z of size S
+covers the blocks X*S to X*S+S-1. The origin is not exactly where players spawn.
+
+  wish      cell           one draw            also checked on the map
+  land      4096 blocks    1 in 10             nothing
+  ocean     4096 blocks    no: 9 in 10 pass    the continent layer
+  snow      1024 blocks    1 in 5, 1.7+: 6     land there, and from 1.7 on still freezing later
+  mushroom  256 blocks     1 in 100            open water at the cell and its corners
+  biome     256 blocks     1 in 6, 1.2+: 7     plain land there. Up to 1.6 only
+
+- Land and ocean are about where continents start, in cells of 8192 blocks in Beta 1.8. Later layers
+  move coasts, drown some land and add islands. Cell 0,0 is always land.
+- From 1.7 on snow also grows over water from a cell beside it. Seeds with such snow are not found.
+  That is a quarter to 44 % of the seeds with snow at one cell, and most of them for several cells. What is found is
+  right. All other wishes miss nothing.
+- From 1.7 on a biome is not one draw, because the climate picks the list. Test it in your own check.
+- One wish that is a draw makes the search as many times faster as the draw is rare. A wish that is
+  no draw only sorts out.
+- Wishes may be far apart. The solver works on the eight rarest draws at once. More draws only sort
+  out seeds after that.
+- `--within N`, or `places` in the SDK, moves all wishes together: more places, more seeds.
+- Any other draw: Wish.Raw with a salt from version.blood. rng.blood has the arithmetic.
+"# },
+    Topic { name: "pictures", about: "draw maps, search a shape", text: r#"  bloodseed render SEED -o map.png --game 1.12.2 --layer zoom:64 --x 0 --z 0 --size 200 --pixels 4
+
+--x and --z are blocks in the middle, --size counts cells per side. `bloodseed versions` lists the
+layers. full:4 is the finest: what a player walks on, in cells of 4 blocks. Layers before the biomes hold
+land and climate codes, not biomes. The version matters more down there: 1.12 and 1.13 have other hills.
+
+  bloodseed find --mushroom 0,0 --draw found.png       the first twelve seeds in one sheet
+  bloodseed picture logo.png --seconds 60 --draw best.png
+
+`picture` wants one figure on a plain ground. It has three inks:
+- sand: desert in 1.0 and 1.1. Finds something within seconds, the surroundings are land or sea as it comes.
+- islands: mushroom islands on empty sea, 1.0 to 1.17. The cleanest shapes, but rare: with --cells 10 there
+  are many hits a second on a few cores, with 13 about one a minute or fewer. Every cell more takes about 25 times as long.
+  The picture needs a row of five cells.
+- islets: small islands in the deep ocean, 1.7 to 1.17. The whole picture is about 400 blocks wide, so
+  a player sees it at once. Give it the logo as it is. --cells is the most land it may use: with up to 12 cells there are
+  about a hundred seeds a second, every cell more is about nine times rarer, and the search weighs that against the
+  picture. The rank is taken from the full:4 map, and each line names the version where it is clearest.
+Sizes from --from to --to are all tried, in units of 64 blocks (16 for islets), with slight stretches.
+Thin gaps vanish at this scale, so --gap widens them. Lines come best first, in steps
+of 0.02. Within a step the place nearer to the origin comes first. Rank only compares lines of one ink. Look at the
+drawing before you believe a number.
+"# },
+    Topic { name: "shapes", about: "countries, logos and faces that people recognise", text: r#"  bloodseed shape shapes/germany.png --draw germany.png            land of 10,000 blocks and more, 1.0 to 1.6
+  bloodseed picture shapes/smiley.png --ink islets --gap 0 --from 16 --to 26 --draw smiley.png
+                                                                   small islands seen from the air, 1.7 to 1.17
+
+- One solid outline: `shape`. One minute on 8 threads gives a good one, and more time helps less and less.
+- Several pieces, or a shape that fits on the screen: islets, with the logo as it is. --gap widens thin gaps by so many
+  pixels on each side, a tenth of the width between the pieces is good. --from 21 --to 29 is about 400 blocks.
+- --flat 0.5 stops by itself, when one more minute would bring less than half a percent. For shape, earth --anywhere
+  and islets.
+- The rank follows what people see: pieces that touch, large holes and land outside cost most. Look at --draw.
+- bloodseed outline SEED --shape FILE --x X --z Z --width WIDTH -o map.png draws one find large.
+- The seeds of `shape` are for 1.6.4 and have the same land in 1.0 to 1.6 at cells of 256 blocks. Finer
+  coasts differ slightly before 1.3.
+
+More in skills/bloodseed/shapes.md.
+"# },
+    Topic { name: "shards", about: "many machines, by hand or with `fleet`", text: r#"`bloodseed fleet` does it all on Boat machines (boat.dev): start, copy, run, merge, delete.
+
+  bloodseed fleet --machines 24 -- picture logo.png --seconds 600 --keep 100
+
+By hand: Every machine runs the same command with its own --shard:
+
+  bloodseed find --land 1,0 --mushroom 20,20 --shards 32 --shard 0 --seconds 600 --json > 0.jsonl
+  ...
+  bloodseed find --land 1,0 --mushroom 20,20 --shards 32 --shard 31 --seconds 600 --json > 31.jsonl
+
+Shards count from 0 and never overlap. All of them together, run to the end, are all seeds.
+- To merge, join the files and sort by score. Lines with "seed" are results. With `find` and your own
+  searches the last line has "report".
+- With --units instead of --seconds the result is the same on every machine and with any number of
+  threads. The report says how many units were done without a gap: `--units` with that number and
+  `--seconds 0` repeats them.
+- Programs written with the SDK have the same options. `shape` and `earth` have --shards and --shard too.
+- For `picture`, --shard is only a number that makes machines look at different places.
+"# },
+    Topic { name: "speed", about: "read the report, find what is slow", text: r#"Build with BLOOD_CPU=x86-64-v4 on a CPU with AVX-512. A build without it gives the same seeds, but
+makes maps at a third to two thirds of the speed. `bloodseed bench` measures one core.
+
+Every search ends with a report on stderr:
+
+  solver      95.3 %  596132 candidates             seeds that have all wanted draws
+  wishes       4.7 %  419 of 592625 passed, 1261 ns each    the check on the map
+  score        0.0 %  419 of 419 passed, 381 ns each        your own code
+
+Your checks have a line each. Their split is measured on some of the seeds, the total on all.
+- If your code takes most of the time a hint says so, with the cost per seed. Put a cheap check first,
+  read fewer cells or a coarser layer, and look at one place, not many.
+- If the hint speaks of allocations, keep every Vec, Grid and Generator in a field and fill it again.
+- If the solver takes most of it, that is as good as it gets. Rarer draws find the same with less.
+- Many candidates and few that pass: say more in wishes, such as land under snow.
+- `blood profile mine.main --lines` shows where the time goes inside your code.
+"# },
+]
+
+fn guide(topic: str) -> str fails { Stop } {
+    for t in TOPICS { if t.name == topic { return t.text.clone() } }
+    let list = ""
+    for t in TOPICS {
+        list.push("  bloodseed guide ")
+        std.text.push_pad_end(mut list, t.name, 10, std.text.Char(32))
+        list.push("${t.about}\n")
+    }
+    if topic.len() > 0 { fail Stop { message: "no topic $topic. There are:\n$list" } }
+    list
+}

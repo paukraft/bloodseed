@@ -1,0 +1,5 @@
+Package {
+    name: "bloodseed.cli"
+    entry: "bloodseed.cli.main"
+    deps: [Dep { name: "bloodseed" }]
+}

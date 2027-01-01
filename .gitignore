@@ -1,0 +1,7 @@
+/build/
+.blood/
+# Mojang's jars and what is made from them. Never share the jars.
+/truth/jars/
+/truth/classes/
+/truth/logs/
+/truth/check

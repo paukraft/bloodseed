@@ -1,0 +1,112 @@
+namespace bloodseed.earthsearch
+
+test "windows of later draws are the draws" {
+    let salt = bloodseed.rng.layer_salt(1)
+    let s: u64 = 3
+    for i in 0..400u64 {
+        s = bloodseed.rng.step(s, 77)
+        let c = Chance { x: (s >> 40).to_i64() % 50 - 25, z: (s >> 50).to_i64() % 50 - 25, steps: i % 5, odd: if i % 3 == 0 { 5 } else { 3 }, worth: 1.0 }
+        let again = bloodseed.rng.start_salt(s, salt)
+        let state = bloodseed.rng.cell(bloodseed.rng.step(again, 0), c.x, c.z)
+        for _ in 0..c.steps { state = bloodseed.rng.step(state, again) }
+        let hit = bloodseed.rng.draw(state, c.odd.to_i64()) == 0
+        for d in [Demand { chance: c, hit: true }, Demand { chance: c, hit: false }] {
+            let w = d.window(s & 0xffff_ffff)
+            assert (w.at.wrapping_add((s >> 32).to_u32().wrapping_mul(w.by)) <= w.width) == (hit == d.hit)
+        }
+    }
+}
+
+test "every seed of an aim has the coast that was demanded" {
+    let f = Frame.new(bloodseed.figure.earth(), 7.0, 1024, 1024, true)
+    let h = bloodseed.hope.Hope.new()
+    let l = bloodseed.land.Land.new(0, 0, 1, 1)
+    let checked: u64 = 0
+    for low in [0x2f1c3a0u64, 0x13579ac, 0x0b4d2e6] {
+        let a = Aim { value: 0.0, low, frame: 0, x: -4, z: -2 }
+        let s = tune(a, f, mut h, mut l)
+        let seeds: Vec<u64> = []
+        bloodseed.solve.list([d.window(low) for d in s.demand], low, mut seeds)
+        for i in 0..std.num.min(20, seeds.len()) {
+            l.start(seeds[i])
+            l.continents()
+            let _ = l.to_2048()
+            // Land outside of the window, which nobody asked about, can grow into its outermost cells.
+            for r in 3..2 * f.ch {
+                let loose: u64 = 0
+                for c in s.loose { if c.row == r { loose |= 1 << c.bit } }
+                let inside = ((1u64 << 2 * f.cw - 3) - 1) << 3
+                assert (l.lo[r] ^ s.land[r]) & inside & ~loose == 0
+            }
+            checked += 1
+        }
+    }
+    assert checked > 10
+}
+
+test "a short search finds worlds, and the exact generator agrees" {
+    provide { std.tasks.PoolTasks } {
+        let s = Search { figure: bloodseed.figure.earth(), from: 7.0, to: 7.0, seconds: 3.0, keep: 3, shards: 64 }
+        let (worlds, _, _) = s.run()
+        assert worlds.len() == 3 && worlds[0].rank >= worlds[1].rank
+        let v = bloodseed.version.Version.parse("1.6.4") catch { _ => { assert false; return } }
+        for w in worlds {
+            let (cx, cz) = (std.i64.div_floor(w.place.x, BLOCK), std.i64.div_floor(w.place.z, BLOCK))
+            let g = bloodseed.gen.map(v, w.seed, "land:256", cx * 16, cz * 16, 144, 80) catch { _ => { assert false; return } }
+            let map: Vec<u64> = Vec.filled(240, 0)
+            // A frozen ocean of this layer becomes snowy land in the next one.
+            for z in 0..80u64 { for x in 0..144u64 { if g.at(x, z) != 0 { map[(x >> 6) * 80 + z] |= 1 << (x & 63) } } }
+            assert bloodseed.score.Target.new(bloodseed.figure.earth(), w.place, cx, cz, 9, 5).score(map) == w.score
+            let (x, z, _) = w.place.middle()
+            assert std.i64.abs(x) < 8000 && std.i64.abs(z) < 8000
+        }
+    }
+}
+
+test "the scan of many places finds what one place at a time finds" {
+    provide { std.tasks.PoolTasks } {
+        let p = Plan.new(bloodseed.figure.earth(), 7.0, 7.0, .None, false, 8)
+        let s = Scan.new(p)
+        let carry: [[simd<u64, 8>; 64]; 2] = [[std.simd.u64x8.splat(0); 64]; 2]
+        let (low, x, z) = (0x2f1c3a0u64, -5003i64, 1207i64)
+        s.draw(low, x, z)
+        let (found, checked): (u64, u64) = (0, 0)
+        for f in s.slices {
+            let frame = p.frames[f.frame]
+            for j in [0u64, 97, 255] {
+                let need: u64 = 60
+                let bits = s.row(f, j, need, mut carry).to_array()
+                for i in 0..FAR_X {
+                    let rows = allowed(low, x + i.to_i64(), z + j.to_i64())
+                    let sum: u64 = 0
+                    for c in 0..frame.cw * frame.ch {
+                        let v = frame.value[c / frame.cw * REACH_X + c % frame.cw].to_f64() / PARTS
+                        let may = rows[c / frame.cw] >> (c % frame.cw).to_u32() & 1 == 1
+                        if may == (v >= 0.0) { sum += std.num.min(31, (std.f64.abs(v) / QUANTUM + 0.5).to_u64()) }
+                    }
+                    let has = bits[i / 64] >> (i % 64) & 1 == 1
+                    assert has == (sum >= need)
+                    checked += 1
+                    if has { found += 1 }
+                }
+            }
+        }
+        assert found > 100 && found < checked
+    }
+}
+
+test "a short search of the whole world finds worlds, and the exact generator agrees" {
+    provide { std.tasks.PoolTasks } {
+        let s = Search { figure: bloodseed.figure.earth(), from: 7.0, to: 7.0, near: .None, seconds: 8.0, keep: 3, threads: 4 }
+        let (worlds, t, _) = s.run()
+        assert worlds.len() == 3 && t.covered() > 0.0
+        let v = bloodseed.version.Version.parse("1.6.4") catch { _ => { assert false; return } }
+        for w in worlds {
+            let (cx, cz) = (std.i64.div_floor(w.place.x, BLOCK), std.i64.div_floor(w.place.z, BLOCK))
+            let g = bloodseed.gen.map(v, w.seed, "land:256", cx * 16, cz * 16, 144, 80) catch { _ => { assert false; return } }
+            let map: Vec<u64> = Vec.filled(240, 0)
+            for z in 0..80u64 { for x in 0..144u64 { if g.at(x, z) != 0 { map[(x >> 6) * 80 + z] |= 1 << (x & 63) } } }
+            assert bloodseed.score.Target.new(bloodseed.figure.earth(), w.place, cx, cz, 9, 5).score(map) == w.score
+        }
+    }
+}

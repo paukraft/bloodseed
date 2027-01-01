@@ -1,0 +1,56 @@
+namespace bloodseed.score
+
+const P: bloodseed.earth.Placement = bloodseed.earth.Placement { scale: 7.0, x: -12288 + 2048, z: -8192 + 256 }
+
+/// The window of `P`: 8 x 5 continent cells, two words per row.
+fn target() -> bloodseed.score.Target { bloodseed.score.Target.new(bloodseed.figure.earth(), P, -3, -2, 8, 5) }
+
+/// The score straight from its definition, cell by cell.
+fn slow(mask: [u64]) -> f64 {
+    let g = bloodseed.earth.Grid { x: -12288, z: -8192, side: 256, width: 128, height: 80 }
+    let share = bloodseed.figure.earth().land_share(P, g)
+    let both: f64 = 0.0
+    let either: f64 = 0.0
+    for z in 1..57 {
+        let from_pole = (z.to_f64() - 1.0) / 56.0 * 3.141592653589793
+        let w = std.f64.cos(from_pole) - std.f64.cos(from_pole + 3.141592653589793 / 56.0)
+        for x in 8..120 {
+            let e = share[z * 128 + x]
+            let m = ((mask[(x >> 6) * 80 + z] >> (x & 63)) & 1).to_f64()
+            both += w * e * m
+            either += w * (e + m - e * m)
+        }
+    }
+    both / either
+}
+
+test "nothing scores 0 and all land scores Earth's land share" {
+    let t = target()
+    let mask: Vec<u64> = Vec.filled(160, 0)
+    assert t.score(mask) == 0.0
+    for i in 0..160 { mask[i] = std.u64.MAX }
+    let all = t.score(mask)
+    assert all > 0.288 && all < 0.2905
+}
+
+test "the fast score is the definition" {
+    let t = target()
+    let s: u64 = 99
+    for round in 0..40 {
+        let mask: Vec<u64> = Vec.filled(160, 0)
+        for i in 0..160 {
+            s = bloodseed.rng.step(s, 12345)
+            // even rounds noise, odd rounds Earth with some noise
+            mask[i] = if round % 2 == 0 { s ^ (s >> 29) } else { t.earth[480 + i] ^ (s & (s >> 17) & (s >> 31)) }
+        }
+        let (a, b) = (t.score(mask), slow(mask))
+        assert std.f64.abs(a - b) < 0.003
+    }
+}
+
+test "Earth itself scores high" {
+    let t = target()
+    let mask: Vec<u64> = Vec.filled(160, 0)
+    for i in 0..160 { mask[i] = t.earth[480 + i] } // the highest digit: more than half land
+    assert t.score(mask) > 0.8
+}

@@ -1,0 +1,74 @@
+namespace bloodseed.land
+
+/// Golden hashes of the masks at 1:2048, 1:1024, 1:512 and 1:256, made with cubiomes.
+priv struct Golden { window: (i64, i64, u64, u64), seed: u64, hashes: [u64; 4] }
+
+fn goldens() -> Vec<Golden> {
+    [
+        Golden { window: (-5, -3, 10, 6), seed: 5562014394913241468, hashes: [11905509866195869889, 6298595391132012679, 13562448365925334278, 16217754924668725651] },
+        Golden { window: (-5, -3, 10, 6), seed: 17226969495050647569, hashes: [16385880457827545114, 13613887413496080386, 1327001325439301599, 12255264001947928348] },
+        Golden { window: (-30000, 29000, 12, 5), seed: 17580963462152731273, hashes: [6977925688145416404, 6742400435144760208, 15900656784833486103, 24280295108567974] },
+        Golden { window: (-8, -5, 16, 10), seed: 13753663499622974558, hashes: [9975008931779154152, 4937709940153702745, 2966808597290539837, 12159590051881278739] },
+        Golden { window: (0, 0, 1, 1), seed: 15120855883427461569, hashes: [956575116354345, 16760567233713353822, 5573902136521199054, 18401937101833711098] },
+    ]
+}
+
+@overflow(wrap)
+fn hash(mask: [u64]) -> u64 {
+    let v: u64 = 0
+    for word in mask { v = (v ^ word) * 0x100_0000_01b3 }
+    v
+}
+
+/// The hashes of the four steps, from the continents on.
+fn finish(mut l: Land) -> [u64; 4] {
+    [hash(l.to_2048()), hash(l.to_1024()), hash(l.to_512()), hash(l.to_256())]
+}
+
+fn hashes(mut l: Land, seed: u64) -> [u64; 4] {
+    l.start(seed)
+    l.continents()
+    finish(mut l)
+}
+
+test "masks equal the ones of cubiomes" {
+    for g in goldens() {
+        let (cx, cz, cw, ch) = g.window
+        let l = Land.new(cx, cz, cw, ch)
+        assert hashes(mut l, g.seed) == g.hashes
+        // Again, with everything the first pass left behind.
+        assert hashes(mut l, g.seed) == g.hashes
+        assert hashes(mut l, bloodseed.rng.twin(g.seed)) == g.hashes
+    }
+}
+
+test "seeds that share zoom draws do not mix up" {
+    let l = Land.new(-5, -3, 10, 6)
+    let seed = goldens()[0].seed
+    for upper in 1u64..4 {
+        let other = seed ^ (upper << 26)
+        let fresh = Land.new(-5, -3, 10, 6)
+        let expected = hashes(mut fresh, other)
+        assert hashes(mut l, seed) == goldens()[0].hashes
+        assert hashes(mut l, other) == expected
+    }
+}
+
+test "continents from the caller give the same land" {
+    let g = goldens()[0]
+    let l = Land.new(-5, -3, 10, 6)
+    l.start(g.seed)
+    // The continent layer draws nextInt(10) == 0, and the cell 0, 0 is always land.
+    let start = bloodseed.rng.step(bloodseed.rng.start_salt(g.seed, bloodseed.rng.layer_salt(1)), 0)
+    let rows: [u32; 9] = [0; 9]
+    for r in 0i64..9 {
+        for b in 0i64..13 {
+            let (x, z) = (b - 6, r - 4)
+            if bloodseed.rng.draw(bloodseed.rng.cell(start, x, z), 10) == 0 || (x == 0 && z == 0) {
+                rows[r.to_u64()] |= 1 << b.to_u32()
+            }
+        }
+    }
+    l.set_continents(rows)
+    assert finish(mut l) == g.hashes
+}

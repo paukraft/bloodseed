@@ -1,0 +1,1247 @@
+/// Finds the worlds of 1.0 to 1.6 whose land looks most like a figure: Earth, a country, a logo.
+///
+/// Three facts make it fast. Bit 24 of every continent draw depends only on the low 25 bits of the
+/// seed, so they rule out half of all continent cells. All zoom choices depend only on the low 26
+/// bits. And with the low 32 bits fixed, every later draw is a window for the upper half.
+///
+/// 1. `aim` and `aim_far` go through low 26 bits and places of the map. For each low it keeps the place with the most
+///    to hope for, once all good luck with the later draws is counted in.
+/// 2. `probe` moves the map to where it fits best and draws a few hundred worlds that the aim could give.
+/// 3. `Hunt.shoot` takes the best aims first. It demands their continents and the most helpful cells of
+///    the coast at 1:2048, and `solve` lists all seeds that have them. The rest of that coast and the
+///    coast at 1:1024 are windows too, and their sum throws most seeds away, sixteen at a time.
+/// 4. `land` draws the others at 1:1024, the best of those at 1:512, and the best of those at 1:256, where
+///    `score` and `parts` judge them. `World.settle` moves the map once more.
+///
+/// Up to there a map is judged by a sum over its land, with weights that are positive where Earth
+/// has land and negative where it has sea. The sum is made so that it is `aim` of the figure exactly for maps
+/// with this score. `hope` turns the weights of 1:512 into weights of every single draw. Each step
+/// passes a fixed share of what it sees, see `Gate`, so there are no thresholds to set.
+///
+/// The value of a chance is measured by what it does for the very best worlds, see `luck`.
+namespace bloodseed.earthsearch
+
+/// Blocks per continent cell.
+const BLOCK: i64 = 4096
+/// Good worlds get rarer by this factor (as a natural logarithm) for each point of score.
+const RARER: f64 = 60.0
+/// The window that shares zoom draws, in continent cells.
+const REACH_X: u64 = 16
+const REACH_Z: u64 = 10
+/// Scores in the vector sums are whole numbers of this many parts.
+const PARTS: f64 = 1048576.0
+/// Chance that a continent cell is land when bit 24 allows it.
+const LAND: f64 = 0.2
+
+/// What a draw is worth that changes the score by `change` with chance `p`: the gain of the best
+/// among very many worlds, which is more than `p * change`.
+fn luck(p: f64, change: f64) -> f64 { std.f64.ln(1.0 - p + p * std.f64.exp(RARER * change)) / RARER }
+
+/// How often the draw hits in those best worlds.
+fn lucky(p: f64, change: f64) -> f64 {
+    let e = p * std.f64.exp(RARER * change)
+    e / (1.0 - p + e)
+}
+
+/// A size of the map and its offset from the corner of a continent cell, with all that depends on it.
+pub struct Frame {
+    pub scale: f64
+    pub dx: i64
+    pub dz: i64
+    /// The window in continent cells.
+    pub cw: u64
+    pub ch: u64
+    /// Weights of land at 1:1024 and 1:512, and the sum of a map without land.
+    want: Vec<f32>
+    pub want_fine: Vec<f32>
+    pub empty: f64
+    /// How often each continent cell is land in good worlds, if it may be, and the price of that.
+    often: Vec<f32>
+    price: Vec<f32>
+    /// The mean change of the sum when a continent cell is land.
+    pub gain: Vec<f32>
+    /// What it is worth that a cell may be land, in rows of 16 cells, and the sum with no such cell.
+    value: Vec<i32>
+    base: f64
+    fine: bloodseed.score.Target
+    parts: bloodseed.parts.Parts
+}
+
+/// Continent cells from the west or north edge that a map of `size` cells with offset `d` touches.
+fn cells(size: f64, d: i64) -> u64 { std.f64.ceil(size + d.to_f64() / BLOCK.to_f64()).to_u64() }
+
+/// The weights of a window with its corner at 0, 0 on the grids of `hope`, at 1:512 and 1:1024, and
+/// the sum without land.
+fn weights(f: bloodseed.figure.Figure, p: bloodseed.earth.Placement, cw: u64, ch: u64, whole: bool) -> (Vec<f32>, Vec<f32>, f64) {
+    let k: u64 = 8
+    let side = BLOCK / 8
+    let (w, h) = (cw * k, ch * k)
+    let share = f.land_share(p, bloodseed.earth.Grid { x: 0, z: 0, side, width: w, height: h })
+    let across = p.scale * BLOCK.to_f64()
+    let (wide, half) = (bloodseed.hope.wide(3), bloodseed.hope.wide(2))
+    let fine: Vec<f32> = Vec.filled(bloodseed.hope.size(3), 0.0)
+    let rough: Vec<f32> = Vec.filled(bloodseed.hope.size(2), 0.0)
+    let all: f64 = 0.0
+    for j in 0..h {
+        let z = j.to_i64() * side
+        let north = f.surface_north(p, z)
+        let row = (f.surface_north(p, z + side) - north) / across
+        for i in 0..w {
+            let x = (i.to_i64() * side - p.x).to_f64()
+            let inside = std.num.min(x + side.to_f64(), across) - std.num.max(x, 0.0)
+            if inside <= 0.0 { continue }
+            let (missing, outside) = if whole { f.weighs((x + side.to_f64() / 2.0) / across, (z - p.z + side / 2).to_f64() * 2.0 / across) } else { (1.0f64, f.outside.to_f64()) }
+            let land = share[j * w + i] * row * side.to_f64()
+            let weight = ((missing * land - f.aim * outside * (row * inside - land)) / f.either).to_f32()
+            all += missing * land
+            fine[(j + k) * wide + i + k] = weight
+            rough[(j / 2 + k / 2) * half + i / 2 + k / 2] += weight
+        }
+    }
+    (move fine, move rough, f.aim - f.aim * all / f.either)
+}
+
+/// Lows that stand for all others when a frame is made.
+const SAMPLES: u64 = 12
+
+pub fn Frame.new(figure: bloodseed.figure.Figure, scale: f64, dx: i64, dz: i64, whole: bool) -> Frame {
+    let p = bloodseed.earth.Placement { scale, x: dx, z: dz }
+    let (cw, ch) = (cells(scale, dx), cells(scale / 2.0, dz))
+    let (want_fine, want, empty) = weights(figure, p, cw, ch, whole)
+    let fine = bloodseed.score.Target.new(figure, p, 0, 0, cw, ch)
+    let parts = bloodseed.parts.Parts.new(figure, p, fine, 0, 0, cw, ch)
+    let h = bloodseed.hope.Hope.new()
+    h.cw = cw
+    h.ch = ch
+    let l = bloodseed.land.Land.new(0, 0, cw, ch)
+    let f = Frame {
+        scale, dx, dz, cw, ch, want, want_fine, empty
+        often: Vec.filled(cw * ch, 0.1), price: Vec.filled(cw * ch, 0.0), gain: Vec.filled(cw * ch, 0.0)
+        value: Vec.filled(REACH_X * REACH_Z, 0), base: 0.0, fine, parts
+    }
+    // The gains depend on the other cells, and those on their gains.
+    let sum: f64 = 0.0
+    for _ in 0..8 {
+        for c in 0..cw * ch { h.after[0][f.cell(c)] = f.often[c] }
+        let gain: Vec<f64> = Vec.filled(cw * ch, 0.0)
+        sum = 0.0
+        for k in 0..SAMPLES {
+            l.start(k.wrapping_mul(0x9e3779b97f4a7c15))
+            l.draw_zooms(2)
+            sum += (empty + h.look(l, f.want, 0, 2).to_f64()) / SAMPLES.to_f64()
+            h.blame(l, f.want, 0, 2)
+            for c in 0..cw * ch { gain[c] += h.after_worth[0][f.cell(c)].to_f64() / SAMPLES.to_f64() }
+        }
+        for c in 0..cw * ch {
+            f.gain[c] = gain[c].to_f32()
+            f.often[c] = (0.5 * f.often[c].to_f64() + 0.5 * lucky(LAND, gain[c])).to_f32()
+        }
+    }
+    f.base = sum
+    for c in 0..cw * ch {
+        let (q, g) = (f.often[c].to_f64(), f.gain[c].to_f64())
+        f.price[c] = ((q * std.f64.ln(q / LAND) + (1.0 - q) * std.f64.ln((1.0 - q) / (1.0 - LAND))) / RARER).to_f32()
+        f.base -= q * g
+        f.value[c / cw * REACH_X + c % cw] = (luck(LAND, g) * PARTS).to_i32()
+    }
+    move f
+}
+
+/// The number of the continent cell (`i`, `j`) of the window, or one that does not exist.
+fn Frame.number(f: Frame, i: i64, j: i64) -> u64 {
+    if i < 0 || j < 0 || i >= f.cw.to_i64() || j >= f.ch.to_i64() { std.u64.MAX } else { j.to_u64() * f.cw + i.to_u64() }
+}
+
+/// Where continent cell `c` of the window lies on the grids of `hope`.
+@inline(always)
+fn Frame.cell(f: Frame, c: u64) -> u64 { (c / f.cw + 1) * bloodseed.hope.wide(0) + c % f.cw + 1 }
+
+/// A frame at continent cell (`ox`, `oz`) of the shared window. `sure` is its sum without land, or with
+/// the world's origin, which is always land.
+@derive(Copy)
+pub struct Place { pub frame: u64, pub ox: u64, pub oz: u64, sure: i32 }
+
+/// A promising pair of low 26 bits and place. `x`, `z` is the map's first continent cell.
+@derive(Copy)
+pub struct Aim { pub value: f32, pub low: u64, pub frame: u64, pub x: i64, pub z: i64 }
+
+/// Passes about one in `rate` of the values it sees, the highest.
+@derive(Copy)
+pub struct Gate { pub level: f64, step: f64, rate: f64, pub seen: u64 = 0, pub passed: u64 = 0 }
+
+pub fn Gate.new(rate: f64) -> Gate { Gate { level: 0.0, step: 0.0004, rate } }
+
+/// Counts `seen` values of which `passed` were at least `level`.
+@inline
+fn Gate.count(mut g: Gate, seen: u64, passed: u64) {
+    g.seen += seen
+    g.passed += passed
+    g.level += g.step * (passed.to_f64() - seen.to_f64() / g.rate)
+}
+
+@inline
+fn Gate.pass(mut g: Gate, value: f64) -> bool {
+    if g.seen == 0 { g.level = value }
+    let ok = value >= g.level
+    g.count(1, if ok { 1 } else { 0 })
+    ok
+}
+
+/// Blocks between two offsets of neighbouring frames, and offsets per continent cell.
+const GRAIN: i64 = 256
+const STEPS: u64 = 16
+/// Sizes of neighbouring frames differ by this, which moves the edges by whole `GRAIN`s.
+const GROW: f64 = 0.25
+/// `aim` looks at every fourth offset and every second size. `Plan.climb` does the rest.
+const COARSE: u64 = 4
+
+/// What to search, shared by all threads.
+pub struct Plan {
+    /// All offsets of the first size, then all of the next.
+    frames: Vec<Frame>
+    places: Vec<Place>
+    /// The corner of the shared window when all maps lie around the world's origin.
+    near: bool
+    whole: bool
+    /// The score that decides which aims are worth their time.
+    goal: f64
+}
+
+const NEAR_X: i64 = -8
+const NEAR_Z: i64 = -5
+
+/// Whether `aim` looks at frame `i`.
+fn coarse(i: u64) -> bool { i % COARSE == 0 && i / STEPS % COARSE == 0 && i / STEPS / STEPS % 2 == 0 }
+
+/// All sizes from `from` to `to`. With `near` the middle of the map is at most so many blocks from the
+/// world's origin in both directions, or a little more.
+pub fn Plan.new(figure: bloodseed.figure.Figure, from: f64, to: f64, near: Option<i64>, whole: bool, threads: u64) -> Plan needs { std.tasks.Tasks } {
+    let sizes = ((to - from) / GROW + 1.001).to_u64()
+    let frames = std.tasks.for_n_bounded(sizes * STEPS * STEPS, threads) { k =>
+        Frame.new(figure, from + (k / STEPS / STEPS).to_f64() * GROW, (k % STEPS).to_i64() * GRAIN, (k / STEPS % STEPS).to_i64() * GRAIN, whole)
+    }
+    let places: Vec<Place> = []
+    for i in 0..frames.len() {
+        let f = frames[i]
+        if !coarse(i) { continue }
+        for oz in 0..REACH_Z + 1 - f.ch {
+            for ox in 0..REACH_X + 1 - f.cw {
+                let sure = f.base
+                if near is .Some(most) {
+                    let x = (NEAR_X + ox.to_i64()) * BLOCK + f.dx + (f.scale * 2048.0).to_i64()
+                    let z = (NEAR_Z + oz.to_i64()) * BLOCK + f.dz + (f.scale * 1024.0).to_i64()
+                    if x > most || x < -most || z > most || z < -most { continue }
+                    let origin = f.number(-NEAR_X - ox.to_i64(), -NEAR_Z - oz.to_i64())
+                    if origin != std.u64.MAX { sure += f.gain[origin].to_f64() }
+                }
+                places.push(Place { frame: i, ox, oz, sure: (sure * PARTS).to_i32() })
+            }
+        }
+    }
+    Plan { frames, places, near: near.is_some(), whole, goal: figure.goal }
+}
+
+/// The aim with its map moved by whole `GRAIN`s and grown by whole `GROW`s around its middle.
+fn Plan.beside(p: Plan, a: Aim, east: i64, south: i64, more: i64) -> Option<Aim> {
+    let n = STEPS.to_i64()
+    let i = a.frame.to_i64()
+    let (x, z, size) = (i % n + east - 2 * more, i / n % n + south - more, i / n / n + more)
+    if size < 0 || size >= p.frames.len().to_i64() / n / n { return .None }
+    let frame = (size * n + std.i64.rem_floor(z, n)) * n + std.i64.rem_floor(x, n)
+    .Some(Aim { frame: frame.to_u64(), x: a.x + std.i64.div_floor(x, n), z: a.z + std.i64.div_floor(z, n), ..a })
+}
+
+/// Moves and stretches the map of an aim to where its hope is highest.
+fn Plan.climb(p: Plan, mut a: Aim, mut h: bloodseed.hope.Hope, mut l: bloodseed.land.Land) {
+    let step: i64 = 2
+    while step > 0 {
+        let start = a
+        for m in [(step, 0i64, 0i64), (-step, 0, 0), (0, step, 0), (0, -step, 0), (0, 0, 1), (0, 0, -1)] {
+            if p.beside(start, m.0, m.1, m.2) is .Some(b) {
+                let value = outline(b, p.frames[b.frame], 3, 2, 2, mut h, mut l).hope.to_f32()
+                if value > a.value { a = Aim { value, ..b } }
+            }
+        }
+        if a.value == start.value { step -= 1 }
+    }
+}
+
+/// Which cells of the shared window at (`x`, `z`) the low bits `low` allow to be land: bit `i` of
+/// row `j`. The world's origin is always land and not counted here.
+@overflow(wrap)
+fn allowed(low: u64, x: i64, z: i64) -> [u32; 10] {
+    let start = bloodseed.rng.step(bloodseed.rng.start_salt(low, bloodseed.rng.layer_salt(1)), 0)
+    let (a, b) = (splat(bloodseed.rng.A), splat(bloodseed.rng.B))
+    let ux = splat(x.to_u64()) + std.simd.u32x16.from_array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+    let first = splat(start) + ux
+    let c = first * (first * a + b)
+    let rows: [u32; 10] = [0; 10]
+    for j in 0..REACH_Z {
+        let uz = splat((z + j.to_i64()).to_u64())
+        let s = c + uz
+        s = s * (s * a + b) + ux
+        s = s * (s * a + b) + uz
+        rows[j] = std.simd.boolx16.bitmask((s & splat(1 << 24)) == splat(0))
+        if z + j.to_i64() == 0 && x <= 0 && x > -16 { rows[j] &= ~(1u32 << (-x).to_u32()) }
+    }
+    rows
+}
+
+@inline(always)
+fn splat(x: u64) -> simd<u32, 16> { std.simd.u32x16.splat((x & 0xffff_ffff).to_u32()) }
+
+/// The lanes of the low sixteen bits of `m`.
+@inline(always)
+fn lanes(m: u32) -> simd<bool, 16> {
+    (std.simd.u32x16.splat(m) & std.simd.u32x16.from_array([1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768])) != splat(0)
+}
+
+/// What the allowed cells are worth for a frame at (`ox`, `oz`).
+@inline
+fn Frame.promise(f: Frame, rows: [u32; 10], ox: u64, oz: u64) -> i32 {
+    let sum = std.simd.i32x16.splat(0)
+    for j in 0..f.ch {
+        sum = sum + std.simd.i32x16.select(lanes(rows[j + oz] >> ox.to_u32()), std.simd.i32x16.load_slice(f.value, j * REACH_X), std.simd.i32x16.splat(0))
+    }
+    std.simd.i32x16.reduce_add(sum)
+}
+
+/// One thread's share of the search: number `id` of `of`.
+@derive(Copy)
+pub struct Share { pub id: u64, pub of: u64 }
+
+/// Where the time of a thread went and what it saw.
+@derive(Show)
+pub struct Tally {
+    pub lows: u64 = 0
+    pub pairs: u64 = 0
+    pub hoped: u64 = 0
+    pub looked: u64 = 0
+    pub first: u64 = 0
+    pub aims: u64 = 0
+    pub tuned: u64 = 0
+    pub probed: u64 = 0
+    pub seeds: u64 = 0
+    pub coasts: u64 = 0
+    pub fines: u64 = 0
+    pub worlds: u64 = 0
+    pub aim_ns: u64 = 0
+    pub probe_ns: u64 = 0
+    pub tune_ns: u64 = 0
+    pub list_ns: u64 = 0
+    pub sieve_ns: u64 = 0
+    pub coast_ns: u64 = 0
+    pub fine_ns: u64 = 0
+}
+
+/// Adds what another thread saw.
+fn Tally.add(mut t: Tally, o: Tally) {
+    t.lows += o.lows
+    t.pairs += o.pairs
+    t.hoped += o.hoped
+    t.looked += o.looked
+    t.first += o.first
+    t.aims += o.aims
+    t.tuned += o.tuned
+    t.probed += o.probed
+    t.seeds += o.seeds
+    t.coasts += o.coasts
+    t.fines += o.fines
+    t.worlds += o.worlds
+    t.aim_ns += o.aim_ns
+    t.probe_ns += o.probe_ns
+    t.tune_ns += o.tune_ns
+    t.list_ns += o.list_ns
+    t.sieve_ns += o.sieve_ns
+    t.coast_ns += o.coast_ns
+    t.fine_ns += o.fine_ns
+}
+
+/// How many seeds the lows stand for. A low decides the zooms and which continents can be there for all 2^38
+/// seeds that end in it, and every one of them has a twin with the same map.
+pub fn Tally.covered(t: Tally) -> f64 { t.lows.to_f64() * 549755813888.0 }
+
+/// Mixes all bits of a counter.
+@overflow(wrap)
+fn mix(n: u64) -> u64 {
+    let s = (n ^ (n >> 30)) * 0xbf58476d1ce4e5b9
+    s = (s ^ (s >> 27)) * 0x94d049bb133111eb
+    s ^ (s >> 31)
+}
+
+/// Expects the map of a good world and returns its sum, minus the price of that luck.
+fn expect(mut h: bloodseed.hope.Hope, l: bloodseed.land.Land, f: Frame, rows: [u32; 10], origin: (i64, i64)) -> f64 {
+    let price: f32 = 0.0
+    h.cw = f.cw
+    h.ch = f.ch
+    for j in 0..f.ch {
+        let row = rows[j + h.oz] >> h.ox.to_u32()
+        for i in 0..f.cw {
+            let may = row >> i.to_u32() & 1 == 1
+            let c = j * f.cw + i
+            h.after[0][f.cell(c)] = if may { f.often[c] } else { 0.0 }
+            if may { price += f.price[c] }
+        }
+    }
+    if origin.0 >= 0 && origin.1 >= 0 && origin.0 < f.cw.to_i64() && origin.1 < f.ch.to_i64() {
+        h.after[0][f.cell(origin.1.to_u64() * f.cw + origin.0.to_u64())] = 1.0
+    }
+    f.empty + (h.look(l, f.want, 0, 2) - price).to_f64()
+}
+
+/// Nanoseconds for the first look at a pair of low bits and place, and for the second, on a busy machine.
+const EXPECT: f64 = 2000.0
+const OUTLINE: f64 = 12000.0
+/// Nanoseconds that are always worth spending on one low.
+const LEAST: f64 = 300000.0
+
+/// Goes through low bits until `until` or, near the origin, until there are none left. Returns at most
+/// `keep` aims, the best first.
+pub fn aim(p: Plan, share: Share, until: u64, keep: u64, rates: Rates, mut t: Tally) -> Vec<Aim> {
+    let start = std.perf.now_ns()
+    let best: Vec<Aim> = []
+    let least: f32 = -1.0
+    let h = bloodseed.hope.Hope.new()
+    let l = bloodseed.land.Land.new(NEAR_X, NEAR_Z, REACH_X, REACH_Z)
+    let own = bloodseed.land.Land.new(0, 0, 1, 1)
+    // Near the origin the lows run out, so with more time each one gets a longer look. The three looks
+    // get a third of the time each.
+    let time = if p.near { std.num.max(LEAST, (until - start).to_f64() * share.of.to_f64() / 33554432.0) } else { LEAST }
+    let all = p.places.len().to_f64()
+    let gate = Gate.new(std.num.max(1.0, 3.0 * EXPECT * all / time))
+    let second = Gate.new(std.num.clamp(3.0 * OUTLINE * all / time, 1.0, OUTLINE / EXPECT))
+    let third = Gate.new(rates.outlines)
+    gate.level = 0.2
+    let n = share.id
+    while std.perf.now_ns() < until {
+        // The odd halves of all seeds are twins of the even ones.
+        if p.near && n >= 1 << 25 { break }
+        let low = if p.near { 2 * (n.wrapping_mul(0x9e3779b1) & 0x1ff_ffff) } else { mix(n) & 0x3ff_fffe }
+        // Up to 7000 continent cells from the origin, which stays inside the world.
+        let (x, z) = if p.near { (NEAR_X, NEAR_Z) } else {
+            let r = mix(n ^ 0x5bd1e995_0000_0000)
+            ((r % 14000).to_i64() - 7000, (r / 14000 % 14000).to_i64() - 7000)
+        }
+        n += share.of
+        t.lows += 1
+        let rows = allowed(low, x, z)
+        let drawn = false
+        let top = Aim { value: -1.0, low, frame: 0, x: 0, z: 0 }
+        let passed: u64 = 0
+        let level = (gate.level * PARTS).to_i32()
+        for q in p.places {
+            if p.frames[q.frame].promise(rows, q.ox, q.oz) + q.sure < level { continue }
+            passed += 1
+            if !drawn {
+                l.look_at(x, z, REACH_X, REACH_Z)
+                l.start(low)
+                l.draw_zooms(2)
+                drawn = true
+            }
+            h.ox = q.ox
+            h.oz = q.oz
+            let (ax, az) = (x + q.ox.to_i64(), z + q.oz.to_i64())
+            if !second.pass(expect(mut h, l, p.frames[q.frame], rows, (-ax, -az))) { continue }
+            let a = Aim { value: 0.0, low, frame: q.frame, x: ax, z: az }
+            let f = p.frames[q.frame]
+            t.looked += 1
+            if !third.pass(outline(a, f, 1, 1, 2, mut h, mut own).hope) { continue }
+            a.value = outline(a, f, 3, 2, 2, mut h, mut own).hope.to_f32()
+            t.tuned += 1
+            if a.value > top.value { top = a }
+        }
+        // Places next to each other would give the same seeds again, so each low has one aim.
+        if top.value > least { best.push(top) }
+        if best.len() == 2 * keep {
+            first(mut best, keep)
+            least = best[keep - 1].value
+        }
+        t.hoped += passed
+        t.pairs += p.places.len()
+        gate.count(p.places.len(), passed)
+    }
+    first(mut best, keep)
+    t.aim_ns += std.perf.now_ns() - start
+    move best
+}
+
+/// The region of continent cells that `Scan` looks at for one low: so many corners of maps east and south.
+const FAR_X: u64 = 512
+const FAR_Z: u64 = 256
+/// Rows of cells with the reach of the southernmost maps, and columns a map can have.
+const FAR_ROWS: u64 = FAR_Z + REACH_Z
+const FAR_COLUMNS: u64 = 13
+/// The sums of `Scan` are in steps of this, and have so many binary digits.
+const QUANTUM: f64 = 0.001
+const DIGITS: u64 = 8
+
+/// One frame for `Scan`. A cell adds its weight when it may be land, or when it may not, whichever is good.
+struct Slice {
+    frame: u64
+    /// For every binary digit of the weights the cells that have it: where the row starts and what flips it.
+    cells: [Vec<(u64, u64)>; 5]
+    /// The promise when nothing is added.
+    least: f64
+}
+
+fn Slice.new(f: Frame, frame: u64) -> Slice {
+    let s = Slice { frame, cells: [[], [], [], [], []], least: f.base }
+    for c in 0..f.cw * f.ch {
+        let v = f.value[c / f.cw * REACH_X + c % f.cw].to_f64() / PARTS
+        let n = std.num.min(31, (std.f64.abs(v) / QUANTUM + 0.5).to_u64())
+        if v < 0.0 { s.least += v }
+        for b in 0..5u64 { if n >> b & 1 == 1 { s.cells[b].push(((c % f.cw * FAR_ROWS + c / f.cw) * 8, if v < 0.0 { std.u64.MAX } else { 0 })) } }
+    }
+    move s
+}
+
+/// Looks at all maps with their corner in a region of 512 by 256 continent cells, 512 at a time: the
+/// promises are added up digit by digit, with one bit per map.
+struct Scan {
+    slices: Vec<Slice>
+    /// Which cells may be land, for every column of a map: 512 bits per row, shifted by the column.
+    may: Vec<u64>
+}
+
+fn Scan.new(p: Plan) -> Scan {
+    let s = Scan { slices: [], may: Vec.filled(FAR_COLUMNS * FAR_ROWS * 8, 0) }
+    for i in 0..p.frames.len() { if coarse(i) { s.slices.push(Slice.new(p.frames[i], i)) } }
+    move s
+}
+
+/// Draws bit 24 of all continents in the region at (`x`, `z`).
+@overflow(wrap)
+fn Scan.draw(mut s: Scan, low: u64, x: i64, z: i64) {
+    let start = bloodseed.rng.step(bloodseed.rng.start_salt(low, bloodseed.rng.layer_salt(1)), 0)
+    let (a, b) = (splat(bloodseed.rng.A), splat(bloodseed.rng.B))
+    let ramp = std.simd.u32x16.from_array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+    let row: [[u64; 9]; 266] = [[0; 9]; 266]
+    for i in 0..33u64 {
+        let ux = splat((x + 16 * i.to_i64()).to_u64()) + ramp
+        let first = splat(start) + ux
+        let c = first * (first * a + b)
+        for j in 0..FAR_ROWS {
+            let uz = splat((z + j.to_i64()).to_u64())
+            let t = c + uz
+            t = t * (t * a + b) + ux
+            t = t * (t * a + b) + uz
+            row[j][i / 4] |= (std.simd.boolx16.bitmask((t & splat(1 << 24)) == splat(0)).to_u64() & 0xffff) << (16 * (i % 4))
+        }
+    }
+    for i in 0..FAR_COLUMNS {
+        for j in 0..FAR_ROWS {
+            for w in 0..8u64 { s.may[(i * FAR_ROWS + j) * 8 + w] = if i == 0 { row[j][w] } else { row[j][w] >> i | row[j][w + 1] << (64 - i) } }
+        }
+    }
+}
+
+/// The corners in row `z` of the region whose map in frame `f` promises at least `least`, as bits.
+@inline(always)
+fn Scan.row(s: Scan, f: Slice, z: u64, least: u64, mut carry: [[simd<u64, 8>; 64]; 2]) -> simd<u64, 8> {
+    let zero = std.simd.u64x8.splat(0)
+    let digits: [simd<u64, 8>; 8] = [zero; 8]
+    let carried: u64 = 0
+    for b in 0..DIGITS {
+        let (now, next) = (b & 1, 1 - (b & 1))
+        let sum = zero
+        let made: u64 = 0
+        let k: u64 = 0
+        // Three bits of one digit make one of it and one of the next.
+        if b < 5 {
+            let cells = f.cells[b].view_of()
+            while k + 1 < cells.len() {
+                let p = std.simd.u64x8.load_slice(s.may, cells[k].0 + z * 8) ^ std.simd.u64x8.splat(cells[k].1)
+                let q = std.simd.u64x8.load_slice(s.may, cells[k + 1].0 + z * 8) ^ std.simd.u64x8.splat(cells[k + 1].1)
+                let half = sum ^ p
+                carry[next][made & 63] = (sum & p) | (half & q)
+                sum = half ^ q
+                made += 1
+                k += 2
+            }
+            if k < cells.len() { carry[now][carried & 63] = std.simd.u64x8.load_slice(s.may, cells[k].0 + z * 8) ^ std.simd.u64x8.splat(cells[k].1); carried += 1 }
+        }
+        k = 0
+        while k + 1 < carried {
+            let (p, q) = (carry[now][k & 63], carry[now][(k + 1) & 63])
+            let half = sum ^ p
+            carry[next][made & 63] = (sum & p) | (half & q)
+            sum = half ^ q
+            made += 1
+            k += 2
+        }
+        if k < carried {
+            carry[next][made & 63] = sum & carry[now][k & 63]
+            sum = sum ^ carry[now][k & 63]
+            made += 1
+        }
+        digits[b] = sum
+        carried = made
+    }
+    let (more, same) = (zero, ~zero)
+    for back in 0..DIGITS {
+        let d = digits[DIGITS - 1 - back]
+        if least >> (DIGITS - 1 - back) & 1 == 1 { same = same & d } else { more = more | same & d; same = same & ~d }
+    }
+    more | same
+}
+
+/// Like `aim`, for the whole world: each low looks at millions of places, and may give an aim at many of them.
+/// Uses the lows number `n`, `n + step` and so on, and leaves the next number in `n`.
+pub fn aim_far(p: Plan, mut n: u64, step: u64, until: u64, keep: u64, rates: Rates, mut t: Tally) -> Vec<Aim> {
+    let start = std.perf.now_ns()
+    let best: Vec<Aim> = []
+    let least: f32 = -1.0
+    let h = bloodseed.hope.Hope.new()
+    let l = bloodseed.land.Land.new(0, 0, 1, 1)
+    let s = Scan.new(p)
+    let carry: [[simd<u64, 8>; 64]; 2] = [[std.simd.u64x8.splat(0); 64]; 2]
+    let all = (s.slices.len() * FAR_X * FAR_Z).to_f64()
+    let gate = Gate { level: 0.42, step: 0.000002, rate: all / rates.places }
+    let second = Gate.new(OUTLINE / EXPECT)
+    let third = Gate.new(rates.outlines)
+    while std.perf.now_ns() < until {
+        let low = mix(n) & 0x3ff_fffe
+        let r = mix(n ^ 0x5bd1e995_0000_0000)
+        let (x, z) = ((r % 13400).to_i64() - 6900, (r / 13400 % 13600).to_i64() - 6900)
+        n += step
+        t.lows += 1
+        s.draw(low, x, z)
+        let tops: Vec<Aim> = []
+        let passed: u64 = 0
+        for f in s.slices {
+            let need = std.f64.ceil((gate.level - f.least) / QUANTUM)
+            if need > 255.0 { continue }
+            let need = std.num.max(0.0, need).to_u64()
+            let frame = p.frames[f.frame]
+            for j in 0..FAR_Z {
+                let row = s.row(f, j, need, mut carry)
+                if std.simd.boolx8.bitmask(row != std.simd.u64x8.splat(0)) == 0 { continue }
+                let words = row.to_array()
+                for w in 0..8u64 {
+                    let m = words[w]
+                    while m != 0 {
+                        let (ax, az) = (x + (w * 64 + m.trailing_zeros()).to_i64(), z + j.to_i64())
+                        m &= m - 1
+                        passed += 1
+                        l.look_at(ax, az, frame.cw, frame.ch)
+                        l.start(low)
+                        l.draw_zooms(2)
+                        h.ox = 0
+                        h.oz = 0
+                        if !second.pass(expect(mut h, l, frame, allowed(low, ax, az), (-ax, -az))) { continue }
+                        let a = Aim { value: 0.0, low, frame: f.frame, x: ax, z: az }
+                        t.looked += 1
+                        if !third.pass(outline(a, frame, 1, 1, 2, mut h, mut l).hope) { continue }
+                        a.value = outline(a, frame, 3, 2, 2, mut h, mut l).hope.to_f32()
+                        t.tuned += 1
+                        // Maps next to each other would give the same seeds again.
+                        let known = false
+                        for o in mut tops {
+                            if std.i64.abs(o.x - ax) <= 2 && std.i64.abs(o.z - az) <= 2 { known = true; if a.value > o.value { o = a }; break }
+                        }
+                        if !known { tops.push(a) }
+                    }
+                }
+            }
+        }
+        for a in tops {
+            if a.value > least { best.push(a) }
+            if best.len() == 2 * keep {
+                first(mut best, keep)
+                least = best[keep - 1].value
+            }
+        }
+        t.hoped += passed
+        t.pairs += all.to_u64()
+        gate.level += std.num.clamp(gate.step * (passed.to_f64() - rates.places), -0.002, 0.004)
+    }
+    first(mut best, keep)
+    t.aim_ns += std.perf.now_ns() - start
+    move best
+}
+
+fn first(mut v: Vec<Aim>, keep: u64) {
+    v.sort_by({ (a: Aim, b: Aim) -> Ordering => b.value.cmp(a.value) })
+    v.truncate(std.num.min(keep, v.len()))
+}
+
+/// What the rank is multiplied with when pieces of the figure have grown together.
+const TOUCHING: f64 = 0.5
+
+/// A world and the map of Earth it fits.
+@derive(Copy)
+pub struct World {
+    pub seed: u64
+    pub place: bloodseed.earth.Placement
+    /// See `score` and `parts`.
+    pub score: f64
+    pub least: f64
+    /// Both together. Worlds are sorted by it.
+    pub rank: f64
+    /// Whether all pieces of the figure are islands of their own.
+    pub apart: bool = true
+}
+
+/// The part of the rank by looks that does not need every continent and every ocean.
+const BY_SCORE: f64 = 0.85
+
+/// With `whole` the look counts and a world without all continents falls back, else only the area counts.
+fn World.new(seed: u64, place: bloodseed.earth.Placement, map: [u64], t: bloodseed.score.Target, p: bloodseed.parts.Parts, whole: bool) -> World {
+    let (score, least) = (t.score(map), p.least(map))
+    World { seed, place, score, least, rank: if whole { p.looks(map) * p.alone(map) * (BY_SCORE + (1.0 - BY_SCORE) * least) } else { score } }
+}
+
+/// A draw that decides about land: with chance `1 / odd` it hits, and then the sum changes by `worth`.
+/// It is draw number `steps` of its cell, `nextInt(odd) == 0`, in the layer with this number. The
+/// continents and the land layer at 1:2048 both have 1, the one at 1:1024 has 2.
+@derive(Copy)
+struct Chance { layer: u64 = 1, x: i64, z: i64, steps: u64, odd: u64, worth: f64 = 0.0, order: f64 = 0.0 }
+
+/// The chance of a cell to turn, given its corners: sea may become land and land sea.
+fn Chance.turn(layer: u64, x: i64, z: i64, land: bool, corners: u64) -> Chance {
+    if land { Chance { layer, x, z, steps: 0, odd: 5 } } else { Chance { layer, x, z, steps: corners, odd: 3 } }
+}
+
+/// Sets the worth from what land at this cell is worth.
+fn Chance.weigh(mut c: Chance, land: f32) { c.worth = if c.steps == 0 { -land.to_f64() } else { land.to_f64() } }
+
+/// How often the draw hits by itself.
+fn Chance.odds(c: Chance) -> f64 { 1.0 / c.odd.to_f64() }
+
+/// One outcome of a chance that all seeds have to have.
+@derive(Copy)
+struct Demand { chance: Chance, hit: bool }
+
+/// The outcome that good worlds have more often than others.
+fn Chance.demand(c: Chance) -> Demand { Demand { chance: c, hit: c.worth > 0.0 } }
+
+/// The part of all seeds that have it.
+fn Demand.share(d: Demand) -> f64 {
+    let p = d.chance.odds()
+    if d.hit { p } else { 1.0 - p }
+}
+
+/// The part of the good worlds that have it.
+fn Demand.good(d: Demand) -> f64 {
+    let q = lucky(d.chance.odds(), d.chance.worth)
+    if d.hit { q } else { 1.0 - q }
+}
+
+fn Demand.yield(d: Demand) -> f64 { d.good() / d.share() }
+
+/// The seeds in the window of a hit, or all others.
+@overflow(wrap)
+fn Demand.window(d: Demand, low: u64) -> bloodseed.solve.Window {
+    let w = d.chance.window(low)
+    if d.hit { w } else { bloodseed.solve.Window { at: w.at - w.width - 1, by: w.by, width: 4294967294 - w.width } }
+}
+
+/// The upper halves for which the draw hits.
+@overflow(wrap)
+fn Chance.window(c: Chance, low: u64) -> bloodseed.solve.Window {
+    let salt = bloodseed.rng.layer_salt(c.layer)
+    let start = bloodseed.solve.State { at: low, by: 1 }.step(salt).step(salt).step(salt)
+    let s = start.step(0)
+    s.at += c.x.to_u64()
+    s = s.step(c.z.to_u64()).step(c.x.to_u64()).step(c.z.to_u64())
+    for _ in 0..c.steps {
+        // This salt depends on the upper half too.
+        s = s.step(start.at)
+        s.by += start.by
+    }
+    let m = c.odd.to_i64()
+    let byte = ((s.at >> 24) & 255).to_i64()
+    let t: i64 = 0
+    while (t * 256 + byte) % m != 0 { t += 1 }
+    let first = -((2147483648 + t) / m)
+    let last = (2147483647 - t) / m
+    let inverse = bloodseed.solve.inverse(m.to_u32())
+    bloodseed.solve.Window {
+        at: ((s.at >> 32).to_u32() - t.to_u32()) * inverse - first.to_u32()
+        by: s.by.to_u32() * inverse
+        width: (last - first).to_u32()
+    }
+}
+
+/// Everything about one aim that all its seeds share.
+struct Shot {
+    /// What every seed has to have, the rarest first.
+    demand: Vec<Demand>
+    /// Land at 1:2048 for seeds with all demands, one word per row, and the cells that stay open with
+    /// their chance to be land.
+    land: [u64; 24]
+    loose: Vec<Loose>
+    /// The loose cells again and the coast at 1:1024 that they leave, for `sieve`.
+    chances: Vec<Chance>
+    /// Weights of land at 1:1024, and the sum without land.
+    coast: Vec<f32>
+    empty: f64
+    /// Seeds to expect from one low half, and the nanoseconds they take.
+    seeds: f64
+    nanos: f64
+}
+
+@derive(Copy)
+struct Loose { row: u64, bit: u64, land: f64 }
+
+/// Nanoseconds to prepare one low half, for each point the solver visits, and for each seed.
+const PREPARE: f64 = 20000.0
+const PER_POINT: f64 = 6.0
+const PER_SEED: f64 = 90.0
+/// An aim with more seeds for one low half asks for too little. It would fill the memory.
+const MOST_SEEDS: f64 = 2000000.0
+
+fn nanos(points: f64, seeds: f64) -> f64 { PREPARE + points * PER_POINT + seeds * PER_SEED }
+
+/// The continents and the coast at 1:2048 that suit the zooms of one aim.
+struct Outline {
+    /// Continent cells that bit 24 allows to be land. `h.after[0]` says which should be.
+    open: Vec<u64>
+    /// The draws of the land layer at 1:2048. `h.after[1]` has the coast of good worlds.
+    coast: Vec<Chance>
+    /// The sum to expect.
+    hope: f64
+}
+
+/// Turns continents and coast to what good worlds have, step by step, as each depends on the others:
+/// `turns` rounds for the continents, `tilts` for the coast. The sum is taken at `level`: 2 is
+/// quick, 3 is better and gives the weights of the coast at 1:1024.
+fn outline(a: Aim, f: Frame, turns: u64, tilts: u64, level: u64, mut h: bloodseed.hope.Hope, mut l: bloodseed.land.Land) -> Outline {
+    let rows = allowed(a.low, a.x, a.z)
+    l.look_at(a.x, a.z, f.cw, f.ch)
+    l.start(a.low)
+    l.draw_zooms(level)
+    h.ox = 0
+    h.oz = 0
+    let _ = expect(mut h, l, f, rows, (-a.x, -a.z))
+    let o = Outline { open: [], coast: [], hope: 0.0 }
+    for c in 0..f.cw * f.ch { if rows[c / f.cw] >> (c % f.cw).to_u32() & 1 == 1 { o.open.push(c) } }
+    // From here on the continents are certain. Turn the cells that gain most, until none does.
+    for c in o.open { h.after[0][f.cell(c)] = if h.after[0][f.cell(c)] > 0.5 { 1.0 } else { 0.0 } }
+    let gains: Vec<f64> = Vec.filled(o.open.len(), 0.0)
+    for round in 0..turns {
+        let _ = h.look(l, f.want, 0, 2)
+        h.blame(l, f.want, 0, 2)
+        let most: f64 = 0.0
+        for i in 0..o.open.len() {
+            let at = f.cell(o.open[i])
+            let more = h.after_worth[0][at].to_f64() + std.f64.ln(LAND / (1.0 - LAND)) / RARER
+            gains[i] = if h.after[0][at] == 1.0 { -more } else { more }
+            most = std.num.max(most, gains[i])
+        }
+        if most == 0.0 { break }
+        // The first time many cells may turn at once.
+        let enough = if round == 0 { 0.4 * most } else { most }
+        for i in 0..o.open.len() { if gains[i] >= enough { let at = f.cell(o.open[i]); h.after[0][at] = 1.0 - h.after[0][at] } }
+    }
+    let _ = h.look(l, f.want, 0, 1)
+    let w = bloodseed.hope.wide(1)
+    for r in 1..2 * f.ch + 4 {
+        for n in 1..2 * f.cw + 4 {
+            let (at, b) = (r * w + n, h.before[1].view_of())
+            let corners = (b[at - w - 1] + b[at - w + 1] + b[at + w - 1] + b[at + w + 1]).to_u64()
+            let land = b[at] == 1.0
+            if corners == (if land { 4 } else { 0 }) { continue }
+            let (x, z) = (2 * (a.x - 1) + n.to_i64(), 2 * (a.z - 1) + r.to_i64())
+            // A continent and the cell with the same numbers at 1:2048 share their first draw: where one
+            // is land, the other crumbles.
+            if land && o.open.contains(f.number(x - a.x, z - a.z)) {
+                h.after[1][at] = 1.0 - h.after[0][f.cell(f.number(x - a.x, z - a.z))]
+                continue
+            }
+            o.coast.push(Chance.turn(1, x, z, land, corners))
+        }
+    }
+    let weight = if level == 2 { f.want.view_of() } else { f.want_fine.view_of() }
+    for round in 0..=tilts {
+        o.hope = f.empty + h.look(l, weight, 1, level).to_f64()
+        if round == tilts { break }
+        h.blame(l, weight, 1, level)
+        for c in mut o.coast {
+            let at = a.at_2048(c)
+            c.weigh(h.after_worth[1][at])
+            let q = lucky(c.odds(), c.worth)
+            h.after[1][at] = (if c.steps == 0 { 1.0 - q } else { q }).to_f32()
+        }
+    }
+    move o
+}
+
+/// Chooses the demands of one aim, for its own zooms. A demand loses the good worlds without it, and saves
+/// time for other aims.
+fn tune(a: Aim, f: Frame, mut h: bloodseed.hope.Hope, mut l: bloodseed.land.Land) -> Shot {
+    let o = outline(a, f, 3, 2, 3, mut h, mut l)
+    h.blame(l, f.want_fine, 1, 3)
+    let s = Shot { demand: [], land: [0; 24], loose: [], chances: [], coast: [], empty: 0.0, seeds: 4294967296.0, nanos: 0.0 }
+    let points: f64 = 4294967296.0
+    // All weights hold for these continents only, so every seed has to have them and no others.
+    let steering = 0u64
+    for c in o.open {
+        let hit = h.after[0][f.cell(c)] == 1.0
+        let d = Demand { chance: Chance { x: a.x + (c % f.cw).to_i64(), z: a.z + (c / f.cw).to_i64(), steps: 0, odd: 5 }, hit }
+        s.demand.push(d)
+        s.seeds *= d.share()
+        if hit { points *= LAND; steering += 1 }
+    }
+    let w = bloodseed.hope.wide(1)
+    let coast = o.coast.clone()
+    for c in mut coast {
+        c.weigh(h.after_worth[1][a.at_2048(c)])
+        c.order = c.demand().yield()
+    }
+    coast.sort_by({ (x: Chance, y: Chance) -> Ordering => y.order.cmp(x.order) })
+    for c in coast {
+        let d = c.demand()
+        let at = a.at_2048(c)
+        let part = d.share()
+        // Only the first ones steer the solver, the others just spare us the seeds.
+        let steers = steering < bloodseed.solve.DIMS
+        let less = if steers { points * part } else { points }
+        let time = nanos(points, s.seeds)
+        if time - nanos(less, s.seeds * part) > (1.0 - d.good()) * time {
+            points = less
+            if steers { steering += 1 }
+            s.demand.push(d)
+            s.seeds *= part
+            h.after[1][at] = if d.hit == (c.steps > 0) { 1.0 } else { 0.0 }
+        } else {
+            s.loose.push(Loose { row: at / w, bit: at % w, land: if c.steps > 0 { 1.0 / 3.0 } else { 0.8 } })
+            s.chances.push(c)
+            h.after[1][at] = 0.0
+        }
+    }
+    for r in 1..2 * f.ch + 4 { for n in 1..2 * f.cw + 4 { if h.after[1][r * w + n] == 1.0 { s.land[r] |= 1 << n } } }
+    // The weights of all that is still open hold for the most common good world.
+    for c in s.chances {
+        let hit = lucky(c.odds(), c.worth) > 0.5
+        h.after[1][a.at_2048(c)] = if hit == (c.steps > 0) { 1.0 } else { 0.0 }
+    }
+    s.empty = f.empty + h.look(l, f.want_fine, 1, 3).to_f64()
+    h.blame(l, f.want_fine, 1, 3)
+    for c in mut s.chances { c.weigh(h.after_worth[1][a.at_2048(c)]) }
+    s.coast = h.after_worth[2].clone()
+    for i in 0..h.after[2].len() { s.empty -= (h.after[2][i] * s.coast[i]).to_f64() }
+    w = bloodseed.hope.wide(2)
+    for r in 3..4 * f.ch + 5 {
+        for n in 3..4 * f.cw + 5 {
+            let (at, b) = (r * w + n, h.before[2].view_of())
+            let corners = (b[at - w - 1] + b[at - w + 1] + b[at + w - 1] + b[at + w + 1]).to_u64()
+            let land = b[at] == 1.0
+            if corners == (if land { 4 } else { 0 }) || std.f32.abs(s.coast[at]) < 0.0004 { continue }
+            let c = Chance.turn(2, 4 * (a.x - 1) + n.to_i64(), 4 * (a.z - 1) + r.to_i64(), land, corners)
+            c.weigh(s.coast[at])
+            s.chances.push(c)
+        }
+    }
+    s.nanos = nanos(points, s.seeds)
+    s.demand.sort_by({ (x: Demand, y: Demand) -> Ordering => x.share().cmp(y.share()) })
+    move s
+}
+
+/// Where a cell of the coast at 1:2048 lies on the grids of `hope`.
+fn Aim.at_2048(a: Aim, c: Chance) -> u64 {
+    ((c.z - 2 * (a.z - 1)) * bloodseed.hope.wide(1).to_i64() + c.x - 2 * (a.x - 1)).to_u64()
+}
+
+/// Keeps the seeds whose chances add up to the most: more than the mean by `above` standard deviations.
+@inline(never) @overflow(wrap)
+fn Shot.sieve(s: Shot, low: u64, above: f64, mut seeds: Vec<u64>) {
+    let windows: Vec<bloodseed.solve.Window> = [c.window(low) for c in s.chances]
+    let worths: Vec<i32> = [(c.worth * PARTS).to_i32() for c in s.chances]
+    let (mean, spread): (f64, f64) = (0.0, 0.0)
+    for c in s.chances {
+        mean += c.odds() * c.worth
+        spread += c.odds() * (1.0 - c.odds()) * c.worth * c.worth
+    }
+    let level = std.simd.i32x16.splat(((mean + above * std.f64.sqrt(spread)) * PARTS).to_i32())
+    let (i, kept): (u64, u64) = (0, 0)
+    while i < seeds.len() {
+        let high: [u32; 16] = [0; 16]
+        let n = std.num.min(16, seeds.len() - i)
+        for k in 0..n { high[k] = (seeds[i + k] >> 32).to_u32() }
+        let h = std.simd.u32x16.from_array(high)
+        let sum = std.simd.i32x16.splat(0)
+        for k in 0..windows.len() {
+            let w = windows[k]
+            let hit = std.simd.u32x16.splat(w.at) + h * std.simd.u32x16.splat(w.by) <= std.simd.u32x16.splat(w.width)
+            sum = std.simd.i32x16.select(hit, sum + std.simd.i32x16.splat(worths[k]), sum)
+        }
+        let m = std.simd.boolx16.bitmask(sum >= level) & ((1u32 << n.to_u32()) - 1)
+        while m != 0 {
+            seeds[kept] = seeds[i + m.trailing_zeros().to_u64()]
+            kept += 1
+            m &= m - 1
+        }
+        i += 16
+    }
+    seeds.truncate(kept)
+}
+
+/// Mean and spread of the sums at 1:1024.
+@derive(Copy)
+struct Sample { n: f64 = 0.0, sum: f64 = 0.0, squares: f64 = 0.0 }
+
+fn Sample.add(mut s: Sample, v: f64) {
+    s.n += 1.0
+    s.sum += v
+    s.squares += v * v
+}
+
+/// How fast an aim gives worlds that reach `goal`, as a logarithm, from a sample of its worlds and the
+/// seeds it gives per nanosecond. The final score follows the sum at 1:1024 as measured on 800 aims:
+/// 0.0075 more on average, and a spread of 0.012 plus 0.39 times the spread there.
+fn Sample.promise(s: Sample, rate: f64, goal: f64) -> f64 {
+    if s.n < 20.0 || rate <= 0.0 { return -1.0e9 }
+    let mean = s.sum / s.n
+    let spread = 0.012 + 0.39 * std.f64.sqrt(std.num.max(0.0, s.squares / s.n - mean * mean))
+    let far = (goal - mean - 0.0075) / spread
+    std.f64.ln(rate) - 0.5 * far * far
+}
+
+/// Draws worlds that an aim could give, without looking for their seeds.
+fn Shot.sample(s: Shot, a: Aim, f: Frame, mut l: bloodseed.land.Land, worlds: u64) -> Sample {
+    let out = Sample {}
+    let r = mix(a.low ^ (a.frame << 40))
+    for _ in 0..worlds {
+        let rows = s.land
+        for c in s.loose {
+            r = bloodseed.rng.step(r, 1)
+            if (r >> 32).to_f64() < c.land * 4294967296.0 { rows[c.row] |= 1 << c.bit }
+        }
+        l.start(a.low | r >> 26 << 26)
+        l.set_2048(rows)
+        out.add(s.empty + bloodseed.hope.sum(s.coast, l.to_1024(), 2, f.cw, f.ch).to_f64())
+    }
+    move out
+}
+
+/// Sorts aims by worlds drawn at random, until `until`, and drops those it did not reach.
+pub fn probe(p: Plan, mut aims: Vec<Aim>, until: u64, worlds: u64, mut t: Tally) {
+    let start = std.perf.now_ns()
+    let h = bloodseed.hope.Hope.new()
+    let l = bloodseed.land.Land.new(0, 0, 1, 1)
+    let done: u64 = 0
+    for a in mut aims {
+        if std.perf.now_ns() > until { break }
+        p.climb(mut a, mut h, mut l)
+        let s = tune(a, p.frames[a.frame], mut h, mut l)
+        a.value = if s.seeds > MOST_SEEDS { -1.0e9 } else { s.sample(a, p.frames[a.frame], mut l, worlds).promise(s.seeds / s.nanos, p.goal).to_f32() }
+        done += 1
+    }
+    aims.truncate(done)
+    first(mut aims, done)
+    t.probed += done
+    t.probe_ns += std.perf.now_ns() - start
+}
+
+/// `places` is how many places of one low get a closer look in `aim_far`. The others are shares of the values that
+/// the gates pass: one in so many. `above` is for `Shot.sieve`.
+@derive(Copy)
+pub struct Rates { pub places: f64 = 2000.0, pub outlines: f64 = 4.0, pub above: f64 = 1.4, pub coast: f64 = 25.0, pub fine: f64 = 2.5 }
+
+/// The best worlds so far and the gates to them.
+pub struct Hunt {
+    pub best: Vec<World>
+    keep: u64
+    least: f64
+    above: f64
+    coast: Gate
+    fine: Gate
+    seeds: Vec<u64>
+}
+
+pub fn Hunt.new(keep: u64, rates: Rates) -> Hunt {
+    Hunt { best: [], keep, least: 0.0, above: rates.above, coast: Gate.new(rates.coast), fine: Gate.new(rates.fine), seeds: [] }
+}
+
+/// Takes the aims in turn until `until` and looks at all their seeds with bits 26 to 31 in `from..to`.
+/// Then sorts the aims it reached by what they gave, and drops the others.
+pub fn Hunt.shoot(mut u: Hunt, p: Plan, mut aims: Vec<Aim>, from: u64, to: u64, until: u64, mut t: Tally) {
+    let h = bloodseed.hope.Hope.new()
+    let l = bloodseed.land.Land.new(0, 0, 1, 1)
+    let done: u64 = 0
+    for a in mut aims {
+        let t0 = std.perf.now_ns()
+        if t0 > until { break }
+        done += 1
+        let f = p.frames[a.frame]
+        let s = tune(a, f, mut h, mut l)
+        t.tune_ns += std.perf.now_ns() - t0
+        if s.seeds > MOST_SEEDS { a.value = -1.0e9; continue }
+        let sample = Sample {}
+        for upper in from..to {
+            let low = a.low | upper << 26
+            let t1 = std.perf.now_ns()
+            if t1 > until { break }
+            u.seeds.clear()
+            bloodseed.solve.list([d.window(low) for d in s.demand], low, mut u.seeds)
+            t.seeds += u.seeds.len()
+            let t4 = std.perf.now_ns()
+            s.sieve(low, u.above, mut u.seeds)
+            t.sieve_ns += std.perf.now_ns() - t4
+            t.coasts += u.seeds.len()
+            let t2 = std.perf.now_ns()
+            t.list_ns += t2 - t1
+            for i in 0..u.seeds.len() {
+                let seed = u.seeds[i]
+                l.start(seed)
+                l.continents()
+                let _ = l.to_2048()
+                let sum = s.empty + bloodseed.hope.sum(s.coast, l.to_1024(), 2, f.cw, f.ch).to_f64()
+                sample.add(sum)
+                if !u.coast.pass(sum) { continue }
+                let t3 = std.perf.now_ns()
+                if u.fine.pass(f.empty + bloodseed.hope.sum(f.want_fine, l.to_512(), 3, f.cw, f.ch).to_f64()) {
+                    t.worlds += 1
+                    let place = bloodseed.earth.Placement { scale: f.scale, x: a.x * BLOCK + f.dx, z: a.z * BLOCK + f.dz }
+                    let map = l.to_256()
+                    let w = World.new(seed, place, map, f.fine, f.parts, p.whole)
+                    // The pieces are looked at last, as that takes longest. Grown together they are worth half.
+                    if w.rank > u.least && !f.parts.apart(map) { w = World { rank: w.rank * TOUCHING, apart: false, ..w } }
+                    u.add(w)
+                }
+                t.fines += 1
+                let took = std.perf.now_ns() - t3
+                t.fine_ns += took
+                t2 += took
+            }
+            t.coast_ns += std.perf.now_ns() - t2
+        }
+        a.value = sample.promise(sample.n / (std.perf.now_ns() - t0).to_f64(), p.goal).to_f32()
+    }
+    t.aims += done
+    aims.truncate(done)
+    first(mut aims, done)
+    first_worlds(mut u.best, u.keep)
+}
+
+fn Hunt.add(mut u: Hunt, w: World) {
+    if w.rank <= u.least { return }
+    u.best.push(w)
+    if u.best.len() == 2 * u.keep {
+        first_worlds(mut u.best, u.keep)
+        u.least = u.best[u.keep - 1].rank
+    }
+}
+
+fn first_worlds(mut v: Vec<World>, keep: u64) {
+    v.sort_by({ (a: World, b: World) -> Ordering => b.rank.cmp(a.rank) })
+    v.truncate(std.num.min(keep, v.len()))
+}
+
+/// The same world with the map moved and stretched a little to where it fits best.
+pub fn World.settle(w: World, f: bloodseed.figure.Figure, whole: bool) -> World {
+    let (cx, cz) = (std.i64.div_floor(w.place.x, BLOCK) - 1, std.i64.div_floor(w.place.z, BLOCK) - 1)
+    let cw = std.num.min(cells(w.place.scale, w.place.x - cx * BLOCK) + 1, bloodseed.land.MAX_WIDTH)
+    let ch = std.num.min(cells(w.place.scale / 2.0, w.place.z - cz * BLOCK) + 1, bloodseed.land.MAX_HEIGHT)
+    let l = bloodseed.land.Land.new(cx, cz, cw, ch)
+    l.start(w.seed)
+    l.continents()
+    let _ = l.to_2048()
+    let _ = l.to_1024()
+    let _ = l.to_512()
+    let map = l.to_256().to_vec()
+    let best = w
+    let step: i64 = 1024
+    while step >= 256 {
+        let better = false
+        let (g, s) = (step, step.to_f64() / 2048.0)
+        for m in [(g, 0i64, 0.0f64), (-g, 0, 0.0), (0, g, 0.0), (0, -g, 0.0), (0, 0, s), (0, 0, -s)] {
+            // A map that grows keeps its middle, on whole cells.
+            let grown = (m.2 * 2048.0).to_i64()
+            let scale = best.place.scale + m.2
+            let p = bloodseed.earth.Placement { scale, x: best.place.x + m.0 - grown, z: best.place.z + m.1 - std.i64.div_floor(grown, 512) * 256 }
+            let inside = p.x >= cx * BLOCK && p.z >= cz * BLOCK
+                && p.x + (scale * 4096.0).to_i64() <= (cx + cw.to_i64()) * BLOCK && p.z + (scale * 2048.0).to_i64() <= (cz + ch.to_i64()) * BLOCK
+            if !inside { continue }
+            let t = bloodseed.score.Target.new(f, p, cx, cz, cw, ch)
+            let v = World.new(w.seed, p, map, t, bloodseed.parts.Parts.new(f, p, t, cx, cz, cw, ch), whole)
+            if !w.apart { v = World { rank: v.rank * TOUCHING, apart: false, ..v } }
+            if v.rank > best.rank { best = v; better = true }
+        }
+        if !better { step /= 2 }
+    }
+    best
+}
+
+/// A search. All sizes are widths of the map in continent cells of 4096 blocks.
+pub struct Search {
+    pub figure: bloodseed.figure.Figure
+    pub from: f64 = 6.0
+    pub to: f64 = 8.0
+    /// How far the map's middle may be from the world's origin in each direction, or anywhere.
+    pub near: Option<i64> = .Some(6000)
+    /// Whether every continent has to be there. Else only the area counts.
+    pub whole: bool = true
+    pub threads: u64 = 1
+    pub seconds: f64 = 60.0
+    /// This machine's number, and how many there are.
+    pub shard: u64 = 0
+    pub shards: u64 = 1
+    pub keep: u64 = 50
+    pub rates: Rates = Rates {}
+    /// Shares of the time for `aim`, `probe` and the first shots. The rest is for the best aims.
+    pub aim: f64 = 0.4
+    pub probe: f64 = 0.1
+    pub first: f64 = 0.2
+    /// Worlds that `probe` draws for one aim.
+    pub worlds: u64 = 96
+    /// Stop when one more minute would bring less than so many percent, see `bloodseed.flat`. Zero takes all the time.
+    pub flat: f64 = 0.0
+}
+
+/// How long a search of the whole world stays with one set of aims. New aims find more of the very best worlds than
+/// a longer look at the old ones.
+const ROUND: f64 = 50.0
+
+fn after(start: u64, seconds: f64) -> u64 { start + (seconds * 1.0e9).to_u64() }
+
+/// The best worlds, best first, what all threads did together, and how the best grew.
+pub fn Search.run(s: Search) -> (Vec<World>, Tally, bloodseed.flat.Curve) needs { std.tasks.Tasks } {
+    let p = Plan.new(s.figure, s.from, s.to, s.near, s.whole, s.threads)
+    let start = std.perf.now_ns()
+    // Near the origin there are only so many lows, so they are all weighed against each other.
+    let rounds = if p.near { 1 } else { std.num.max(1, (s.seconds / ROUND + 0.5).to_u64()) }
+    let long = s.seconds / rounds.to_f64()
+    // The low bits where each thread goes on.
+    let next = [s.shard * s.threads + k for k in 0..s.threads]
+    let best: Vec<World> = []
+    let all = Tally {}
+    let curve = bloodseed.flat.Curve.new(s.flat)
+    for _ in 0..rounds {
+        let begin = std.perf.now_ns()
+        let found = std.tasks.for_n_bounded(s.threads, s.threads) { k =>
+            let t = Tally {}
+            let share = Share { id: s.shard * s.threads + k, of: s.shards * s.threads }
+            let u = Hunt.new(s.keep, s.rates)
+            let n = next[k]
+            // More aims than there is time to probe would be sorted for nothing.
+            let most = 1000 + (long * s.probe * 30000.0).to_u64()
+            let aims = if p.near { aim(p, share, after(begin, s.aim * long), most, s.rates, mut t) } else { aim_far(p, mut n, share.of, after(begin, s.aim * long), most, s.rates, mut t) }
+            probe(p, mut aims, after(begin, (s.aim + s.probe) * long), s.worlds, mut t)
+            u.shoot(p, mut aims, 0, 1, after(begin, (s.aim + s.probe + s.first) * long), mut t)
+            t.first += aims.len()
+            u.shoot(p, mut aims, 1, 64, after(begin, long), mut t)
+            (std.mem.take(mut u.best), t, n)
+        }
+        next.clear()
+        for f in move found {
+            let (worlds, t, n) = move f
+            for w in worlds { best.push(w) }
+            all.add(t)
+            next.push(n)
+        }
+        first_worlds(mut best, 2 * s.keep)
+        curve.add((std.perf.now_ns() - start).to_f64() / 1.0e9, [w.rank for w in best])
+        if curve.is_flat() { break }
+    }
+    let settled = std.tasks.for_n_bounded(best.len(), s.threads) { i => best[i].settle(s.figure, s.whole) }
+    let out: Vec<World> = []
+    first_worlds(mut settled, settled.len())
+    for w in settled {
+        let known = false
+        for o in out { known = known || o.seed == w.seed }
+        if !known && out.len() < s.keep { out.push(w) }
+    }
+    (move out, all, curve)
+}

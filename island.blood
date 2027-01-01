@@ -1,0 +1,67 @@
+/// Searches a picture made of mushroom islands in the open ocean, in 1.0 to 1.17.
+///
+/// An island cell is zero of a hundred. That is so rare that the ground stays empty by itself, and the low
+/// 26 seed bits rule out nearly every world before the solver starts. They also decide the two zooms
+/// after it, so only lower halves with clean edges are solved.
+namespace bloodseed.island
+
+@derive(Copy)
+pub struct Hit { pub seed: u64, pub x: i64, pub z: i64, pub plan: u64, pub edges: f64 }
+
+/// What a sweep did.
+@derive(Copy)
+pub struct Tally { pub places: u64, pub lows: u64, pub solved: u64 }
+
+/// A number that looks random, from a counter.
+@overflow(wrap)
+fn scramble(n: u64) -> u64 {
+    let s = n * 0x9e3779b97f4a7c15
+    s = (s ^ s >> 30) * 0xbf58476d1ce4e5b9
+    s = (s ^ s >> 27) * 0x94d049bb133111eb
+    s ^ s >> 31
+}
+
+/// Tries all patterns of `set` at random places up to `reach` cells of 256 blocks from the origin until
+/// `until`. Low seed bits whose edges agree less than `gate` with the picture are skipped.
+@overflow(wrap)
+pub fn search(plans: [bloodseed.ink.Plan], set: bloodseed.many.Set, id: u64, until: u64, reach: u64, gate: f64) -> (Vec<Hit>, Tally) {
+    let out: Vec<Hit> = []
+    let tally = Tally { places: 0, lows: 0, solved: 0 }
+    let m = bloodseed.ink.Zoomer.new()
+    let salts = bloodseed.ink.MUSHROOM.salts()
+    let lows: Vec<u64> = []
+    let found: Vec<bloodseed.many.Found> = []
+    let seeds: Vec<u64> = []
+    while std.perf.now_ns() < until {
+        let r = scramble(id << 32 | tally.places)
+        tally.places += 1
+        found.clear()
+        set.sweep((r % (2 * reach)).to_i64() - reach.to_i64(), (scramble(r) % (2 * reach)).to_i64() - reach.to_i64(), mut lows, mut found)
+        for f in found {
+            tally.lows += 1
+            let q = plans[f.plan]
+            let edges = q.agrees(f.low, f.x, f.z, salts, mut m)
+            if edges < gate { continue }
+            tally.solved += 1
+            let draws: Vec<bloodseed.solve.Draw> = []
+            for j in 0..q.nz { for i in 0..q.nx { if q.ink[j * q.nx + i] == 1 { draws.push(.{ salt: 5, x: i.to_i64() + f.x, z: j.to_i64() + f.z, n: 100 }) } } }
+            let solver = bloodseed.solve.Solver.new(move draws)
+            seeds.clear()
+            solver.run_low(f.low, mut seeds)
+            for seed in seeds { out.push(Hit { seed, x: f.x, z: f.z, plan: f.plan, edges }) }
+        }
+    }
+    (move out, tally)
+}
+
+/// How clearly a hit shows its picture in one version, zero if there is land in the way.
+pub fn rank(h: Hit, p: bloodseed.ink.Plan, v: bloodseed.version.Version) -> f64 {
+    let Result.Ok(g) = try bloodseed.gen.map(v, h.seed, "zoom:64", 4 * h.x, 4 * h.z, 4 * p.nx - 6, 4 * p.nz - 6) else { return 0.0 }
+    let full: Vec<u8> = []
+    let sea: f64 = 0.0
+    for c in g.cells {
+        full.push(if c == bloodseed.gen.MUSHROOM_FIELDS { 1 } else { 0 })
+        if c == bloodseed.gen.OCEAN || c == bloodseed.gen.DEEP_OCEAN || c == bloodseed.gen.MUSHROOM_FIELDS { sea += 1.0 }
+    }
+    p.judge(full) * sea / g.cells.len().to_f64()
+}

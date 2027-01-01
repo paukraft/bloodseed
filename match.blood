@@ -1,0 +1,197 @@
+/// How clearly a map shows a picture. Size, place and proportions may vary a little, and the two
+/// colours are free: any figure that stands out from its ground counts.
+namespace bloodseed.match
+
+/// Where the picture was found on a map, in map cells, and how well it shows.
+@derive(Copy)
+pub struct Fit {
+    /// `share * contrast / (contrast + 0.1)`: near one only for a clean shape in two clear colours.
+    pub score: f64 = 0.0
+    /// The part of all colour variation that the picture explains. One means nothing else is there.
+    pub share: f64 = 0.0
+    /// Distance between the mean colours of figure and ground in OKLab. Black to white is one.
+    pub contrast: f64 = 0.0
+    pub x: f64 = 0.0
+    pub z: f64 = 0.0
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+}
+
+/// Ground around the figure that has to be calm, as a part of the figure's size.
+pub const MARGIN: f64 = 0.2
+
+/// A colour as the eye sees distances.
+@derive(Copy)
+pub struct Lab { pub l: f64 = 0.0, pub a: f64 = 0.0, pub b: f64 = 0.0 }
+
+/// OKLab of 0xRRGGBB.
+pub fn lab(rgb: u32) -> Lab {
+    let (r, g, b) = (linear(rgb >> 16), linear(rgb >> 8), linear(rgb))
+    let l = std.f64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let m = std.f64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let s = std.f64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    Lab {
+        l: 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
+        a: 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+        b: 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+    }
+}
+
+/// Light of the lowest eight bits.
+fn linear(byte: u32) -> f64 {
+    let v = (byte & 255).to_f64() / 255.0
+    if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) }
+}
+
+fn edge(v: f64, most: u64) -> u64 { std.num.clamp(v, 0.0, most.to_f64()).to_u64() }
+
+/// The fit of `p` with its box at (`x`, `z`) and size `w` by `h` on a map of `mw` by `mh` cells.
+pub fn at(map: [Lab], mw: u64, mh: u64, p: bloodseed.picture.Picture, x: f64, z: f64, w: f64, h: f64) -> Fit {
+    let (i0, i1) = (edge(x - MARGIN * w + 0.5, mw), edge(x + w + MARGIN * w + 0.5, mw))
+    let (j0, j1) = (edge(z - MARGIN * h + 0.5, mh), edge(z + h + MARGIN * h + 0.5, mh))
+    let (n, st, stt): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    let (s, t): (Lab, Lab) = (Lab {}, Lab {})
+    let square: f64 = 0.0
+    for j in j0..j1 {
+        let y0 = (j.to_f64() - z) / h
+        for i in i0..i1 {
+            let x0 = (i.to_f64() - x) / w
+            let c = map[j * mw + i]
+            let f = if x0 > 1.0 || y0 > 1.0 || x0 < -1.0 / w || y0 < -1.0 / h { 0.0 } else { p.share(x0, y0, x0 + 1.0 / w, y0 + 1.0 / h) }
+            n += 1.0
+            st += f
+            stt += f * f
+            s = Lab { l: s.l + c.l, a: s.a + c.a, b: s.b + c.b }
+            t = Lab { l: t.l + f * c.l, a: t.a + f * c.a, b: t.b + f * c.b }
+            square += c.l * c.l + c.a * c.a + c.b * c.b
+        }
+    }
+    if n < 16.0 { return Fit {} }
+    let vt = stt - st * st / n
+    let vc = square - (s.l * s.l + s.a * s.a + s.b * s.b) / n
+    if vt <= 1.0e-9 || vc <= 1.0e-9 { return Fit {} }
+    let (l, a, b) = (t.l - st * s.l / n, t.a - st * s.a / n, t.b - st * s.b / n)
+    let shared = l * l + a * a + b * b
+    let share = shared / (vt * vc)
+    let contrast = std.f64.sqrt(shared) / vt
+    Fit { score: share * contrast / (contrast + 0.1), share, contrast, x, z, w, h }
+}
+
+/// Precomputed figure weights for repeated scoring at a fixed box on biome-id maps.
+pub struct Mask {
+    pub i0: u64
+    pub i1: u64
+    pub j0: u64
+    pub j1: u64
+    x: f64
+    z: f64
+    w: f64
+    h: f64
+    n: f64
+    st: f64
+    vt: f64
+    valid: bool
+    weights: Vec<f64>
+}
+
+/// Precomputes the figure weights of `p` at (`x`, `z`, `w`, `h`) on maps of `mw` by `mh` cells.
+pub fn Mask.new(mw: u64, mh: u64, p: bloodseed.picture.Picture, x: f64, z: f64, w: f64, h: f64) -> Mask {
+    let (i0, i1) = (edge(x - MARGIN * w + 0.5, mw), edge(x + w + MARGIN * w + 0.5, mw))
+    let (j0, j1) = (edge(z - MARGIN * h + 0.5, mh), edge(z + h + MARGIN * h + 0.5, mh))
+    let (n, st, stt): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    let weights: Vec<f64> = []
+    let inv_w = 1.0 / w
+    let inv_h = 1.0 / h
+    for j in j0..j1 {
+        let y0 = (j.to_f64() - z) * inv_h
+        let y_out = y0 > 1.0 || y0 < -inv_h
+        for i in i0..i1 {
+            let x0 = (i.to_f64() - x) * inv_w
+            let f = if y_out || x0 > 1.0 || x0 < -inv_w { 0.0 } else { p.share(x0, y0, x0 + inv_w, y0 + inv_h) }
+            weights.push(f)
+            n += 1.0
+            st += f
+            stt += f * f
+        }
+    }
+    let vt = if n >= 16.0 { stt - st * st / n } else { 0.0 }
+    Mask { i0, i1, j0, j1, x, z, w, h, n, st, vt, valid: n >= 16.0 && vt > 1.0e-9, weights }
+}
+
+/// Scores a biome-id grid `cells` of stride `mw` (offset by `ox`, `oz`) using `colours` via
+/// per-biome integer counts and weight sums.
+pub fn Mask.score(m: Mask, cells: [u16], mw: u64, ox: u64, oz: u64, colours: [Lab]) -> Fit {
+    if !m.valid { return Fit {} }
+    let counts: [u64; 256] = [0; 256]
+    let fsums: [f64; 256] = [0.0; 256]
+    let max_b: u64 = 0
+    let k: u64 = 0
+    let row_w = m.i1 - m.i0
+    for j in m.j0..m.j1 {
+        let base = (j - oz) * mw + (m.i0 - ox)
+        for di in 0..row_w {
+            let b = cells[base + di].to_u64()
+            counts[b] += 1
+            fsums[b] += m.weights[k]
+            if b > max_b { max_b = b }
+            k += 1
+        }
+    }
+    let (sl, sa, sb): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    let (tl, ta, tb): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    let square: f64 = 0.0
+    for b in 0..=max_b {
+        let cnt = counts[b]
+        if cnt == 0 { continue }
+        let c = colours[b]
+        let nf = cnt.to_f64()
+        let wf = fsums[b]
+        sl += nf * c.l
+        sa += nf * c.a
+        sb += nf * c.b
+        tl += wf * c.l
+        ta += wf * c.a
+        tb += wf * c.b
+        square += nf * (c.l * c.l + c.a * c.a + c.b * c.b)
+    }
+    let vc = square - (sl * sl + sa * sa + sb * sb) / m.n
+    if vc <= 1.0e-9 { return Fit {} }
+    let (l, a, b) = (tl - m.st * sl / m.n, ta - m.st * sa / m.n, tb - m.st * sb / m.n)
+    let shared = l * l + a * a + b * b
+    let share = shared / (m.vt * vc)
+    let contrast = std.f64.sqrt(shared) / m.vt
+    Fit { score: share * contrast / (contrast + 0.1), share, contrast, x: m.x, z: m.z, w: m.w, h: m.h }
+}
+
+/// The best fit near a first guess: up to `reach` cells away, up to `loose` larger, smaller or
+/// out of proportion.
+pub fn near(map: [Lab], mw: u64, mh: u64, p: bloodseed.picture.Picture, guess: Fit, reach: f64, loose: f64) -> Fit {
+    let best = at(map, mw, mh, p, guess.x, guess.z, guess.w, guess.h)
+    let (move_by, grow_by) = (reach / 2.0, loose / 2.0)
+    while move_by > 0.2 {
+        let better = false
+        for k in 0..8u64 {
+            let sign: f64 = if k % 2 == 0 { 1.0 } else { -1.0 }
+            let (dx, dz, dw, dh): (f64, f64, f64, f64) = match k / 2 {
+                0 => (sign * move_by, 0.0, 0.0, 0.0)
+                1 => (0.0, sign * move_by, 0.0, 0.0)
+                2 => (0.0, 0.0, sign * grow_by * best.w, 0.0)
+                _ => (0.0, 0.0, 0.0, sign * grow_by * best.h)
+            }
+            let (w, h) = (best.w + dw, best.h + dh)
+            let (x, z) = (best.x + dx - dw / 2.0, best.z + dz - dh / 2.0)
+            let stretch = w / h / (guess.w / guess.h)
+            if w / guess.w > 1.0 + loose || guess.w / w > 1.0 + loose || stretch > 1.0 + loose || 1.0 / stretch > 1.0 + loose { continue }
+            let f = at(map, mw, mh, p, x, z, w, h)
+            if f.score > best.score {
+                best = f
+                better = true
+            }
+        }
+        if !better {
+            move_by /= 2.0
+            grow_by /= 2.0
+        }
+    }
+    best
+}

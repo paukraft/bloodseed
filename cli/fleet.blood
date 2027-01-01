@@ -1,0 +1,388 @@
+/// Runs one bloodseed command on many Boat machines and merges what they find.
+/// One loop drives everything: a machine has at most one `boat` process at a time, and the end of that process decides
+/// what the machine does next. Machines take shards from a common queue, so a failed shard goes to whoever is free.
+namespace bloodseed.cli.fleet
+
+/// Every machine carries this label with the name of its run as value. Only machines with it are ever deleted.
+const LABEL: str = "bloodseed-fleet"
+const HOME: str = "/home/user"
+/// Each running `boat` process holds a few open files, and 1024 is the usual limit.
+const MOST: u64 = 200
+/// A shard that failed on this many machines is given up. So is the run after this many failed uploads in a row.
+const TRIES: u64 = 3
+const SECOND: u64 = 1000000000
+/// Pause before asking again for a machine, and how long none may come before giving up.
+const AGAIN: u64 = 10 * SECOND
+const PATIENCE: u64 = 600 * SECOND
+/// Time between two starts. Boat includes some hundred starts a minute in its large plan and charges for more.
+const PACE: u64 = 650000000
+
+pub struct Options {
+    pub machines: u64
+    /// Machine size, as in `boat new --type`.
+    pub kind: str = "large"
+    /// Most lines to print.
+    pub keep: u64 = 50
+    /// Seconds after which Boat deletes a machine by itself, for the case that this program is killed.
+    pub ttl: u64 = 7200
+    /// Number of the first shard. A later run continues with fresh seeds from here.
+    pub first: u64 = 0
+    /// For a command that divides its search: the number of shards, given to every machine as `--shards`. 0 for the others.
+    pub shards: u64 = 0
+    /// How to call the Boat CLI. May hold words before the subcommand, such as `farm boat`.
+    pub boat: str = "boat"
+    /// The bloodseed command, without the program name and without `--shard`.
+    pub command: Vec<str>
+}
+
+/// The fleet did not start. The message says the way out.
+@derive(Eq, Show)
+pub struct Refused { pub message: str }
+
+/// How a run ended.
+@derive(Copy, Eq, Show)
+pub enum End { Complete, Incomplete, Interrupted, MachinesLeft }
+
+/// Exit status for the command line.
+pub fn End.code(e: End) -> u8 { match e { .Complete => 0, .Incomplete => 1, .MachinesLeft => 3, .Interrupted => 130 } }
+
+/// A file to copy to every machine.
+pub struct Upload { pub from: str, pub to: str }
+
+@derive(Copy)
+enum Step { Start, Copy { file: u64 }, Work { shard: u64 }, Delete }
+
+/// One running `boat` process.
+linear struct Job { child: std.sys.IoChild, step: Step, slot: u64, since: u64, got: std.bytes.Bytes }
+
+/// A place for one machine. It has none while `id` is empty.
+struct Slot { id: str = "", busy: bool = false, wake: u64 = 0 }
+
+struct Fleet {
+    o: Options
+    label: str
+    uploads: Vec<Upload>
+    args: Vec<str>
+    slots: Vec<Slot>
+    queue: std.VecDeque<u64>
+    /// Failures per shard.
+    failures: Vec<u64>
+    done: u64 = 0
+    /// Uploads that failed since the last good one.
+    refused: u64 = 0
+    lines: Vec<str> = []
+    /// Why no more work is given out.
+    stop: Option<str> = .None
+    /// When a machine last came or finished something.
+    moved: u64
+    /// When the last machine was asked for.
+    asked: u64 = 0
+}
+
+/// Splits the output of `boat exec` into what the program wrote to stdout and to stderr. Boat sends it as it is or as
+/// one JSON object per piece, and a piece may end in the middle of a line.
+pub fn unpack(text: str) -> (str, str) {
+    let (out, err) = ("", "")
+    for line in text.lines() {
+        if line.starts_with("{") {
+            let v = json(line)
+            let kind = word(v, "type")
+            let data = word(v, "data")
+            if kind == "stdout" { out.push(data); continue }
+            if kind == "stderr" { err.push(data); continue }
+            if kind == "attached" || kind == "started" || kind == "exit" || kind == "error" { continue }
+        }
+        out.push(line)
+        out.push("\n")
+    }
+    (out, err)
+}
+
+/// The JSON value of a text, null when it is none.
+fn json(text: str) -> std.json.Value { std.json.decode<std.json.Value>(text) ?? std.json.Value.Null }
+
+fn word(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(w) && w.as_str() is .Some(s) { s } else { "" }
+}
+
+/// The number that orders a line: its `rank`, else its `score`, as `rank=0.5` or as a field of a JSON object.
+pub fn worth(line: str) -> Option<f64> {
+    if line.starts_with("{") {
+        let v = json(line)
+        for key in ["rank", "score"] { if v.get_view(key) is .Some(n) { return n.as_f64() } }
+        return .None
+    }
+    let words = line.split(" ")
+    for key in ["rank=", "score="] {
+        for w in words { if w.starts_with(key) { return .Some(std.num.parse_f64(w[key.len()..w.len()]) catch { std.Malformed { .. } => return .None }) } }
+    }
+    .None
+}
+
+/// The best `keep` different lines, best first. Lines without a number follow in the order they came.
+pub fn merge(lines: Vec<str>, keep: u64) -> Vec<str> {
+    let seen: std.Set<str> = std.Set.new()
+    let ranked: Vec<(f64, str)> = []
+    for line in lines { if line.trim() != "" && seen.insert(line.clone()) { ranked.push((worth(line) ?? std.f64.NEG_INFINITY, line.clone())) } }
+    ranked.sort_by({ (a: (f64, str), b: (f64, str)) -> Ordering => b.0.cmp(a.0) })
+    ranked.truncate(std.num.min(keep, ranked.len()))
+    [r.1.clone() for r in ranked]
+}
+
+/// Finds the files a command names, alone or as `--option=file`, and rewrites the command to their place on a machine.
+pub fn collect(command: Vec<str>) -> (Vec<Upload>, Vec<str>) needs { std.sys.Fs } {
+    let (files, args): (Vec<Upload>, Vec<str>) = ([], [])
+    for a in command {
+        let cut = if a.starts_with("-") { (a.find("=") catch { NotFound => a.len() - 1 }) + 1 } else { 0 }
+        let path = a[cut..a.len()].clone()
+        let is_file = path != "" && (std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => { args.push(a.clone()); continue } }).kind is .File | .Symlink
+        if !is_file { args.push(a.clone()); continue }
+        let to = "$HOME/in/${files.len()}-${std.path.file_name(path) ?? "file"}"
+        args.push("${a[0..cut]}$to")
+        files.push(Upload { from: path, to })
+    }
+    (files, args)
+}
+
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("fleet: $text") }
+
+/// A call of the Boat CLI. `limit` is in seconds, 0 for none.
+fn call(boat: str, args: Vec<str>, limit: u64) -> std.sys.Command {
+    let words = [w.clone() for w in boat.split(" ") if w != ""]
+    let c = std.sys.command(words[0])
+    for w in words.slice(1, words.len()) { std.sys.arg(mut c, w) }
+    for a in args { std.sys.arg(mut c, a) }
+    std.sys.timeout(mut c, limit * SECOND)
+    c
+}
+
+/// The command of a step.
+fn Fleet.command(f: Fleet, step: Step, slot: u64) -> std.sys.Command {
+    let id = f.slots[slot].id.clone()
+    match step {
+        .Start => call(f.o.boat, ["new", "--json", "--no-env", "--no-snapshots", "--fail-fast", "--type", f.o.kind.clone(), "--ttl", "${f.o.ttl}", "--name", f.label.clone(), "--label", "$LABEL=${f.label}"], 180)
+        .Copy { file } => call(f.o.boat, ["files", "put", "--json", id, f.uploads[file].from.clone(), f.uploads[file].to.clone()], 900)
+        .Work { shard } => {
+            // Boat runs the words after `--` as they are. The upload has no execute bit yet.
+            let c = call(f.o.boat, ["exec", id, "--json", "--stream", "--timeout", "0", "--", "bash", "-c", "chmod +x bloodseed && exec ./bloodseed \"$$@\"", "bloodseed"], 0)
+            for a in f.args { std.sys.arg(mut c, a) }
+            std.sys.arg(mut c, "--shard")
+            std.sys.arg(mut c, "$shard")
+            if f.o.shards > 0 { for a in ["--shards", "${f.o.shards}"] { std.sys.arg(mut c, a) } }
+            c
+        }
+        .Delete => call(f.o.boat, ["delete", id, "--yes", "--json"], 60)
+    }
+}
+
+/// What went wrong in a `boat` call: Boat's own message, else the last line on stderr, else the exit status.
+struct Trouble { message: str, code: str, status: u64 }
+
+fn trouble(out: std.sys.Output, err: str) -> Trouble {
+    for text in [out.stderr.clone(), out.stdout.clone()] {
+        for line in text.lines() {
+            let v = json(line)
+            if word(v, "event") == "error" || word(v, "type") == "error" {
+                let status = if v.get_view("status") is .Some(s) { s.as_u64() ?? 0 } else { 0 }
+                return Trouble { message: "${word(v, "error")} ${word(v, "message")}".trim(), code: word(v, "code"), status }
+            }
+        }
+    }
+    let said = last_line(err)
+    Trouble { message: if said == "" { "it ended with ${out.status}" } else { said }, code: "", status: 0 }
+}
+
+fn last_line(text: str) -> str {
+    let last = ""
+    for line in text.lines() { if line.trim() != "" { last = line.trim() } }
+    last
+}
+
+/// Whether a later try can bring a machine: none is ready, too many starts, or Boat cannot be reached.
+fn Trouble.passes(t: Trouble) -> bool {
+    t.code == "no_ready_machine" || t.status == 408 || t.status == 409 || t.status == 429 || t.status >= 500 || t.message.contains("could not reach")
+}
+
+fn Fleet.spawn(mut f: Fleet, mut jobs: Vec<Job>, step: Step, slot: u64) needs { std.sys.Process } {
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(f.command(step, slot), how) catch { std.sys.IoError { .. } => {
+        f.stop = .Some("cannot start `${f.o.boat}`")
+        return
+    } }
+    f.slots[slot].busy = true
+    jobs.push_linear(move Job { child, step, slot, since: std.perf.now_ns(), got: std.bytes.Bytes.new() })
+}
+
+/// Gives a ready machine the next shard, or deletes it when none is left.
+fn Fleet.assign(mut f: Fleet, mut jobs: Vec<Job>, slot: u64) needs { std.sys.Process } {
+    if f.stop is .Some(_) { return }
+    f.spawn(mut jobs, if f.queue.pop_front() is .Some(shard) { .Work { shard } } else { .Delete }, slot)
+}
+
+/// Deletes one machine. After a stop the last clean up deletes all of them in one call.
+fn Fleet.release(mut f: Fleet, mut jobs: Vec<Job>, slot: u64) needs { std.sys.Process } {
+    if f.stop is .None { f.spawn(mut jobs, .Delete, slot) }
+}
+
+/// Takes what a process has written so far. Without this it stops at a full pipe.
+fn Job.drain(mut j: Job) {
+    while (j.child.read_stdout_within(mut j.got, 0) catch { std.sys.IoError { .. } => 0 }) > 0 {}
+}
+
+/// Collects a process that ended, or stops it and keeps what came until then.
+fn Job.end(move j: Job, ended: bool) -> std.sys.Output needs { std.sys.Process } {
+    j.drain()
+    let Job { child, got, .. } = move j
+    let stdout = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move got))
+    if !ended {
+        std.sys.IoChild.abort(move child)
+        // The last line may be cut in the middle.
+        let whole = stdout[0..(stdout.rfind("\n") catch { NotFound => 0 })].clone()
+        return std.sys.Output { status: .Unknown, stdout: whole, stderr: "" }
+    }
+    let rest = std.sys.IoChild.close(move child) catch { std.sys.IoError { .. } => std.sys.Output { status: .Unknown, stdout: "", stderr: "" } }
+    std.sys.Output { status: rest.status, stdout, stderr: rest.stderr }
+}
+
+/// Acts on the end of a `boat` process.
+fn Fleet.finish(mut f: Fleet, mut jobs: Vec<Job>, step: Step, slot: u64, since: u64, out: std.sys.Output) needs { std.sys.Process, std.sys.Stdio } {
+    f.slots[slot].busy = false
+    let good = out.status is .Code(0)
+    let now = std.perf.now_ns()
+    match step {
+        .Start => {
+            for line in out.stdout.lines() {
+                let v = json(line)
+                if word(v, "id") != "" { f.slots[slot].id = word(v, "id") }
+            }
+            if good && f.slots[slot].id != "" {
+                f.moved = now
+                if f.stop is .None && f.queue.len() > 0 { f.spawn(mut jobs, .Copy { file: 0 }, slot) } else { f.release(mut jobs, slot) }
+                return
+            }
+            let t = trouble(out, out.stderr)
+            f.slots[slot].wake = now + AGAIN
+            if f.slots[slot].id != "" { f.release(mut jobs, slot) }
+            if f.stop is .Some(_) { return }
+            if t.passes() { say("no machine yet (${t.message}), trying again in ${AGAIN / SECOND} s") } else { f.stop = .Some("no machine: ${t.message}") }
+        }
+        .Copy { file } => {
+            if good { f.refused = 0 }
+            if good && file + 1 < f.uploads.len() { f.spawn(mut jobs, .Copy { file: file + 1 }, slot); return }
+            if good { f.assign(mut jobs, slot); return }
+            if f.stop is .Some(_) { return }
+            let why = trouble(out, out.stderr).message
+            f.refused += 1
+            if f.refused == TRIES { f.stop = .Some("cannot upload ${f.uploads[file].from}: $why"); return }
+            say("machine ${f.slots[slot].id} took no upload ($why), using another")
+            f.slots[slot].wake = now + AGAIN
+            f.release(mut jobs, slot)
+        }
+        .Work { shard } => {
+            f.moved = now
+            let (text, err) = unpack(out.stdout)
+            let before = f.lines.len()
+            for line in text.lines() {
+                // A JSON line without a seed is the report of one machine. It has no place among the results.
+                if line.starts_with("{") && json(line).get_view("seed") is .None { say("shard $shard: $line") } else { f.lines.push(line.clone()) }
+            }
+            if good {
+                f.done += 1
+                say("shard $shard done after ${(now - since) / SECOND} s, ${f.lines.len() - before} lines. ${last_line(err)}")
+                f.assign(mut jobs, slot)
+                return
+            }
+            if f.stop is .Some(_) { return }
+            let why = trouble(out, "$err\n${out.stderr}").message
+            // Status 2 is how bloodseed refuses a command. No other machine would take it, unless one already did.
+            if out.status is .Code(2) && f.done == 0 { f.stop = .Some("the command does not work: $why") } else {
+                let k = shard - f.o.first
+                f.failures[k] += 1
+                let again = f.failures[k] < TRIES
+                say("shard $shard failed on ${f.slots[slot].id} ($why)${if again { ", giving it to another machine" } else { ", given up" }}")
+                if again { f.queue.push_back(shard) }
+            }
+            f.release(mut jobs, slot)
+        }
+        // The last clean up deletes by label what could not be deleted here.
+        .Delete => f.slots[slot].id = ""
+    }
+}
+
+/// Deletes every machine of this run and asks Boat whether one is left.
+fn Fleet.clean_up(f: Fleet) -> bool needs { std.sys.Process, std.sys.Clock } {
+    for n in 0..20u64 {
+        if n > 0 { std.sys.Clock.sleep(std.time.seconds(3)) }
+        let label = "$LABEL=${f.label}"
+        let list = try {
+            // Only the list counts. A failed delete shows there and is tried again.
+            std.sys.Process.run_status(call(f.o.boat, ["delete", "--label", label.clone(), "--yes", "--json"], 60))?
+            std.sys.Process.run_status(call(f.o.boat, ["list", "--label", label, "--json"], 60))?
+        } catch { std.sys.IoError { .. } => continue }
+        let v = json(list.stdout)
+        if list.status is .Code(0) && v.get_view("sandboxes") is .Some(left) && left.len() == 0 { return true }
+    }
+    false
+}
+
+/// Runs `o.command` with `--shard` on every machine and prints the merged lines. Always deletes its machines.
+pub fn run(o: Options) -> End needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Signals } fails { Refused, std.sys.IoError } {
+    if o.machines == 0 || o.machines > MOST { fail Refused { message: "--machines must be 1 to $MOST" } }
+    if o.boat.trim() == "" { fail Refused { message: "--boat is empty" } }
+    if o.command.len() == 0 { fail Refused { message: "no command. Write it after --, for example: bloodseed fleet --machines 8 -- picture logo.png" } }
+    for a in o.command { if a == "--shard" || a.starts_with("--shard=") { fail Refused { message: "leave out --shard: the fleet gives every machine its own. --first sets the first number." } } }
+    if (try std.sys.Process.run_status(call(o.boat, ["--version"], 60))) is .Err(_) { fail Refused { message: "cannot run `${o.boat}`. Install the Boat CLI (https://boat.dev) or name it with --boat." } }
+    let (files, args) = collect(o.command)
+    let uploads: Vec<Upload> = [Upload { from: std.sys.Process.self_path()?, to: "$HOME/bloodseed" }]
+    for u in move files { uploads.push(move u) }
+    let queue: std.VecDeque<u64> = std.VecDeque.new()
+    for k in 0..o.machines { queue.push_back(o.first + k) }
+    let f = Fleet {
+        o: o.clone(), label: "bloodseed-${std.sys.Clock.wall().ns / SECOND.to_i64()}-${std.sys.Process.pid()}", uploads, args,
+        slots: [Slot {} for _ in 0..o.machines], queue, failures: Vec.filled(o.machines, 0), moved: std.perf.now_ns()
+    }
+    let watcher = std.sys.Signals.open([.Int, .Term, .Hup])?
+    say("run ${f.label}: ${o.machines} machines of type ${o.kind}")
+    let interrupted = f.drive(watcher)
+    let clean = f.clean_up()
+    std.sys.Signals.close(move watcher)?
+    if f.stop is .Some(why) { say("stopped: $why") }
+    say("${f.done} of ${o.machines} shards done, ${f.lines.len()} lines. ${if clean { "No machine is left." } else { "MACHINES MAY BE LEFT. Delete them: ${o.boat} delete --label $LABEL=${f.label} --yes" }}")
+    for line in merge(f.lines, o.keep) { std.sys.Stdio.write_out("$line\n")? }
+    if !clean { .MachinesLeft } else if interrupted { .Interrupted } else if f.done < o.machines { .Incomplete } else { .Complete }
+}
+
+/// Runs until every shard is done or given up, or until a signal. Tells whether a signal came.
+fn Fleet.drive(mut f: Fleet, watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Signals } {
+    let interrupted = false
+    let jobs: Vec<Job> = Vec.new_linear<Job>()
+    while true {
+        let now = std.perf.now_ns()
+        // One new machine per turn.
+        let starting: u64 = 0
+        let working: u64 = 0
+        for j in jobs { if j.step is .Start | .Copy { .. } { starting += 1 } else { working += 1 } }
+        if f.stop is .None && f.queue.len() > starting && now - f.asked >= PACE {
+            for k in 0..f.slots.len() { if !f.slots[k].busy && f.slots[k].wake <= now { f.slots[k].id = ""; f.asked = now; f.spawn(mut jobs, .Start, k); break } }
+        }
+        if f.stop is .None && f.queue.len() > 0 && working == 0 && now - f.moved > PATIENCE { f.stop = .Some("no machine was free for ${PATIENCE / SECOND} s. Try another --type or fewer --machines.") }
+        if jobs.len() == 0 && (f.stop is .Some(_) || f.queue.len() == 0) { break }
+        if (std.sys.Signals.wait(watcher, .Some(SECOND / 10)) ?? .None) is .Some(_) && !interrupted {
+            interrupted = true
+            f.stop = .Some("interrupted")
+            say("interrupted, deleting the machines")
+        }
+        let i: u64 = 0
+        while i < jobs.len() {
+            jobs[i].drain()
+            let ended = jobs[i].child.wait_within(0) catch { std.sys.IoError { .. } => .Some(.Unknown) }
+            let halted = f.stop is .Some(_) && jobs[i].step is .Copy { .. } | .Work { .. }
+            if ended is .None && !halted { i += 1; continue }
+            let j = jobs.swap_remove(i) catch { NotFound => break }
+            let (step, slot, since) = (j.step, j.slot, j.since)
+            f.finish(mut jobs, step, slot, since, Job.end(move j, ended is .Some(.Code(_)) | .Some(.Signal(_))))
+        }
+    }
+    Vec.drain_with(move jobs) { move j => { let _ = Job.end(move j, false) } }
+    interrupted
+}

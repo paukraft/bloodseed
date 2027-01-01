@@ -1,0 +1,594 @@
+map-1.6	Minecraft 1.6.4	1	3378.85	maps	d4c4451bd5cb5a59
+map-1.12	Minecraft 1.12.2	1	1271.43	maps	f03ec7d2657075c0
+land	Minecraft 1.6.4	1	4366.09	maps	ae40cf0d08178587
+continents	Minecraft 1.6.4	1	4.32395e+06	seeds	one by one: 5081 with 3 cells, 0 with 8
+mushroom	Minecraft 1.12.2	1	24.5812	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	mc_biome	1	45.3027	maps	d4c4451bd5cb5a59
+map-1.12	mc_biome	1	6.04856	maps	f03ec7d2657075c0
+land	mc_biome	1	65.8561	maps	ae40cf0d08178587
+continents	mc_biome BiomeDevice	1	1.01217e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	mc_biome BiomeDevice	1	260.542	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+map-1.6	cubiomes	1	5185.38	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	1	38335.75949812863	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	1	14738.43983203881	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	1	2687.99	maps	f03ec7d2657075c0
+map-1.12	bloodseed	1	23192.284716803937	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	1	9178.294947690947	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	1	10765.7	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	1	29054.36083914831	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	1	18754.571869383843	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	1	6903.05	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	1	20070.821096488224	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	1	17425.72235420835	maps	49b9f69fe1c6285c
+land	cubiomes	1	7808.48	maps	ae40cf0d08178587
+land	bloodseed	1	152743.4501193333	maps	ae40cf0d08178587
+land	bloodseed, AVX2	1	35017.17610346634	maps	ae40cf0d08178587
+continents	cubiomes	1	8.22336e+06	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	1	2.2395662230839256e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	1	1.8022030839542532e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	1	53.6408	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	1	42462.38423250345	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	1	20640.76532463252	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	1	7.42013e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	1	1.31234e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	1	3.17656e+11	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	1	959.243	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	1	5802.84	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	1	425.664	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	cubiomes	8	28991.7	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	8	172559.29968855207	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	8	83636.75959084148	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	8	13323.5	maps	f03ec7d2657075c0
+map-1.12	bloodseed	8	105774.17252871855	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	8	43566.92816337493	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	8	46863.8	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	8	124959.28133480599	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	8	83907.81808651205	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	8	37759.5	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	8	114321.59685443954	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	8	67919.46632493282	maps	49b9f69fe1c6285c
+land	cubiomes	8	38027.9	maps	ae40cf0d08178587
+land	bloodseed	8	568105.2783018248	maps	ae40cf0d08178587
+land	bloodseed, AVX2	8	147872.98727094152	maps	ae40cf0d08178587
+continents	cubiomes	8	2.33705e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	8	9.50729930723164e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	8	6.9984599488488504e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	8	201.042	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	8	220468.37658553504	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	8	86814.84063807945	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	8	2.95384e+08	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	8	5.71963e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	8	1.05046e+12	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	8	2366.15	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	8	25024	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	8	1179.47	hits	one by one: 297 seeds, sum 000000000481b282
+continents-all	bloodseed	8	1167605810.4582381	hits	all: 183965067060 seeds
+continents-all	bloodseed, AVX2	8	808181937.6831807	hits	all: 183965067060 seeds
+map-1.6	Minecraft 1.6.4	1	3133.39	maps	d4c4451bd5cb5a59
+map-1.12	Minecraft 1.12.2	1	1304.22	maps	f03ec7d2657075c0
+land	Minecraft 1.6.4	1	5070.39	maps	ae40cf0d08178587
+continents	Minecraft 1.6.4	1	5.11030e+06	seeds	one by one: 5081 with 3 cells, 0 with 8
+mushroom	Minecraft 1.12.2	1	24.9741	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	mc_biome	1	45.3975	maps	d4c4451bd5cb5a59
+map-1.12	mc_biome	1	5.40128	maps	f03ec7d2657075c0
+land	mc_biome	1	64.1633	maps	ae40cf0d08178587
+continents	mc_biome BiomeDevice	1	9.06946e+09	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	mc_biome BiomeDevice	1	240.385	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+map-1.6	cubiomes	1	5546.7	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	1	36633.51366040004	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	1	11892.111409340623	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	1	2582.58	maps	f03ec7d2657075c0
+map-1.12	bloodseed	1	23335.599507851275	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	1	9994.650699283338	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	1	10846.9	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	1	31489.611911213997	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	1	23241.0751527514	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	1	8276.84	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	1	19878.286355887794	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	1	18068.226608391637	maps	49b9f69fe1c6285c
+land	cubiomes	1	8149.47	maps	ae40cf0d08178587
+land	bloodseed	1	155583.11848795676	maps	ae40cf0d08178587
+land	bloodseed, AVX2	1	27456.982754542878	maps	ae40cf0d08178587
+continents	cubiomes	1	9.57761e+06	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	1	2.145172460610217e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	1	1.485243512078651e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	1	50.3546	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	1	42938.58428899559	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	1	16427.279677469352	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	1	6.46004e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	1	1.2627e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	1	2.89202e+11	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	1	804.111	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	1	5833.83	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	1	428.097	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	cubiomes	8	37719.5	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	8	224163.42415878957	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	8	94684.63466403438	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	8	15270.9	maps	f03ec7d2657075c0
+map-1.12	bloodseed	8	114473.80593049592	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	8	42309.69928811071	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	8	50506.5	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	8	120409.43878061397	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	8	84657.08293778171	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	8	43427.8	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	8	103197.59875286528	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	8	64507.04399543846	maps	49b9f69fe1c6285c
+land	cubiomes	8	40791.4	maps	ae40cf0d08178587
+land	bloodseed	8	657878.1670767902	maps	ae40cf0d08178587
+land	bloodseed, AVX2	8	171311.57678135534	maps	ae40cf0d08178587
+continents	cubiomes	8	2.55044e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	8	1.1099559506594478e17	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	8	7.46970681050584e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	8	175.044	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	8	151299.70742467613	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	8	96583.7784893262	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	8	3.30119e+08	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	8	8.52444e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	8	8.84125e+11	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	8	3382.44	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	8	26242.6	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	8	1193.73	hits	one by one: 297 seeds, sum 000000000481b282
+continents-all	bloodseed	8	1145071676.115407	hits	all: 183965067060 seeds
+continents-all	bloodseed, AVX2	8	843548020.2241006	hits	all: 183965067060 seeds
+map-1.6	Minecraft 1.6.4	1	3503.41	maps	d4c4451bd5cb5a59
+map-1.12	Minecraft 1.12.2	1	1655.66	maps	f03ec7d2657075c0
+land	Minecraft 1.6.4	1	5672.05	maps	ae40cf0d08178587
+continents	Minecraft 1.6.4	1	5.64172e+06	seeds	one by one: 5081 with 3 cells, 0 with 8
+mushroom	Minecraft 1.12.2	1	34.8750	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	mc_biome	1	60.2486	maps	d4c4451bd5cb5a59
+map-1.12	mc_biome	1	7.31660	maps	f03ec7d2657075c0
+land	mc_biome	1	87.8200	maps	ae40cf0d08178587
+continents	mc_biome BiomeDevice	1	1.11468e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	mc_biome BiomeDevice	1	722.669	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+map-1.6	cubiomes	1	5985.78	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	1	46751.963332921376	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	1	17435.560937394996	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	1	2898.21	maps	f03ec7d2657075c0
+map-1.12	bloodseed	1	30267.74657173863	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	1	9440.429471550982	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	1	12489.1	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	1	36380.09293174685	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	1	25629.629721896294	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	1	8558.71	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	1	31216.20268072309	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	1	20576.062772250665	maps	49b9f69fe1c6285c
+land	cubiomes	1	8475.24	maps	ae40cf0d08178587
+land	bloodseed	1	167720.89916042835	maps	ae40cf0d08178587
+land	bloodseed, AVX2	1	39851.58939731344	maps	ae40cf0d08178587
+continents	cubiomes	1	1.25045e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	1	3.695267067446202e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	1	2.5371019212329944e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	1	58.1859	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	1	63088.09989606158	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	1	22156.588612357904	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	1	1.07535e+08	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	1	1.54781e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	1	2.62181e+11	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	1	934.134	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	1	6127.93	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	1	517.669	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	cubiomes	8	28023.2	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	8	174177.24987209152	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	8	70493.2171498053	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	8	12750.3	maps	f03ec7d2657075c0
+map-1.12	bloodseed	8	112402.05787851303	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	8	40278.01217203341	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	8	52105.9	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	8	132143.9657879603	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	8	90213.50951110812	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	8	34444.5	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	8	102794.1086653291	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	8	77958.36599113839	maps	49b9f69fe1c6285c
+land	cubiomes	8	36399.5	maps	ae40cf0d08178587
+land	bloodseed	8	558143.5020509128	maps	ae40cf0d08178587
+land	bloodseed, AVX2	8	164909.1553655021	maps	ae40cf0d08178587
+continents	cubiomes	8	4.04304e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	8	1.4713311773797558e17	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	8	1.1118378108762546e17	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	8	418.91	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	8	274625.2547439429	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	8	94747.91835589719	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	8	2.77065e+08	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	8	6.6982e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	8	1.223e+12	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	8	4494.61	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	8	26771.5	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	8	1609.8	hits	one by one: 297 seeds, sum 000000000481b282
+continents-all	bloodseed	8	1186640953.2287645	hits	all: 183965067060 seeds
+continents-all	bloodseed, AVX2	8	845584756.985318	hits	all: 183965067060 seeds
+map-1.6	Minecraft 1.6.4	1	3972.80	maps	d4c4451bd5cb5a59
+map-1.12	Minecraft 1.12.2	1	1572.03	maps	f03ec7d2657075c0
+land	Minecraft 1.6.4	1	5767.49	maps	ae40cf0d08178587
+continents	Minecraft 1.6.4	1	5.68204e+06	seeds	one by one: 5081 with 3 cells, 0 with 8
+mushroom	Minecraft 1.12.2	1	35.3422	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	mc_biome	1	61.3846	maps	d4c4451bd5cb5a59
+map-1.12	mc_biome	1	7.46077	maps	f03ec7d2657075c0
+land	mc_biome	1	83.5007	maps	ae40cf0d08178587
+continents	mc_biome BiomeDevice	1	1.13637e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	mc_biome BiomeDevice	1	820.015	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+map-1.6	cubiomes	1	6192.69	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	1	44829.14030759213	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	1	17258.749791943883	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	1	2875.92	maps	f03ec7d2657075c0
+map-1.12	bloodseed	1	29695.310531334308	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	1	9594.670119299755	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	1	12183.1	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	1	36494.161680892845	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	1	26982.060038407773	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	1	8716.67	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	1	30042.501615225712	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	1	20168.296660755645	maps	49b9f69fe1c6285c
+land	cubiomes	1	8556.96	maps	ae40cf0d08178587
+land	bloodseed	1	158335.84554923477	maps	ae40cf0d08178587
+land	bloodseed, AVX2	1	39674.78417538319	maps	ae40cf0d08178587
+continents	cubiomes	1	1.16974e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	1	3.775542636523859e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	1	2.450528352605385e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	1	57.5221	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	1	63885.82008959878	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	1	21692.191153160886	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	1	1.05028e+08	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	1	1.58463e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	1	3.46421e+11	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	1	945.644	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	1	6244.37	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	1	560.791	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	cubiomes	8	46799.1	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	8	335729.6747045151	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	8	109509.79581353246	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	8	13421.6	maps	f03ec7d2657075c0
+map-1.12	bloodseed	8	114756.31203166679	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	8	42621.81507144957	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	8	47301.3	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	8	118378.09329453517	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	8	88411.5223673642	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	8	37548.2	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	8	106903.12544038764	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	8	79193.75771380146	maps	49b9f69fe1c6285c
+land	cubiomes	8	42159.6	maps	ae40cf0d08178587
+land	bloodseed	8	579084.6045194988	maps	ae40cf0d08178587
+land	bloodseed, AVX2	8	151482.49976357108	maps	ae40cf0d08178587
+continents	cubiomes	8	2.92392e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	8	1.3938100128069891e17	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	8	8.594428135020877e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	8	206.17	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	8	208448.80279517066	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	8	119625.00953735453	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	8	4.27016e+08	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	8	9.83743e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	8	1.06093e+12	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	8	4596.14	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	8	27210	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	8	1584.94	hits	one by one: 297 seeds, sum 000000000481b282
+continents-all	bloodseed	8	1206948275.8226812	hits	all: 183965067060 seeds
+continents-all	bloodseed, AVX2	8	821978332.164781	hits	all: 183965067060 seeds
+map-1.6	Minecraft 1.6.4	1	4095.33	maps	d4c4451bd5cb5a59
+map-1.12	Minecraft 1.12.2	1	1619.76	maps	f03ec7d2657075c0
+land	Minecraft 1.6.4	1	5342.91	maps	ae40cf0d08178587
+continents	Minecraft 1.6.4	1	5.33110e+06	seeds	one by one: 5081 with 3 cells, 0 with 8
+mushroom	Minecraft 1.12.2	1	35.0957	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	mc_biome	1	68.9189	maps	d4c4451bd5cb5a59
+map-1.12	mc_biome	1	8.00193	maps	f03ec7d2657075c0
+land	mc_biome	1	88.5202	maps	ae40cf0d08178587
+continents	mc_biome BiomeDevice	1	1.28787e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	mc_biome BiomeDevice	1	917.218	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+map-1.6	cubiomes	1	6575.3	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	1	52413.44700842088	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	1	19323.261134995413	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	1	3118.47	maps	f03ec7d2657075c0
+map-1.12	bloodseed	1	33421.394586095696	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	1	10643.39891517287	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	1	13750.5	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	1	39019.67914108087	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	1	29388.152708153244	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	1	9822.71	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	1	32974.46304662597	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	1	21259.409378051114	maps	49b9f69fe1c6285c
+land	cubiomes	1	9214.1	maps	ae40cf0d08178587
+land	bloodseed	1	174329.537663283	maps	ae40cf0d08178587
+land	bloodseed, AVX2	1	42121.67821532374	maps	ae40cf0d08178587
+continents	cubiomes	1	1.26565e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	1	4.0475944515122424e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	1	2.4923177891446492e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	1	57.5396	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	1	64828.20798141214	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	1	20755.36777064085	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	1	9.0197e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	1	1.53965e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	1	3.17646e+11	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	1	911.95	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	1	6077.72	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	1	538.968	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	cubiomes	8	45657	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	8	318000.21826243104	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	8	135463.7016283603	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	8	21490.7	maps	f03ec7d2657075c0
+map-1.12	bloodseed	8	210823.58307504756	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	8	77345.68186664603	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	8	97838.2	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	8	269204.7782212715	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	8	199078.7232679089	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	8	76515.5	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	8	244460.5134960771	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	8	151144.9443737034	maps	49b9f69fe1c6285c
+land	cubiomes	8	73677.2	maps	ae40cf0d08178587
+land	bloodseed	8	1307601.9210296916	maps	ae40cf0d08178587
+land	bloodseed, AVX2	8	319236.29108468536	maps	ae40cf0d08178587
+continents	cubiomes	8	9.01377e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	8	2.7243522528187094e17	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	8	1.843931531906136e17	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	8	471.71	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	8	406340.6272585206	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	8	166629.0829053232	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	8	7.30864e+08	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	8	1.1223e+11	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	8	2.46115e+12	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	8	6753.13	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	8	43396.4	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	8	3606.8	hits	one by one: 297 seeds, sum 000000000481b282
+continents-all	bloodseed	8	2549280320.003179	hits	all: 183965067060 seeds
+continents-all	bloodseed, AVX2	8	1874631214.6041617	hits	all: 183965067060 seeds
+map-1.6	Minecraft 1.6.4	1	4490.83	maps	d4c4451bd5cb5a59
+map-1.12	Minecraft 1.12.2	1	1980.19	maps	f03ec7d2657075c0
+land	Minecraft 1.6.4	1	6287.14	maps	ae40cf0d08178587
+continents	Minecraft 1.6.4	1	6.70749e+06	seeds	one by one: 5081 with 3 cells, 0 with 8
+mushroom	Minecraft 1.12.2	1	39.9326	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	mc_biome	1	74.3957	maps	d4c4451bd5cb5a59
+map-1.12	mc_biome	1	8.40834	maps	f03ec7d2657075c0
+land	mc_biome	1	91.0523	maps	ae40cf0d08178587
+continents	mc_biome BiomeDevice	1	1.27259e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	mc_biome BiomeDevice	1	885.281	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+map-1.6	cubiomes	1	6758.62	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	1	53435.52360679738	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	1	18388.498033279913	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	1	3068.33	maps	f03ec7d2657075c0
+map-1.12	bloodseed	1	32588.501673488812	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	1	10954.824399423876	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	1	14385.6	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	1	42234.1092891497	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	1	29308.134654410496	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	1	10226.2	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	1	33916.67326275302	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	1	23196.699941895862	maps	49b9f69fe1c6285c
+land	cubiomes	1	9879.22	maps	ae40cf0d08178587
+land	bloodseed	1	179906.66596889266	maps	ae40cf0d08178587
+land	bloodseed, AVX2	1	42252.84425702444	maps	ae40cf0d08178587
+continents	cubiomes	1	1.33424e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	1	4.189954521911112e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	1	2.8268541822450264e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	1	64.6476	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	1	68916.90884445126	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	1	23352.000962820963	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	1	1.0911e+08	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	1	1.64777e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	1	3.63367e+11	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	1	852.517	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	1	6347.22	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	1	589.652	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	cubiomes	8	46816.1	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	8	325626.67823474435	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	8	131273.0703190948	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	8	21478.7	maps	f03ec7d2657075c0
+map-1.12	bloodseed	8	202855.09062924396	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	8	65763.04468065662	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	8	86738.1	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	8	247199.44275065616	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	8	152872.3219505967	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	8	64486.3	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	8	173456.39923926032	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	8	121728.79826639383	maps	49b9f69fe1c6285c
+land	cubiomes	8	58364.4	maps	ae40cf0d08178587
+land	bloodseed	8	940375.3576299647	maps	ae40cf0d08178587
+land	bloodseed, AVX2	8	231952.92321394754	maps	ae40cf0d08178587
+continents	cubiomes	8	3.7722e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	8	1.593501534143973e17	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	8	1.0980602215734886e17	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	8	316.29	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	8	264030.0106400952	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	8	116606.05365096529	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	8	4.14842e+08	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	8	8.37351e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	8	1.56329e+12	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	8	4632.01	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	8	33750.8	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	8	2323.8	hits	one by one: 297 seeds, sum 000000000481b282
+continents-all	bloodseed	8	1733879422.4336946	hits	all: 183965067060 seeds
+continents-all	bloodseed, AVX2	8	1352461322.3870847	hits	all: 183965067060 seeds
+map-1.6	Minecraft 1.6.4	1	3024.02	maps	d4c4451bd5cb5a59
+map-1.12	Minecraft 1.12.2	1	1526.58	maps	f03ec7d2657075c0
+land	Minecraft 1.6.4	1	4535.76	maps	ae40cf0d08178587
+continents	Minecraft 1.6.4	1	3.97434e+06	seeds	one by one: 5081 with 3 cells, 0 with 8
+mushroom	Minecraft 1.12.2	1	25.5324	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	mc_biome	1	49.6403	maps	d4c4451bd5cb5a59
+map-1.12	mc_biome	1	5.58212	maps	f03ec7d2657075c0
+land	mc_biome	1	50.0066	maps	ae40cf0d08178587
+continents	mc_biome BiomeDevice	1	9.38139e+09	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	mc_biome BiomeDevice	1	219.403	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+map-1.6	cubiomes	1	5379.78	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	1	38733.61375559453	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	1	13209.43100602153	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	1	2641.47	maps	f03ec7d2657075c0
+map-1.12	bloodseed	1	29046.383076991646	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	1	7375.222376737105	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	1	10231.6	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	1	26993.852421399242	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	1	19849.832218027754	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	1	6696.43	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	1	25170.45385730721	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	1	18632.851454814565	maps	49b9f69fe1c6285c
+land	cubiomes	1	7861.57	maps	ae40cf0d08178587
+land	bloodseed	1	79094.9418590503	maps	ae40cf0d08178587
+land	bloodseed, AVX2	1	32830.877669344896	maps	ae40cf0d08178587
+continents	cubiomes	1	9.60372e+06	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	1	1.9273850119952184e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	1	1.5555953902913208e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	1	55.6645	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	1	46447.90476608873	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	1	11734.776397269372	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	1	7.38957e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	1	1.3605e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	1	2.78568e+11	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	1	901.283	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	1	5750.2	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	1	416.414	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	cubiomes	8	26034.1	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	8	174550.9326519249	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	8	66918.82058865263	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	8	13760.6	maps	f03ec7d2657075c0
+map-1.12	bloodseed	8	115050.38080174099	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	8	43656.92438878763	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	8	60527.2	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	8	130426.84781850461	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	8	84928.3900588381	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	8	38205	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	8	92135.118455745	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	8	62510.446338009024	maps	49b9f69fe1c6285c
+land	cubiomes	8	37817.3	maps	ae40cf0d08178587
+land	bloodseed	8	680358.6494802397	maps	ae40cf0d08178587
+land	bloodseed, AVX2	8	170366.90753756568	maps	ae40cf0d08178587
+continents	cubiomes	8	3.00652e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	8	1.187430462169498e17	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	8	8.751100194504789e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	8	363.696	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	8	168409.91107006368	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	8	79688.77747194708	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	8	2.88098e+08	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	8	5.73848e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	8	8.94502e+11	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	8	2233.31	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	8	26346.2	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	8	1209.23	hits	one by one: 297 seeds, sum 000000000481b282
+continents-all	bloodseed	8	1155289846.168422	hits	all: 183965067060 seeds
+continents-all	bloodseed, AVX2	8	834319696.0756556	hits	all: 183965067060 seeds
+map-1.6	Minecraft 1.6.4	1	3708.42	maps	d4c4451bd5cb5a59
+map-1.12	Minecraft 1.12.2	1	1682.45	maps	f03ec7d2657075c0
+land	Minecraft 1.6.4	1	5627.80	maps	ae40cf0d08178587
+continents	Minecraft 1.6.4	1	5.94755e+06	seeds	one by one: 5081 with 3 cells, 0 with 8
+mushroom	Minecraft 1.12.2	1	35.5852	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	mc_biome	1	63.2917	maps	d4c4451bd5cb5a59
+map-1.12	mc_biome	1	7.26804	maps	f03ec7d2657075c0
+land	mc_biome	1	79.5145	maps	ae40cf0d08178587
+continents	mc_biome BiomeDevice	1	1.14503e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	mc_biome BiomeDevice	1	730.091	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+map-1.6	cubiomes	1	5901.78	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	1	46944.35755598065	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	1	17339.580792962828	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	1	2848.26	maps	f03ec7d2657075c0
+map-1.12	bloodseed	1	28955.5888632016	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	1	9696.760719434862	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	1	12284.2	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	1	36902.751069462945	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	1	26049.268134805934	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	1	8664.2	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	1	31145.988579458986	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	1	20442.221361956763	maps	49b9f69fe1c6285c
+land	cubiomes	1	8953.21	maps	ae40cf0d08178587
+land	bloodseed	1	164867.05700854873	maps	ae40cf0d08178587
+land	bloodseed, AVX2	1	39423.42881338041	maps	ae40cf0d08178587
+continents	cubiomes	1	1.26812e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	1	4.0277017155489464e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	1	2.5718288403553584e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	1	59.2725	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	1	61622.64686327179	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	1	22313.233542419923	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	1	1.06271e+08	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	1	1.57255e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	1	3.43944e+11	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	1	911.769	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	1	6152.78	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	1	543.401	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	cubiomes	8	31889.7	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	8	177719.73051509762	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	8	67369.07297251352	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	8	12852.5	maps	f03ec7d2657075c0
+map-1.12	bloodseed	8	98278.23039004623	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	8	38456.27689407126	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	8	53216.5	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	8	146852.3770944488	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	8	92992.22130908155	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	8	38646.1	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	8	103570.5316113235	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	8	69803.22383510583	maps	49b9f69fe1c6285c
+land	cubiomes	8	39707.1	maps	ae40cf0d08178587
+land	bloodseed	8	550213.4419277315	maps	ae40cf0d08178587
+land	bloodseed, AVX2	8	162336.00000779863	maps	ae40cf0d08178587
+continents	cubiomes	8	5.17903e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	8	1.5116812971826685e17	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	8	1.014309457666539e17	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	8	335.366	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	8	263076.01899874513	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	8	90547.21345843138	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	8	2.87758e+08	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	8	6.53947e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	8	1.37558e+12	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	8	3421.55	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	8	26497.2	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	8	1605.24	hits	one by one: 297 seeds, sum 000000000481b282
+continents-all	bloodseed	8	1173399192.2763307	hits	all: 183965067060 seeds
+continents-all	bloodseed, AVX2	8	842168610.1173368	hits	all: 183965067060 seeds
+map-1.6	Minecraft 1.6.4	1	3759.15	maps	d4c4451bd5cb5a59
+map-1.12	Minecraft 1.12.2	1	1608.33	maps	f03ec7d2657075c0
+land	Minecraft 1.6.4	1	5134.24	maps	ae40cf0d08178587
+continents	Minecraft 1.6.4	1	5.75584e+06	seeds	one by one: 5081 with 3 cells, 0 with 8
+mushroom	Minecraft 1.12.2	1	35.3621	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	mc_biome	1	61.4823	maps	d4c4451bd5cb5a59
+map-1.12	mc_biome	1	7.33013	maps	f03ec7d2657075c0
+land	mc_biome	1	85.6778	maps	ae40cf0d08178587
+continents	mc_biome BiomeDevice	1	1.13941e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	mc_biome BiomeDevice	1	756.319	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+map-1.6	cubiomes	1	5952.54	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	1	46917.18259742749	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	1	17589.76139671599	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	1	2855.51	maps	f03ec7d2657075c0
+map-1.12	bloodseed	1	31047.06410359859	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	1	9648.266181367144	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	1	12638.2	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	1	37679.18028039	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	1	25087.69499432102	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	1	8578.5	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	1	29904.964616703797	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	1	20336.040201789136	maps	49b9f69fe1c6285c
+land	cubiomes	1	8776.17	maps	ae40cf0d08178587
+land	bloodseed	1	162927.3037881042	maps	ae40cf0d08178587
+land	bloodseed, AVX2	1	39304.620809187596	maps	ae40cf0d08178587
+continents	cubiomes	1	1.17417e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	1	3.78174889319143e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	1	2.4330836966975716e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	1	58.2489	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	1	62297.4862203839	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	1	22333.999419804524	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	1	1.04325e+08	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	1	1.5937e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	1	3.34974e+11	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	1	907.945	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	1	6194.43	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	1	546.339	hits	one by one: 297 seeds, sum 000000000481b282
+map-1.6	cubiomes	8	37069.9	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed	8	190426.71648175616	maps	d4c4451bd5cb5a59
+map-1.6	bloodseed, AVX2	8	71757.37238217861	maps	d4c4451bd5cb5a59
+map-1.12	cubiomes	8	14200	maps	f03ec7d2657075c0
+map-1.12	bloodseed	8	98460.27841233855	maps	f03ec7d2657075c0
+map-1.12	bloodseed, AVX2	8	37978.87617186054	maps	f03ec7d2657075c0
+fine-1.6	cubiomes	8	50204	maps	07b49cc40114a2f6
+fine-1.6	bloodseed	8	165138.22603121705	maps	07b49cc40114a2f6
+fine-1.6	bloodseed, AVX2	8	102221.77295327086	maps	07b49cc40114a2f6
+fine-1.12	cubiomes	8	37690.6	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed	8	115586.88484770956	maps	49b9f69fe1c6285c
+fine-1.12	bloodseed, AVX2	8	71237.94707809137	maps	49b9f69fe1c6285c
+land	cubiomes	8	37691.6	maps	ae40cf0d08178587
+land	bloodseed	8	721365.5617440626	maps	ae40cf0d08178587
+land	bloodseed, AVX2	8	146420.19367330108	maps	ae40cf0d08178587
+continents	cubiomes	8	2.18776e+07	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	bloodseed	8	1.4391815764172726e17	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	bloodseed, AVX2	8	9.334175403067326e16	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes	8	239.102	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	bloodseed	8	257960.12650124895	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	bloodseed, AVX2	8	127918.17975938562	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+continents	cubiomes, wanted cells only	8	3.03929e+08	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	cubiomes + low bit filter	8	6.27232e+10	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+continents	cubiomes + low bit filter, vectors	8	1.18023e+12	seeds	low part 1: 701 seeds, sum 2ac0304a8e03614c
+mushroom	cubiomes with its biome filter	8	3334.81	hits	one by one: 297 seeds, sum 000000000481b282
+mushroom	cubiomes + low bit filter	8	27600.6	hits	low part 1: 854 seeds, sum 001a0e3a74000d58
+mushroom	Cubiomes Viewer	8	1988.27	hits	one by one: 297 seeds, sum 000000000481b282
+continents-all	bloodseed	8	1180678764.800982	hits	all: 183965067060 seeds
+continents-all	bloodseed, AVX2	8	840798564.0969031	hits	all: 183965067060 seeds

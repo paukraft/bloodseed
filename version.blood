@@ -1,0 +1,239 @@
+/// Which Minecraft versions share a biome generator, and the layers of each.
+///
+/// Beta 1.8 to 1.17 build the biome map as a stack of layers, each reading the one below it.
+/// The tables `BETA`, `OLD` and `NEW` are the only place that knows a salt or a scale.
+namespace bloodseed.version
+
+/// Versions that generate identical biomes down to 1:64, oldest first.
+@derive(Copy, Eq, Ord)
+pub enum Version {
+    /// Beta 1.8.
+    Beta1_8
+    /// 1.0 and 1.1.
+    V1_0
+    /// 1.2: adds the jungle.
+    V1_2
+    /// 1.3 to 1.6: cold land can be taiga.
+    V1_3
+    /// 1.7 to 1.13: climate zones and deep oceans.
+    V1_7
+    /// 1.14 to 1.17: adds the bamboo jungle.
+    V1_14
+}
+
+/// What a layer does. The code for each is in `bloodseed.gen`.
+@derive(Copy, Eq)
+pub enum Op {
+    Continent
+    FuzzyZoom
+    Zoom
+    LandBeta
+    LandOld
+    Land
+    Island
+    SnowOld
+    Snow
+    Cool
+    Heat
+    Special
+    Mushroom
+    DeepOcean
+    BiomeOld
+    Biome
+    Bamboo
+}
+
+/// One layer of a stack.
+@derive(Copy)
+pub struct Layer {
+    /// What it does.
+    pub op: Op
+    /// The number Minecraft salts it with. `Cool`, `Heat` and `DeepOcean` draw nothing.
+    pub salt: u64
+    /// Blocks per cell.
+    pub scale: u64
+}
+
+priv const BETA: [Layer; 14] = [
+    Layer { op: .Continent, salt: 1, scale: 8192 },
+    Layer { op: .FuzzyZoom, salt: 2000, scale: 4096 },
+    Layer { op: .LandBeta, salt: 1, scale: 4096 },
+    Layer { op: .Zoom, salt: 2001, scale: 2048 },
+    Layer { op: .LandBeta, salt: 2, scale: 2048 },
+    Layer { op: .Zoom, salt: 2002, scale: 1024 },
+    Layer { op: .LandBeta, salt: 3, scale: 1024 },
+    Layer { op: .Zoom, salt: 2003, scale: 512 },
+    Layer { op: .LandBeta, salt: 3, scale: 512 },
+    Layer { op: .Zoom, salt: 2004, scale: 256 },
+    Layer { op: .LandBeta, salt: 3, scale: 256 },
+    Layer { op: .BiomeOld, salt: 200, scale: 256 },
+    Layer { op: .Zoom, salt: 1000, scale: 128 },
+    Layer { op: .Zoom, salt: 1001, scale: 64 },
+]
+
+priv const OLD: [Layer; 14] = [
+    Layer { op: .Continent, salt: 1, scale: 4096 },
+    Layer { op: .FuzzyZoom, salt: 2000, scale: 2048 },
+    Layer { op: .LandOld, salt: 1, scale: 2048 },
+    Layer { op: .Zoom, salt: 2001, scale: 1024 },
+    Layer { op: .LandOld, salt: 2, scale: 1024 },
+    Layer { op: .SnowOld, salt: 2, scale: 1024 },
+    Layer { op: .Zoom, salt: 2002, scale: 512 },
+    Layer { op: .LandOld, salt: 3, scale: 512 },
+    Layer { op: .Zoom, salt: 2003, scale: 256 },
+    Layer { op: .LandOld, salt: 4, scale: 256 },
+    Layer { op: .Mushroom, salt: 5, scale: 256 },
+    Layer { op: .BiomeOld, salt: 200, scale: 256 },
+    Layer { op: .Zoom, salt: 1000, scale: 128 },
+    Layer { op: .Zoom, salt: 1001, scale: 64 },
+]
+
+priv const NEW: [Layer; 22] = [
+    Layer { op: .Continent, salt: 1, scale: 4096 },
+    Layer { op: .FuzzyZoom, salt: 2000, scale: 2048 },
+    Layer { op: .Land, salt: 1, scale: 2048 },
+    Layer { op: .Zoom, salt: 2001, scale: 1024 },
+    Layer { op: .Land, salt: 2, scale: 1024 },
+    Layer { op: .Land, salt: 50, scale: 1024 },
+    Layer { op: .Land, salt: 70, scale: 1024 },
+    Layer { op: .Island, salt: 2, scale: 1024 },
+    Layer { op: .Snow, salt: 2, scale: 1024 },
+    Layer { op: .Land, salt: 3, scale: 1024 },
+    Layer { op: .Cool, salt: 2, scale: 1024 },
+    Layer { op: .Heat, salt: 2, scale: 1024 },
+    Layer { op: .Special, salt: 3, scale: 1024 },
+    Layer { op: .Zoom, salt: 2002, scale: 512 },
+    Layer { op: .Zoom, salt: 2003, scale: 256 },
+    Layer { op: .Land, salt: 4, scale: 256 },
+    Layer { op: .Mushroom, salt: 5, scale: 256 },
+    Layer { op: .DeepOcean, salt: 4, scale: 256 },
+    Layer { op: .Biome, salt: 200, scale: 256 },
+    Layer { op: .Bamboo, salt: 1001, scale: 256 },
+    Layer { op: .Zoom, salt: 1000, scale: 128 },
+    Layer { op: .Zoom, salt: 1001, scale: 64 },
+]
+
+/// The layers of a version, from the continents up to `zoom:64`.
+pub fn Version.layers(v: Version) -> Vec<Layer> {
+    match v {
+        .Beta1_8 => BETA.to_vec(),
+        .V1_0 | .V1_2 | .V1_3 => OLD.to_vec(),
+        .V1_7 => NEW.to_vec().filter { l => l.op != .Bamboo },
+        .V1_14 => NEW.to_vec(),
+    }
+}
+
+/// The stable names of a version's layers, in the order of `layers`: what a layer does and its
+/// scale, such as `land:256`. Repeats are counted, as in `land:1024`, `land:1024:2`.
+pub fn Version.layer_names(v: Version) -> Vec<str> {
+    let names: Vec<str> = []
+    for l in v.layers() {
+        let base = if l.op == .Continent { "continent" } else { "${l.op.word()}:${l.scale}" }
+        let name = base.clone()
+        let nth: u64 = 1
+        while names.contains(name) {
+            nth += 1
+            name = "$base:$nth"
+        }
+        names.push(move name)
+    }
+    names
+}
+
+priv fn Op.word(op: Op) -> str {
+    match op {
+        .Continent => "continent",
+        .FuzzyZoom | .Zoom => "zoom",
+        .LandBeta | .LandOld | .Land => "land",
+        .Island => "island",
+        .SnowOld | .Snow => "snow",
+        .Cool => "cool",
+        .Heat => "heat",
+        .Special => "special",
+        .Mushroom => "mushroom",
+        .DeepOcean => "deep_ocean",
+        .BiomeOld | .Biome => "biome",
+        .Bamboo => "bamboo",
+    }
+}
+
+/// No layer of that name in this version.
+@derive(Eq)
+pub struct UnknownLayer {
+    /// What was asked for, and the names that exist.
+    pub message: str
+}
+
+/// The position of a named layer in `layers`.
+pub fn Version.find_layer(v: Version, name: str) -> u64 fails { UnknownLayer } {
+    let names = v.layer_names()
+    names.index_of(name) catch {
+        _ => fail UnknownLayer { message: "no layer '$name' in Minecraft ${v.releases()}, use one of: ${std.text.join(names, ", ")}" }
+    }
+}
+
+/// Text that names no version with layered biomes.
+@derive(Eq)
+pub struct UnknownVersion {
+    /// What is wrong and what to write instead.
+    pub message: str
+}
+
+@derive(Copy)
+priv struct Release { last_patch: u64, group: Version }
+
+/// The releases 1.0 to 1.17 in order, each with its last patch.
+priv const RELEASES: [Release; 18] = [
+    Release { last_patch: 1, group: .V1_0 },
+    Release { last_patch: 0, group: .V1_0 },
+    Release { last_patch: 5, group: .V1_2 },
+    Release { last_patch: 2, group: .V1_3 },
+    Release { last_patch: 7, group: .V1_3 },
+    Release { last_patch: 2, group: .V1_3 },
+    Release { last_patch: 4, group: .V1_3 },
+    Release { last_patch: 10, group: .V1_7 },
+    Release { last_patch: 9, group: .V1_7 },
+    Release { last_patch: 4, group: .V1_7 },
+    Release { last_patch: 2, group: .V1_7 },
+    Release { last_patch: 2, group: .V1_7 },
+    Release { last_patch: 2, group: .V1_7 },
+    Release { last_patch: 2, group: .V1_7 },
+    Release { last_patch: 4, group: .V1_14 },
+    Release { last_patch: 2, group: .V1_14 },
+    Release { last_patch: 5, group: .V1_14 },
+    Release { last_patch: 1, group: .V1_14 },
+]
+
+/// The releases a version stands for, such as `1.3 to 1.6`.
+pub fn Version.releases(v: Version) -> str {
+    if v == .Beta1_8 { return "Beta 1.8" }
+    let minors: Vec<u64> = [minor for minor in 0..RELEASES.len() if RELEASES[minor].group == v]
+    let (first, last) = (minors[0], minors[minors.len() - 1])
+    if first == last { "1.$first" } else { "1.$first to 1.$last" }
+}
+
+/// Reads a release such as `1.6.4`, `1.12` or `b1.8.1`.
+pub fn Version.parse(text: str) -> Version fails { UnknownVersion } {
+    if text == "b1.8" || text == "b1.8.1" { return .Beta1_8 }
+    let parts = text.split(".")
+    let numbers: Vec<u64> = []
+    for p in parts {
+        numbers.push(std.num.parse_u64(p) catch { _ => fail unknown(text, "write it like 1.6.4, or b1.8 for Beta 1.8") })
+    }
+    if numbers.len() < 2 || numbers.len() > 3 || numbers[0] != 1 {
+        fail unknown(text, "write it like 1.6.4, or b1.8 for Beta 1.8")
+    }
+    let minor = numbers[1]
+    if minor >= RELEASES.len() {
+        fail unknown(text, "1.18 and later place biomes with noise instead of layers, so only b1.8 to 1.17.1 work")
+    }
+    let release = RELEASES[minor]
+    if numbers.len() == 3 && numbers[2] > release.last_patch {
+        fail unknown(text, "the last 1.$minor release is 1.$minor.${release.last_patch}")
+    }
+    release.group
+}
+
+priv fn unknown(text: str, hint: str) -> UnknownVersion {
+    UnknownVersion { message: "unknown Minecraft version '$text': $hint" }
+}

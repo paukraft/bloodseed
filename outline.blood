@@ -1,0 +1,52 @@
+/// Worlds under the outline of a figure.
+namespace bloodseed.outline
+
+/// A dark sea, so that the shapes of land and coast stand out.
+const STYLE: bloodseed.render.Style = bloodseed.render.Style { water: 0x1b324a, line: 0xf3e296 }
+
+/// Worlds under the outline of a figure, each with the map where it was found. A cell is 64 blocks, and
+/// `zoom` is a power of two up to 8. `view` blocks are in sight when that is more than the map.
+pub fn maps(f: bloodseed.figure.Figure, v: bloodseed.version.Version, seeds: [u64], places: [bloodseed.earth.Placement], across: u64, zoom: u64, view: u64 = 0) -> Vec<u8>
+    fails { image.Error, bloodseed.version.UnknownLayer } requires seeds.len() == places.len() {
+    let grids: Vec<bloodseed.gen.Grid> = []
+    let lines: Vec<Vec<bool>> = []
+    // Maps of different sizes share one frame, each in its middle.
+    let wide = view / 128 * 2
+    for p in places { wide = std.num.max(wide, (p.scale * bloodseed.earth.CONTINENT / 128.0).to_u64() * 2) }
+    for i in 0..seeds.len() {
+        let p = places[i]
+        let (w, half) = (wide, (p.scale * bloodseed.earth.CONTINENT / 2.0).to_i64())
+        let (x, z) = (p.x + half - wide.to_i64() * 32, p.z + half / 2 - wide.to_i64() * 16)
+        // The zooms below 1:256 move everything 128 blocks north-west.
+        grids.push(bloodseed.gen.map(v, seeds[i], "zoom:64", std.i64.div_floor(x - 128, 64), std.i64.div_floor(z - 128, 64), w, w / 2)?)
+        lines.push(wider(coastline(f, p, x, z, w * zoom, w / 2 * zoom, 64 / zoom.to_i64()), w * zoom, zoom / 2))
+    }
+    bloodseed.render.traced(grids, lines, across, zoom, STYLE)?
+}
+
+/// Lines on a picture `w` pixels wide, `by` pixels thicker on every side.
+fn wider(lines: Vec<bool>, w: u64, by: u64) -> Vec<bool> {
+    let h = lines.len() / w
+    let out: Vec<bool> = Vec.filled(lines.len(), false)
+    for y in 0..h {
+        for x in 0..w {
+            if !lines[y * w + x] { continue }
+            for b in y.saturating_sub(by)..std.num.min(h, y + by + 1) { for a in x.saturating_sub(by)..std.num.min(w, x + by + 1) { out[b * w + a] = true } }
+        }
+    }
+    move out
+}
+
+/// The figure's outline on `w` by `h` pixels of `side` blocks: land with sea on one of its four sides.
+fn coastline(f: bloodseed.figure.Figure, p: bloodseed.earth.Placement, x: i64, z: i64, w: u64, h: u64, side: i64) -> Vec<bool> {
+    let share = f.land_share(p, bloodseed.earth.Grid { x, z, side, width: w, height: h })
+    let out: Vec<bool> = Vec.filled(w * h, false)
+    for j in 1..h - 1 {
+        for i in 1..w - 1 {
+            let at = j * w + i
+            if share[at] < 0.5 { continue }
+            out[at] = share[at - 1] < 0.5 || share[at + 1] < 0.5 || share[at - w] < 0.5 || share[at + w] < 0.5
+        }
+    }
+    move out
+}

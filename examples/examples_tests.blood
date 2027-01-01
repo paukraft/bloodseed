@@ -1,0 +1,39 @@
+namespace bloodseed.examples
+
+fn some(units: u64) -> bloodseed.search.Effort { bloodseed.search.Effort { threads: 2, units, seconds: 0, keep: 5, quiet: true } }
+
+test "the mushroom islands are on the map" {
+    provide { std.tasks.PoolTasks, std.sys.SystemStdio } {
+        let found = bloodseed.search.run(bloodseed.examples.mushroom.search(), some(0), bloodseed.search.Any {})?
+        assert found.hits.len() == 5
+        for h in found.hits { assert bloodseed.gen.map(.V1_3, h.seed, "biome:256", h.at.x / 256, h.at.z / 256, 1, 1)?.cells == [bloodseed.gen.MUSHROOM_FIELDS] }
+    }
+}
+
+test "the snow fields are on the map" {
+    provide { std.tasks.PoolTasks, std.sys.SystemStdio } {
+        let found = bloodseed.search.run(bloodseed.examples.snow.search(), some(0), bloodseed.search.Any {})?
+        assert found.hits.len() == 5
+        for h in found.hits { for c in bloodseed.gen.map(.V1_3, h.seed, "snow:1024", 0, 0, 4, 3)?.cells { assert c == bloodseed.gen.SNOWY_TUNDRA } }
+    }
+}
+
+test "the score of an island is the one of its map" {
+    provide { std.tasks.PoolTasks, std.sys.SystemStdio } {
+        let found = bloodseed.search.run(bloodseed.examples.island.search(), some(30), bloodseed.examples.island.Round.new())?
+        assert found.hits.len() == 5 && found.hits[0].score > 0.2
+        for h in found.hits {
+            let map = bloodseed.gen.map(.V1_3, h.seed, "land:256", -48, -48, 96, 96)?
+            let (both, either): (f64, f64) = (0.0, 0.0)
+            for z in 0..96u64 { for x in 0..96u64 {
+                // Frozen ocean counts, since `biome:256` turns it into snowy tundra.
+                let land = map.at(x, z) != 0
+                let (dx, dz) = (x.to_i64() - 48, z.to_i64() - 48)
+                let disc = dx * dx + dz * dz < 256
+                if land && disc { both += 1.0 }
+                if land || disc { either += 1.0 }
+            } }
+            assert h.score == both / either
+        }
+    }
+}

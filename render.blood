@@ -1,0 +1,36 @@
+/// Pictures of maps.
+namespace bloodseed.render
+
+/// Colours that a map may choose: water, and the lines on top.
+@derive(Copy)
+pub struct Style { pub water: u32 = bloodseed.palette.WATER, pub line: u32 = 0xffd400 }
+
+/// Several maps in one PNG, left to right and top to bottom, `across` per row. All grids have the
+/// same size, and every cell becomes `zoom` by `zoom` pixels.
+pub fn sheet(grids: [bloodseed.gen.Grid], across: u64, zoom: u64) -> Vec<u8> fails { image.Error } { traced(grids, [], across, zoom, Style {})? }
+
+/// A sheet with lines on top. `lines` has one entry per pixel of each map, or nothing at all.
+pub fn traced(grids: [bloodseed.gen.Grid], lines: [Vec<bool>], across: u64, zoom: u64, style: Style) -> Vec<u8> fails { image.Error } {
+    let gap: u64 = 8
+    let (w, h) = (grids[0].w * zoom, grids[0].h * zoom)
+    let down = (grids.len() + across - 1) / across
+    let (iw, ih) = (across * (w + gap) - gap, down * (h + gap) - gap)
+    // Land and climate codes above 255 stay black.
+    let colours: Vec<u32> = [bloodseed.palette.seen(id) for id in 0..256u16]
+    for c in mut colours { if c == bloodseed.palette.WATER { c = style.water } }
+    let pixels: Vec<u8> = Vec.filled(iw * ih * 4, 255)
+    for n in 0..grids.len() {
+        let (x0, y0) = (n % across * (w + gap), n / across * (h + gap))
+        for y in 0..h {
+            for x in 0..w {
+                let id = grids[n].at(x / zoom, y / zoom).to_u64()
+                let c = if lines.len() > n && lines[n][y * w + x] { style.line } else if id < 256 { colours[id] } else { 0 }
+                let at = ((y0 + y) * iw + x0 + x) * 4
+                pixels[at] = (c >> 16).to_u8()
+                pixels[at + 1] = (c >> 8).to_u8()
+                pixels[at + 2] = c.to_u8()
+            }
+        }
+    }
+    image.png_encode(image.Image { w: iw.to_u32(), h: ih.to_u32(), pixels })?
+}

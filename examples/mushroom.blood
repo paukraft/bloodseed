@@ -1,0 +1,17 @@
+/// A mushroom island at most 512 blocks from the origin in each direction, in the biomes of 1.3 to 1.6.
+///
+/// blood run bloodseed.examples.mushroom.main --release -- --keep 20
+namespace bloodseed.examples.mushroom
+
+pub fn search() -> bloodseed.search.Search {
+    bloodseed.search.Search {
+        version: .V1_3
+        wishes: [.Mushroom { x: 0, z: 0 }]
+        places: bloodseed.search.around(512, 256)
+        first: true
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } { bloodseed.search.main(search(), bloodseed.search.Any {}) }
+}

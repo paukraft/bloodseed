@@ -1,0 +1,568 @@
+/// Finds seeds for many weak conditions at once, such as twenty draws from three, where listing all
+/// solutions of a few conditions first would be too slow. It looks at the points nearest to the middle of
+/// the box only, so it misses some seeds. What it returns is checked exactly.
+///
+/// The 64 lower halves with the same low 26 bits share a lattice: going 32 upper halves on moves every
+/// window by the same amount for all of them. So the lattice is reduced once, and each lower half and
+/// each of 32 starts is one search for close points in it.
+namespace bloodseed.close
+
+/// Most windows used in the lattice.
+pub const DIMS: u64 = 24
+
+/// A draw from three that has to be zero: the first of a cell, or the second.
+@derive(Copy)
+pub struct Third { pub salt: u64, pub x: i64, pub z: i64, pub second: bool }
+
+/// `at + 2^32 * high * by` modulo 2^64, as in `bloodseed.solve`.
+@derive(Copy)
+struct State { at: u64, by: u64 }
+
+@inline(always) @overflow(wrap)
+fn State.step(s: State, add: State) -> State {
+    State { at: bloodseed.rng.step(s.at, add.at), by: s.by * (2 * bloodseed.rng.A * s.at + bloodseed.rng.B) + add.by }
+}
+
+/// Turns a finished draw state into its linear window modulo 2^32.
+@inline(always) @overflow(wrap)
+fn state_to_window(s: State) -> bloodseed.solve.Window {
+    let r = (((s.at >> 24) & 255).to_u32()) % 3
+    // state >> 24 is top * 256 + byte, and 256 leaves one modulo three.
+    let t: u32 = if r == 0 { 0 } else { 3 - r }
+    let neg_first: u32 = if t == 0 { 715827882 } else { 715827883 }
+    let width: u32 = if t == 1 { 1431655765 } else { 1431655764 }
+    let inv: u32 = 0xaaaa_aaab
+    bloodseed.solve.Window { at: ((s.at >> 32).to_u32() - t) * inv + neg_first, by: s.by.to_u32() * inv, width }
+}
+
+/// Fills windows for all draws at `low`, reusing layer salts, start states and cell first draws.
+@overflow(wrap)
+fn fill_windows(low: u64, draws: [Third], layers: [u64], mut out: Vec<bloodseed.solve.Window>) {
+    let have_salt = false
+    let cur_salt_id: u64 = 0
+    let salt = State { at: 0, by: 0 }
+    let start = State { at: 0, by: 0 }
+    let have_cell = false
+    let cur_x: i64 = 0
+    let cur_z: i64 = 0
+    let cell_s = State { at: 0, by: 0 }
+    for k in 0..draws.len() {
+        let d = draws[k]
+        if !have_salt || d.salt != cur_salt_id {
+            let layer = State { at: layers[k], by: 0 }
+            salt = State { at: low, by: 1 }.step(layer).step(layer).step(layer)
+            start = salt.step(State { at: 0, by: 0 })
+            cur_salt_id = d.salt
+            have_salt = true
+            have_cell = false
+        }
+        let s = if have_cell && d.x == cur_x && d.z == cur_z {
+            cell_s
+        } else {
+            let (x, z) = (State { at: d.x.to_u64(), by: 0 }, State { at: d.z.to_u64(), by: 0 })
+            let c = start
+            c.at += x.at
+            c = c.step(z).step(x).step(z)
+            cur_x = d.x
+            cur_z = d.z
+            cell_s = c
+            have_cell = true
+            c
+        }
+        if d.second { s = s.step(salt) }
+        out[k] = state_to_window(s)
+    }
+}
+
+/// Gram-Schmidt data of a basis, stored in 4-wide f64 vectors (6 x 4 = 24).
+struct Basis {
+    n: u64
+    high: [u32; 24]
+    mu: [[f64; 24]; 24]
+    len: [f64; 24]
+    dir: [[simd<f64, 4>; 6]; 24]
+}
+
+@inline(always)
+fn dot_v6(a: [simd<f64, 4>; 6], b: [simd<f64, 4>; 6]) -> f64 {
+    let s = a[0] * b[0]
+    s = std.simd.f64x4.fma(a[1], b[1], s)
+    s = std.simd.f64x4.fma(a[2], b[2], s)
+    s = std.simd.f64x4.fma(a[3], b[3], s)
+    s = std.simd.f64x4.fma(a[4], b[4], s)
+    s = std.simd.f64x4.fma(a[5], b[5], s)
+    std.simd.f64x4.reduce_add(s)
+}
+
+fn Basis.update_vec(mut g: Basis, i: u64, v_in: [simd<f64, 4>; 6]) {
+    let v = v_in
+    for j in 0..i {
+        let m = dot_v6(v, g.dir[j]) / g.len[j]
+        g.mu[i][j] = m
+        let vm = std.simd.f64x4.splat(-m)
+        for p in 0..6u64 { v[p] = std.simd.f64x4.fma(vm, g.dir[j][p], v[p]) }
+    }
+    g.dir[i] = v
+    g.len[i] = dot_v6(v, v)
+}
+
+@inline(always) @overflow(wrap)
+fn Basis.reduce_pair(mut g: Basis, k: u64, j: u64) {
+    let mj = g.mu[k][j]
+    if mj <= 0.5 && mj >= -0.5 { return }
+    let q = std.f64.floor(mj + 0.5)
+    g.high[k] -= q.to_i64().to_u32() * g.high[j]
+    let vq = std.simd.f64x4.splat(-q)
+    let c: u64 = 0
+    while c < j {
+        let mk = std.simd.f64x4.load_slice(g.mu[k], c)
+        let mjv = std.simd.f64x4.load_slice(g.mu[j], c)
+        std.simd.f64x4.store_slice(std.simd.f64x4.fma(vq, mjv, mk), mut g.mu[k], c)
+        c += 4
+    }
+    g.mu[k][j] -= q
+}
+
+fn Basis.swap_adj(mut g: Basis, k: u64, k_max: u64) {
+    let m = g.mu[k][k - 1]
+    let h = g.high[k]
+    g.high[k] = g.high[k - 1]
+    g.high[k - 1] = h
+    let b_new = g.len[k] + m * m * g.len[k - 1]
+    let m_new = m * g.len[k - 1] / b_new
+    let c_old = g.len[k] / b_new
+    let vm = std.simd.f64x4.splat(m)
+    let vc = std.simd.f64x4.splat(c_old)
+    let vmn = std.simd.f64x4.splat(-m_new)
+    for p in 0..6u64 {
+        let d0 = g.dir[k - 1][p]
+        let d1 = g.dir[k][p]
+        g.dir[k - 1][p] = std.simd.f64x4.fma(vm, d0, d1)
+        g.dir[k][p] = std.simd.f64x4.fma(vmn, d1, vc * d0)
+    }
+    g.len[k] = c_old * g.len[k - 1]
+    g.len[k - 1] = b_new
+    g.mu[k][k - 1] = m_new
+    let j: u64 = 0
+    while j + 1 < k {
+        let a = std.simd.f64x4.load_slice(g.mu[k - 1], j)
+        let b = std.simd.f64x4.load_slice(g.mu[k], j)
+        std.simd.f64x4.store_slice(b, mut g.mu[k - 1], j)
+        std.simd.f64x4.store_slice(a, mut g.mu[k], j)
+        j += 4
+    }
+    // Zero out any lane >= k - 1 that was swapped across the diagonal boundary.
+    if k > 1 { g.mu[k - 1][k - 1] = 0.0 }
+    g.mu[k][k - 1] = m_new
+    for i in k + 1..k_max + 1 {
+        let t = g.mu[i][k]
+        let new_ik = g.mu[i][k - 1] - m * t
+        g.mu[i][k] = new_ik
+        g.mu[i][k - 1] = t + m_new * new_ik
+    }
+}
+
+/// Swaps rows `k - 1` and `k` in `mu`, `len`, and `high` without touching `dir`.
+fn Basis.swap_mu(mut g: Basis, k: u64, k_max: u64) {
+    let m = g.mu[k][k - 1]
+    let h = g.high[k]
+    g.high[k] = g.high[k - 1]
+    g.high[k - 1] = h
+    let b_new = g.len[k] + m * m * g.len[k - 1]
+    let m_new = m * g.len[k - 1] / b_new
+    let c_old = g.len[k] / b_new
+    g.len[k] = c_old * g.len[k - 1]
+    g.len[k - 1] = b_new
+    let j: u64 = 0
+    while j + 1 < k {
+        let a = std.simd.f64x4.load_slice(g.mu[k - 1], j)
+        let b = std.simd.f64x4.load_slice(g.mu[k], j)
+        std.simd.f64x4.store_slice(b, mut g.mu[k - 1], j)
+        std.simd.f64x4.store_slice(a, mut g.mu[k], j)
+        j += 4
+    }
+    if k > 1 { g.mu[k - 1][k - 1] = 0.0 }
+    g.mu[k][k - 1] = m_new
+    for i in k + 1..k_max + 1 {
+        let t = g.mu[i][k]
+        let new_ik = g.mu[i][k - 1] - m * t
+        g.mu[i][k] = new_ik
+        g.mu[i][k - 1] = t + m_new * new_ik
+    }
+}
+
+/// Lenstra, Lenstra and Lovasz (lazy delta=0.75), then exact snap, then deep insertion without `dir` updates.
+@overflow(wrap)
+fn Basis.reduce(mut g: Basis, b0: [simd<f64, 4>; 6], first: [bloodseed.solve.Window], scale: f64) {
+    let diag = 4294967296.0 * scale
+    g.update_vec(0, b0)
+    let z = std.simd.f64x4.splat(0.0)
+    let k: u64 = 1
+    let k_max: u64 = 0
+    while k < g.n {
+        if k > k_max {
+            let row: [f64; 24] = [0.0; 24]
+            row[k] = diag
+            let v: [simd<f64, 4>; 6] = [z; 6]
+            for p in 0..6u64 { v[p] = std.simd.f64x4.load_slice(row, p * 4) }
+            g.update_vec(k, v)
+            k_max = k
+        }
+        g.reduce_pair(k, k - 1)
+        let m = g.mu[k][k - 1]
+        if g.len[k] < (0.75 - m * m) * g.len[k - 1] {
+            g.swap_adj(k, k_max)
+            k = if k > 1 { k - 1 } else { 1 }
+            continue
+        }
+        for back in 1..k { g.reduce_pair(k, k - 1 - back) }
+        k += 1
+    }
+    // Reconstruct exact basis rows before deep insertion so swaps only permute row indices.
+    let b_rows: [[simd<f64, 4>; 6]; 24] = [[z; 6]; 24]
+    let perm: [u64; 24] = [0; 24]
+    let tmp_row: [f64; 24] = [0.0; 24]
+    for i in 0..g.n {
+        perm[i] = i
+        let v = g.dir[i]
+        for j in 0..i {
+            let vm = std.simd.f64x4.splat(g.mu[i][j])
+            for p in 0..6u64 { v[p] = std.simd.f64x4.fma(vm, g.dir[j][p], v[p]) }
+        }
+        for p in 0..6u64 { std.simd.f64x4.store_slice(v[p], mut tmp_row, p * 4) }
+        for c in 0..g.n {
+            let exact = (g.high[i] * first[c].by).to_i32().to_f64()
+            let whole = std.f64.floor((tmp_row[c] / scale - exact) / 4294967296.0 + 0.5)
+            tmp_row[c] = (exact + whole * 4294967296.0) * scale
+        }
+        for c in g.n..24 { tmp_row[c] = 0.0 }
+        for p in 0..6u64 { b_rows[i][p] = std.simd.f64x4.load_slice(tmp_row, p * 4) }
+    }
+    for i in 0..g.n { g.update_vec(i, b_rows[i]) }
+    // Deep insertion pass without updating `dir`.
+    k = 1
+    let steps: u64 = 0
+    while k < g.n && steps < 2000 {
+        for back in 0..k {
+            let j = k - 1 - back
+            let mj = g.mu[k][j]
+            if mj <= 0.5 && mj >= -0.5 { continue }
+            let q = std.f64.floor(mj + 0.5)
+            g.high[k] -= q.to_i64().to_u32() * g.high[j]
+            let vq = std.simd.f64x4.splat(-q)
+            let pk = perm[k]
+            let pj = perm[j]
+            for p in 0..6u64 { b_rows[pk][p] = std.simd.f64x4.fma(vq, b_rows[pj][p], b_rows[pk][p]) }
+            let c: u64 = 0
+            while c < j {
+                let mk = std.simd.f64x4.load_slice(g.mu[k], c)
+                let mjv = std.simd.f64x4.load_slice(g.mu[j], c)
+                std.simd.f64x4.store_slice(std.simd.f64x4.fma(vq, mjv, mk), mut g.mu[k], c)
+                c += 4
+            }
+            g.mu[k][j] -= q
+        }
+        let best_i = k
+        let c = g.len[k]
+        for back in 0..k {
+            let j = k - 1 - back
+            let mj = g.mu[k][j]
+            c += mj * mj * g.len[j]
+            if c < 0.99 * g.len[j] { best_i = j }
+        }
+        if best_i == k { k += 1; continue }
+        for s in 0..k - best_i {
+            let pos = k - s
+            let tp = perm[pos]
+            perm[pos] = perm[pos - 1]
+            perm[pos - 1] = tp
+            g.swap_mu(pos, k_max)
+        }
+        steps += 1
+        k = if best_i > 0 { best_i } else { 1 }
+    }
+    for i in 0..g.n { g.update_vec(i, b_rows[perm[i]]) }
+}
+
+/// Buffers for one level of the 8-wide SIMD frontier search.
+struct Frontier {
+    c: Vec<f32>
+    far: Vec<f32>
+    h: Vec<u32>
+    p0: Vec<simd<f32, 8>>
+    p1: Vec<simd<f32, 8>>
+    p2: Vec<simd<f32, 8>>
+}
+
+fn Frontier.new(cap: u64) -> Frontier {
+    let z = std.simd.f32x8.splat(0.0)
+    Frontier {
+        c: Vec.filled(cap, 0.0), far: Vec.filled(cap, 0.0), h: Vec.filled(cap, 0)
+        p0: Vec.filled(cap, z), p1: Vec.filled(cap, z), p2: Vec.filled(cap, z)
+    }
+}
+
+fn Frontier.grow(mut f: Frontier, need: u64) {
+    let z = std.simd.f32x8.splat(0.0)
+    while f.c.len() < need {
+        f.c.push(0.0)
+        f.far.push(0.0)
+        f.h.push(0)
+        f.p0.push(z)
+        f.p1.push(z)
+        f.p2.push(z)
+    }
+}
+
+/// Emits surviving lanes in `mask` from `cur[b..b+8]` into `nxt` (for `i > 0`) or checks leaves (`i == 0`).
+@inline(always) @overflow(wrap)
+fn emit_mask(
+    mask_in: u32, b: u64, i: u64, sub: u64,
+    kv: simd<f32, 8>, dv: simd<f32, 8>,
+    cur: Frontier, mut nxt: Frontier, mut nm: u64,
+    hi_u32: u32, nm0: simd<f32, 8>, nm1: simd<f32, 8>, nm2: simd<f32, 8>,
+    low: u64, w: [bloodseed.solve.Window], mut out: Vec<u64>, mut leaves: u64
+) {
+    let ks = std.simd.f32x8.to_array(kv)
+    let ds = std.simd.f32x8.to_array(dv)
+    let m = mask_in
+    if i == 0 {
+        while m != 0 {
+            let lane = m.trailing_zeros().to_u64()
+            m = m & (m - 1)
+            leaves += 1
+            let h = cur.h[b + lane] + ks[lane].to_i64().to_u32() * hi_u32
+            let fits = for v in w { if v.at + h * v.by > v.width { break false } } else { true }
+            if fits { out.push(h.to_u64() << 32 | low) }
+        }
+        return
+    }
+    if nxt.c.len() < nm + 16 { nxt.grow(nm * 2 + 64) }
+    if i == 1 {
+        while m != 0 {
+            let lane = m.trailing_zeros().to_u64()
+            m = m & (m - 1)
+            let idx = b + lane
+            let k_val = ks[lane]
+            let vk = std.simd.f32x8.splat(k_val)
+            let q0 = std.simd.f32x8.fma(vk, nm0, cur.p0[idx])
+            nxt.c[nm] = std.simd.f32x8.lane(q0, 0)
+            nxt.far[nm] = ds[lane]
+            nxt.h[nm] = cur.h[idx] + k_val.to_i64().to_u32() * hi_u32
+            nm += 1
+        }
+    } else if i <= 8 {
+        while m != 0 {
+            let lane = m.trailing_zeros().to_u64()
+            m = m & (m - 1)
+            let idx = b + lane
+            let k_val = ks[lane]
+            let vk = std.simd.f32x8.splat(k_val)
+            let q0 = std.simd.f32x8.fma(vk, nm0, cur.p0[idx])
+            nxt.p0[nm] = q0
+            nxt.c[nm] = std.simd.f32x8.lane(q0, sub)
+            nxt.far[nm] = ds[lane]
+            nxt.h[nm] = cur.h[idx] + k_val.to_i64().to_u32() * hi_u32
+            nm += 1
+        }
+    } else if i <= 16 {
+        while m != 0 {
+            let lane = m.trailing_zeros().to_u64()
+            m = m & (m - 1)
+            let idx = b + lane
+            let k_val = ks[lane]
+            let vk = std.simd.f32x8.splat(k_val)
+            let q0 = std.simd.f32x8.fma(vk, nm0, cur.p0[idx])
+            let q1 = std.simd.f32x8.fma(vk, nm1, cur.p1[idx])
+            nxt.p0[nm] = q0
+            nxt.p1[nm] = q1
+            nxt.c[nm] = std.simd.f32x8.lane(q1, sub)
+            nxt.far[nm] = ds[lane]
+            nxt.h[nm] = cur.h[idx] + k_val.to_i64().to_u32() * hi_u32
+            nm += 1
+        }
+    } else {
+        while m != 0 {
+            let lane = m.trailing_zeros().to_u64()
+            m = m & (m - 1)
+            let idx = b + lane
+            let k_val = ks[lane]
+            let vk = std.simd.f32x8.splat(k_val)
+            let q0 = std.simd.f32x8.fma(vk, nm0, cur.p0[idx])
+            let q1 = std.simd.f32x8.fma(vk, nm1, cur.p1[idx])
+            let q2 = std.simd.f32x8.fma(vk, nm2, cur.p2[idx])
+            nxt.p0[nm] = q0
+            nxt.p1[nm] = q1
+            nxt.p2[nm] = q2
+            nxt.c[nm] = std.simd.f32x8.lane(q2, sub)
+            nxt.far[nm] = ds[lane]
+            nxt.h[nm] = cur.h[idx] + k_val.to_i64().to_u32() * hi_u32
+            nm += 1
+        }
+    }
+}
+
+/// What a call did.
+@derive(Copy)
+pub struct Work { pub nodes: u64, pub leaves: u64 }
+
+/// Appends seeds with the low 26 bits `low26` that pass all `draws`. The first draws make the lattice, and
+/// the very first must not be a second draw. `radius` is the squared distance from the middle of the box
+/// up to which points are looked at, per dimension: a random point of the box has 1/12 on average.
+@overflow(wrap)
+pub fn seeds(low26: u64, draws: [Third], radius: f64, mut out: Vec<u64>) -> Work {
+    let n = std.num.min(draws.len(), DIMS)
+    let work = Work { nodes: 0, leaves: 0 }
+    let layers: Vec<u64> = [bloodseed.rng.layer_salt(d.salt) for d in draws]
+    let first: Vec<bloodseed.solve.Window> = Vec.filled(draws.len(), bloodseed.solve.Window { at: 0, by: 0, width: 0 })
+    fill_windows(low26, draws, layers, mut first)
+    let z4 = std.simd.f64x4.splat(0.0)
+    let g = Basis { n, high: [0; 24], mu: [[0.0; 24]; 24], len: [0.0; 24], dir: [[z4; 6]; 24] }
+    let scale: f64 = 1.0 / 1431655766.0
+    // The steps of 32 upper halves.
+    let inv = bloodseed.solve.inverse(first[0].by)
+    let b0_arr: [f64; 24] = [0.0; 24]
+    for c in 0..n { b0_arr[c] = (32 * inv * first[c].by).to_i32().to_f64() * scale }
+    b0_arr[0] = 32.0 * scale
+    let b0: [simd<f64, 4>; 6] = [z4; 6]
+    for p in 0..6u64 { b0[p] = std.simd.f64x4.load_slice(b0_arr, p * 4) }
+    g.high[0] = 32 * inv
+    g.reduce(b0, first, scale)
+    let limit32: [f32; 24] = [0.0; 24]
+    let len32: [f32; 24] = [0.0; 24]
+    let neg_mu0: [simd<f32, 8>; 24] = [std.simd.f32x8.splat(0.0); 24]
+    let neg_mu1: [simd<f32, 8>; 24] = [std.simd.f32x8.splat(0.0); 24]
+    let neg_mu2: [simd<f32, 8>; 24] = [std.simd.f32x8.splat(0.0); 24]
+    for i in 0..n {
+        // At level i the directions i to n - 1 are settled. Tight early pruning, generous near leaves.
+        let share = (n - i).to_f64() / n.to_f64()
+        let curve = 0.07 + 0.82 * share + 0.45 * share * share
+        limit32[i] = (radius * n.to_f64() * curve).to_f32()
+        len32[i] = g.len[i].to_f32()
+        let row: [f32; 24] = [0.0; 24]
+        for j in 0..i { row[j] = (-g.mu[i][j]).to_f32() }
+        neg_mu0[i] = std.simd.f32x8.load_slice(row, 0)
+        neg_mu1[i] = std.simd.f32x8.load_slice(row, 8)
+        neg_mu2[i] = std.simd.f32x8.load_slice(row, 16)
+    }
+    let ratio: [[simd<f64, 4>; 6]; 24] = [[z4; 6]; 24]
+    for i in 0..n {
+        let inv_len = std.simd.f64x4.splat(1.0 / g.len[i])
+        for p in 0..6u64 { ratio[i][p] = g.dir[i][p] * inv_len }
+    }
+    let w: Vec<bloodseed.solve.Window> = Vec.filled(draws.len(), bloodseed.solve.Window { at: 0, by: 0, width: 0 })
+    let gap0_arr: [f64; 24] = [0.0; 24]
+    let step_arr: [f64; 24] = [0.0; 24]
+    let gap0_v: [simd<f64, 4>; 6] = [z4; 6]
+    let step_v: [simd<f64, 4>; 6] = [z4; 6]
+    let aim_f32: [f32; 24] = [0.0; 24]
+    let step_f32: [f32; 24] = [0.0; 24]
+    let cur = Frontier.new(256)
+    let nxt = Frontier.new(256)
+    let vmagic = std.simd.f32x8.splat(12582912.0)
+    let vone = std.simd.f32x8.splat(1.0)
+    let vneg1 = std.simd.f32x8.splat(-1.0)
+    let vzero = std.simd.f32x8.splat(0.0)
+    let top = n - 1
+    let top_blk = top >> 3
+    let top_sub = top & 7
+    for t in 0..64u64 {
+        let low = low26 | t << 26
+        fill_windows(low, draws, layers, mut w)
+        for c in 0..n {
+            gap0_arr[c] = 0.5 - w[c].at.to_i32().to_f64() * scale
+            step_arr[c] = w[c].by.to_i32().to_f64() * scale
+        }
+        for p in 0..6u64 {
+            gap0_v[p] = std.simd.f64x4.load_slice(gap0_arr, p * 4)
+            step_v[p] = std.simd.f64x4.load_slice(step_arr, p * 4)
+        }
+        for i in 0..n {
+            aim_f32[i] = dot_v6(ratio[i], gap0_v).to_f32()
+            step_f32[i] = dot_v6(ratio[i], step_v).to_f32()
+        }
+        let aim0 = std.simd.f32x8.load_slice(aim_f32, 0)
+        let aim1 = std.simd.f32x8.load_slice(aim_f32, 8)
+        let aim2 = std.simd.f32x8.load_slice(aim_f32, 16)
+        let stp0 = std.simd.f32x8.load_slice(step_f32, 0)
+        let stp1 = std.simd.f32x8.load_slice(step_f32, 8)
+        let stp2 = std.simd.f32x8.load_slice(step_f32, 16)
+        for from in 0..32u64 {
+            cur.p0[from] = aim0
+            cur.p1[from] = aim1
+            cur.p2[from] = aim2
+            cur.c[from] = if top_blk == 0 { std.simd.f32x8.lane(aim0, top_sub) } else if top_blk == 1 { std.simd.f32x8.lane(aim1, top_sub) } else { std.simd.f32x8.lane(aim2, top_sub) }
+            cur.far[from] = 0.0
+            cur.h[from] = from.to_u32()
+            aim0 = aim0 - stp0
+            aim1 = aim1 - stp1
+            aim2 = aim2 - stp2
+        }
+        let m: u64 = 32
+        for back in 0..n {
+            let i = top - back
+            if m == 0 { break }
+            let m_pad = (m + 7) & ~7u64
+            if cur.c.len() < m_pad { cur.grow(m_pad + 64) }
+            for pad in m..m_pad { cur.far[pad] = 1.0e30 }
+            let vlim = std.simd.f32x8.splat(limit32[i])
+            let vlen = std.simd.f32x8.splat(len32[i])
+            let hi_u32 = g.high[i]
+            let nm0 = neg_mu0[i]
+            let nm1 = neg_mu1[i]
+            let nm2 = neg_mu2[i]
+            let sub = if i > 0 { (i - 1) & 7 } else { 0 }
+            let nm: u64 = 0
+            let b: u64 = 0
+            while b < m {
+                work.nodes += 8
+                let cv = std.simd.f32x8.load_slice(cur.c, b)
+                let fv = std.simd.f32x8.load_slice(cur.far, b)
+                let k0 = (cv + vmagic) - vmagic
+                let off0 = cv - k0
+                let d0 = std.simd.f32x8.fma(off0 * off0, vlen, fv)
+                let m0 = (d0 <= vlim).bitmask()
+                if m0 != 0 {
+                    emit_mask(m0, b, i, sub, k0, d0, cur, mut nxt, mut nm, hi_u32, nm0, nm1, nm2, low, w, mut out, mut work.leaves)
+                    let sv = std.simd.f32x8.select(off0 >= vzero, vone, vneg1)
+                    let k1 = k0 + sv
+                    let off1 = off0 - sv
+                    let d1 = std.simd.f32x8.fma(off1 * off1, vlen, fv)
+                    let m1 = (d1 <= vlim).bitmask()
+                    if m1 != 0 {
+                        emit_mask(m1, b, i, sub, k1, d1, cur, mut nxt, mut nm, hi_u32, nm0, nm1, nm2, low, w, mut out, mut work.leaves)
+                        let k2 = k0 - sv
+                        let off2 = off0 + sv
+                        let d2 = std.simd.f32x8.fma(off2 * off2, vlen, fv)
+                        let m2 = (d2 <= vlim).bitmask()
+                        if m2 != 0 {
+                            emit_mask(m2, b, i, sub, k2, d2, cur, mut nxt, mut nm, hi_u32, nm0, nm1, nm2, low, w, mut out, mut work.leaves)
+                            let step: f32 = 2.0
+                            while true {
+                                let vstep = std.simd.f32x8.splat(step) * sv
+                                let kp = k0 + vstep
+                                let op = off0 - vstep
+                                let dp = std.simd.f32x8.fma(op * op, vlen, fv)
+                                let mp = (dp <= vlim).bitmask()
+                                if mp != 0 { emit_mask(mp, b, i, sub, kp, dp, cur, mut nxt, mut nm, hi_u32, nm0, nm1, nm2, low, w, mut out, mut work.leaves) }
+                                let km = k0 - vstep
+                                let om = off0 + vstep
+                                let dm = std.simd.f32x8.fma(om * om, vlen, fv)
+                                let mm = (dm <= vlim).bitmask()
+                                if mm != 0 { emit_mask(mm, b, i, sub, km, dm, cur, mut nxt, mut nm, hi_u32, nm0, nm1, nm2, low, w, mut out, mut work.leaves) }
+                                if (mp | mm) == 0 { break }
+                                step += 1.0
+                            }
+                        }
+                    }
+                }
+                b += 8
+            }
+            let tmp = move cur
+            cur = move nxt
+            nxt = move tmp
+            m = nm
+        }
+    }
+    work
+}

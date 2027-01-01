@@ -1,0 +1,175 @@
+/// Searches a place that looks like a picture, with everything from the plan to the ranking.
+///
+/// Three inks are worth using. Islets are small enough to be seen at once in the game, about 400 blocks,
+/// but need luck like islands. Islands give a clean shape on empty sea, but only for pictures of up to about
+/// 15 cells and with patience. Sand draws finer pictures within seconds, on land or sea as it comes.
+namespace bloodseed.hunt
+
+pub struct Options {
+    pub threads: u64
+    pub seconds: u64 = 60
+    /// Number of this machine, so that machines never repeat each other.
+    pub shard: u64 = 0
+    /// How far out to look, in cells of 256 blocks.
+    pub reach: u64 = 100000
+    /// Smallest and largest width of the picture, in units of 64 blocks, 16 for islets.
+    pub small: u64
+    pub large: u64
+    /// Most seeds to return.
+    pub keep: u64 = 100
+    /// Stop when one more minute would bring less than so many percent, see `bloodseed.flat`. Zero takes all the time.
+    pub flat: f64 = 0.0
+}
+
+/// A place in a world that looks like the picture.
+@derive(std.Json)
+pub struct Spot {
+    /// The higher the clearer, zero to one. Compare only within one ink.
+    pub rank: f64
+    pub seed: str
+    /// A Minecraft version in which the place looks like this.
+    pub game: str
+    /// The map layer that shows it.
+    pub layer: str
+    /// The block in the middle of the picture.
+    pub x: i64
+    pub z: i64
+    /// Width of the picture in blocks.
+    pub width: f64
+}
+
+/// Seconds between two looks at the curve.
+const ROUND: u64 = 24
+
+/// What a hunt did, for people.
+pub struct Report { pub spots: Vec<Spot>, pub note: str }
+
+/// Ten bits of `r` as a number from zero to one.
+fn part(r: u64, n: u64) -> f64 { (r >> n & 1023).to_f64() / 1024.0 }
+
+/// Plans of all sizes and slight stretches with `least` to `most` ink cells.
+fn plans(p: bloodseed.picture.Picture, kind: bloodseed.ink.Kind, o: Options, tries: u64, least: u64, most: u64) -> Vec<bloodseed.ink.Plan> needs { std.tasks.Tasks } {
+    let all = std.tasks.for_n_bounded(tries, o.threads) { k =>
+        let r = (k + 1).wrapping_mul(0x9e3779b97f4a7c15)
+        bloodseed.ink.plan(kind, p, o.small.to_f64() + (o.large - o.small).to_f64() * part(r, 10), 0.92 + 0.16 * part(r, 20), 4.0 * part(r, 30), 4.0 * part(r, 40))
+    }
+    let out: Vec<bloodseed.ink.Plan> = []
+    for q in move all {
+        let used = q.cells()
+        if used >= least && used <= most { out.push(move q) }
+    }
+    out.sort_by({ (x: bloodseed.ink.Plan, y: bloodseed.ink.Plan) -> Ordering => y.mean.cmp(x.mean) })
+    move out
+}
+
+/// Ranks with the same step are close.
+fn Spot.step(s: Spot) -> u64 { (50.0 * s.rank).to_u64() }
+
+fn Spot.away(s: Spot) -> i64 { std.num.max(std.i64.abs(s.x), std.i64.abs(s.z)) }
+
+/// The clearest spots, one per seed and place. Where ranks are close, the one nearer to the origin comes first.
+fn best(mut spots: Vec<Spot>, keep: u64) {
+    spots.sort_by({ (x: Spot, y: Spot) -> Ordering => y.rank.cmp(x.rank) })
+    let known: std.Set<str> = std.Set.new()
+    spots.retain { s => known.insert(s.seed.clone()) && known.insert("${s.x} ${s.z}") }
+    spots.sort_by({ (x: Spot, y: Spot) -> Ordering => if x.step() == y.step() { x.away().cmp(y.away()) } else { y.step().cmp(x.step()) } })
+    spots.truncate(std.num.min(keep, spots.len()))
+}
+
+/// Mushroom islands on empty sea, with `cells` islands cells. Every cell more makes a hit 25 times rarer.
+/// Works in 1.0 to 1.17, each spot names its version.
+pub fn islands(p: bloodseed.picture.Picture, o: Options, cells: u64, gate: f64) -> Report needs { std.tasks.Tasks } {
+    let list = bloodseed.ink.variants(plans(p, bloodseed.ink.MUSHROOM, o, 1200, cells, cells), 2, 1000, o.threads)
+    if list.is_empty() { return Report { spots: [], note: "No pattern with $cells cells fits these widths." } }
+    let set = bloodseed.many.Set.new(list, 5, 1, 6, 5)
+    if set.len() == 0 { return Report { spots: [], note: "No pattern has a row of five cells to start from. Try more cells or larger widths." } }
+    let start = std.perf.now_ns()
+    let parts = std.tasks.for_n_bounded(o.threads, o.threads) { k => bloodseed.island.search(list, set, o.shard * 1000 + k, start + o.seconds * 1000000000, o.reach, gate) }
+    let spots: Vec<Spot> = []
+    let (places, solved, seeds): (u64, u64, u64) = (0, 0, 0)
+    for q in parts {
+        places += q.1.places
+        solved += q.1.solved
+        for h in q.0 {
+            seeds += 1
+            let plan = list[h.plan]
+            let (x, z) = plan.middle(h.x, h.z)
+            for (v, game) in [(bloodseed.version.Version.V1_3, "1.6.4"), (bloodseed.version.Version.V1_7, "1.12.2"), (bloodseed.version.Version.V1_14, "1.16.5")] {
+                let rank = bloodseed.island.rank(h, plan, v)
+                if rank > 0.0 { spots.push(Spot { rank, seed: "${h.seed.to_i64()}", game: game.clone(), layer: "zoom:64", x, z, width: 64.0 * plan.box.w }) }
+            }
+        }
+    }
+    best(mut spots, o.keep)
+    let took = (std.perf.now_ns() - start).to_f64() / 1.0e9
+    let pictures = places.to_f64() * set.len().to_f64() * 33554432.0
+    Report { spots, note: "${set.len()} patterns, $pictures pictures, $solved solved, $seeds seeds, ${pictures / took / o.threads.to_f64()} pictures per second and thread" }
+}
+
+/// Islets in the deep ocean, with up to `cells` cells of 64 blocks. Works in 1.7 to 1.17, each spot names the version
+/// where it is clearest.
+pub fn islets(p: bloodseed.picture.Picture, o: Options, cells: u64) -> Report needs { std.tasks.Tasks } {
+    let goals = std.tasks.for_n_bounded(64, o.threads) { k =>
+        let r = (k + 1).wrapping_mul(0x9e3779b97f4a7c15)
+        let most = std.num.min(o.large.to_f64(), 40.0 * p.w.to_f64() / p.h.to_f64())
+        bloodseed.fit.Goal.new(p, std.num.min(most, o.small.to_f64() + (o.large - o.small).to_f64() * part(r, 10)), 0.94 + 0.12 * part(r, 20), 4.0 * part(r, 30), 4.0 * part(r, 40))
+    }
+    let start = std.perf.now_ns()
+    let rounds = if o.flat > 0.0 { std.num.max(1, o.seconds / ROUND) } else { 1 }
+    let long = o.seconds * 1000000000 / rounds
+    let curve = bloodseed.flat.Curve.new(o.flat)
+    let spots: Vec<Spot> = []
+    let (tries, solved): (u64, u64) = (0, 0)
+    for round in 0..rounds {
+        let until = std.perf.now_ns() + long
+        let parts = std.tasks.for_n_bounded(o.threads, o.threads) { k => bloodseed.islet.search(goals, (o.shard * 1000 + k) << 8 | round & 255, until, o.reach, cells) }
+        for q in parts {
+            tries += q.1.tries
+            solved += q.1.solved
+            for h in q.0 {
+                let (x, z) = bloodseed.islet.middle(goals[h.goal], h.x, h.z)
+                // In rare worlds other land or river noise hides the picture in every version.
+                if h.rank <= 0.0 { continue }
+                spots.push(Spot { rank: h.rank, seed: "${h.seed.to_i64()}", game: h.game.clone(), layer: "full:4", x, z, width: 16.0 * goals[h.goal].box.w })
+            }
+        }
+        curve.add((std.perf.now_ns() - start).to_f64() / 1.0e9, [s.rank for s in spots])
+        if curve.is_flat() { break }
+    }
+    let hits = spots.len()
+    best(mut spots, o.keep)
+    Report { spots, note: "$tries pictures, $solved solved, $hits seeds, ${curve.note()}" }
+}
+
+/// Desert on other land and sea, in 1.0 and 1.1. A third of the time goes into the sweep.
+pub fn sand(p: bloodseed.picture.Picture, o: Options) -> Report needs { std.tasks.Tasks } {
+    let list = plans(p, bloodseed.ink.DESERT, o, (o.large - o.small + 1) * 48, 10, 23)
+    if list.is_empty() { return Report { spots: [], note: "No pattern with 10 to 23 cells fits these widths." } }
+    list.truncate(list.len() / 2 + 1)
+    let colours: Vec<bloodseed.match.Lab> = [bloodseed.match.lab(bloodseed.palette.seen(i.to_u16())) for i in 0..256u64]
+    let strings = bloodseed.sweep.Strings.even(200)
+    let start = std.perf.now_ns()
+    let parts = std.tasks.for_n_bounded(o.threads, o.threads) { k => bloodseed.desert.sweep(list, strings, o.shard * 1000 + k, start + o.seconds * 333333333, o.reach, 40 * o.seconds) }
+    let aims: Vec<bloodseed.desert.Aim> = []
+    let places: u64 = 0
+    for q in parts { for s in q.0 { aims.push(s) }; places += q.1 }
+    bloodseed.desert.best_first(mut aims, aims.len())
+    let next = std.sync.Atomic.new(0u64)
+    let until = start + o.seconds * 1000000000
+    let found = std.tasks.for_n_bounded(o.threads, o.threads) { _k =>
+        let hits: Vec<(bloodseed.desert.Hit)> = []
+        while std.perf.now_ns() < until {
+            let k = next.fetch_add(1, .Relaxed)
+            if k >= aims.len() { break }
+            for h in bloodseed.desert.solve(aims[k], list[aims[k].plan], p, colours, .V1_0) { hits.push(h) }
+        }
+        hits
+    }
+    let spots: Vec<Spot> = []
+    for q in found { for h in q {
+        spots.push(Spot { rank: h.rank, seed: "${h.seed.to_i64()}", game: "1.0", layer: "zoom:64", x: 64 * (h.fit.x + h.fit.w / 2.0).to_i64(), z: 64 * (h.fit.z + h.fit.h / 2.0).to_i64(), width: 64.0 * h.fit.w })
+    } }
+    let seeds = spots.len()
+    best(mut spots, o.keep)
+    Report { spots, note: "${list.len()} patterns, ${places.to_f64() * 16777216.0} pictures, ${std.num.min(next.load(.Relaxed), aims.len())} of ${aims.len()} solved, $seeds seeds" }
+}

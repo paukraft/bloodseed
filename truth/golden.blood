@@ -1,0 +1,58 @@
+namespace bloodseed.golden
+
+/// golden VERSION FILE: compares the generator with golden data made by Mojang's own code. Exit code 1 if a case differs.
+/// Files named `-extra` hold the layers after `zoom:64`, which `bloodseed.fine` makes. Single blocks are not supported.
+fn compare(version: str, path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownVersion, bloodseed.version.UnknownLayer } {
+    let (v, release) = (bloodseed.version.Version.parse(version)?, bloodseed.fine.Release.parse(version)?)
+    let extra = path.ends_with("-extra.txt")
+    let text = std.sys.Fs.read_text(path)?
+    let (cases, bad, cells, skipped): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for line in text.lines() {
+        let f = line.split(" ")
+        if f[1] == "voronoi:1" { skipped += 1; continue }
+        let layer = match f[1] {
+            "land:1024b" => "land:1024:2", "land:1024c" => "land:1024:3", "land:1024d" => "land:1024:4", "deepocean:256" => "deep_ocean:256"
+            "swampriver:16" => "swamp_river:16", "oceanmix:4" => "full:4"
+            // The last step before single blocks, until 1.13 mixed in the temperature of the sea.
+            "rivermix:4" => if release < .V1_13 { "full:4" } else { "mix:4" }
+            _ => f[1].clone()
+        }
+        let seed = std.num.parse_i64(f[0])?.to_u64()
+        let (x, z, w, h) = (std.num.parse_i64(f[2])?, std.num.parse_i64(f[3])?, std.num.parse_u64(f[4])?, std.num.parse_u64(f[5])?)
+        let g = if extra { bloodseed.fine.map(release, seed, layer, x, z, w, h)? } else { bloodseed.gen.map(v, seed, layer, x, z, w, h)? }
+        let same = g.cells.len() == w * h
+        if f[6] == "raw" {
+            for i in 0..g.cells.len() { if std.num.parse_u64(f[7 + i])? != g.cells[i].to_u64() { same = false } }
+        } else {
+            let hash: u64 = 0xcbf29ce484222325
+            for c in g.cells {
+                hash = (hash ^ (c & 255).to_u64()).wrapping_mul(0x100000001b3)
+                hash = (hash ^ (c >> 8).to_u64()).wrapping_mul(0x100000001b3)
+            }
+            same = same && std.enc.hex_str([(hash >> (56 - 8 * i)).to_u8() for i in 0..8u64]) == f[7]
+        }
+        cases += 1
+        cells += g.cells.len()
+        if !same {
+            bad += 1
+            if bad < 4 { std.sys.Stdio.eprintln("differs: ${f[0]} ${f[1]} ${f[2]} ${f[3]} ${f[4]} ${f[5]}") }
+        }
+    }
+    let note = if skipped > 0 { ", $skipped of single blocks skipped" } else { "" }
+    std.sys.Stdio.write_out("$version${if extra { " fine" } else { "" }}: $cases cases, $cells cells, $bad differ$note\n")?
+    bad
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        if a.len() != 2 { std.sys.Stdio.eprintln("golden VERSION FILE"); return 2 }
+        let bad = compare(a[0], a[1]) catch {
+            _ => {
+                std.sys.Stdio.eprintln("${a[1]}: cannot read or compare this file")
+                return 2
+            }
+        }
+        if bad > 0 { 1 } else { 0 }
+    }
+}

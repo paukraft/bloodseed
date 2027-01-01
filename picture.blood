@@ -1,0 +1,170 @@
+/// A picture to look for: a figure on a ground, whatever their colours.
+namespace bloodseed.picture
+
+/// The figure, cropped to its edges. `sum` adds up all figure pixels above and left of a corner,
+/// so the figure's share of any box is four reads.
+pub struct Picture {
+    pub w: u64
+    pub h: u64
+    priv sum: Vec<u32>
+}
+
+/// Splits an image into two groups of brightness. The group of the corners is the ground.
+pub fn from_image(bytes: [u8]) -> Picture fails { image.Error } {
+    let im = image.decode(bytes, image.Caps.default())?
+    let (w, h) = (im.w.to_u64(), im.h.to_u64())
+    let luma: Vec<u64> = [(im.pixels[4 * i].to_u64() * 3 + im.pixels[4 * i + 1].to_u64() * 6 + im.pixels[4 * i + 2].to_u64()) / 10 for i in 0..w * h]
+    let cut = split(luma)
+    let ground = luma[0] > cut
+    let (left, right, top, bottom): (u64, u64, u64, u64) = (w, 0, h, 0)
+    for y in 0..h {
+        for x in 0..w {
+            if (luma[y * w + x] > cut) != ground {
+                left = std.num.min(left, x)
+                right = std.num.max(right, x + 1)
+                top = std.num.min(top, y)
+                bottom = std.num.max(bottom, y + 1)
+            }
+        }
+    }
+    let (pw, ph) = (right - left, bottom - top)
+    let has: Vec<bool> = [(luma[(i / pw + top) * w + i % pw + left] > cut) != ground for i in 0..pw * ph]
+    added(pw, ph, has)
+}
+
+/// The brightness that separates an image best (Otsu's method).
+fn split(luma: [u64]) -> u64 {
+    let count: [f64; 256] = [0.0; 256]
+    let all: f64 = 0.0
+    for v in luma {
+        count[v] += 1.0
+        all += v.to_f64()
+    }
+    let (n, sum, best): (f64, f64, f64) = (0.0, 0.0, -1.0)
+    let total = luma.len().to_f64()
+    let cut: u64 = 0
+    for v in 0..255 {
+        n += count[v]
+        sum += count[v] * v.to_f64()
+        if n == 0.0 || n == total { continue }
+        let gap = sum / n - (all - sum) / (total - n)
+        let apart = n * (total - n) * gap * gap
+        if apart > best {
+            best = apart
+            cut = v
+        }
+    }
+    cut
+}
+
+/// The figure's share of a box, where the figure spans 0 to 1 in both directions.
+pub fn Picture.share(p: Picture, x0: f64, y0: f64, x1: f64, y1: f64) -> f64 {
+    let (w, h) = (p.w.to_f64(), p.h.to_f64())
+    let (l, r, t, b) = (inside(x0, w), inside(x1, w), inside(y0, h), inside(y1, h))
+    let s = p.corner(r, b) - p.corner(l, b) - p.corner(r, t) + p.corner(l, t)
+    s / ((x1 - x0) * w * (y1 - y0) * h)
+}
+
+fn inside(v: f64, most: f64) -> f64 { std.num.clamp(v * most, 0.0, most) }
+
+/// Figure pixels above and left of a point, between pixels too.
+fn Picture.corner(p: Picture, x: f64, y: f64) -> f64 {
+    let ix = std.num.min(x.to_u64(), p.w - 1)
+    let iy = std.num.min(y.to_u64(), p.h - 1)
+    let (fx, fy) = (x - ix.to_f64(), y - iy.to_f64())
+    let row = p.w + 1
+    let at = iy * row + ix
+    let (a, b) = (p.sum[at].to_f64(), p.sum[at + 1].to_f64())
+    let (c, d) = (p.sum[at + row].to_f64(), p.sum[at + row + 1].to_f64())
+    (a + (b - a) * fx) * (1.0 - fy) + (c + (d - c) * fx) * fy
+}
+
+/// Whether a pixel belongs to the figure.
+fn Picture.has(p: Picture, x: i64, y: i64) -> bool {
+    if x < 0 || y < 0 || x >= p.w.to_i64() || y >= p.h.to_i64() { return false }
+    let at = y.to_u64() * (p.w + 1) + x.to_u64()
+    p.sum[at + p.w + 2] + p.sum[at] != p.sum[at + 1] + p.sum[at + p.w + 1]
+}
+
+/// The connected parts of the figure with at least a fiftieth of its area, each in the same box.
+pub fn Picture.parts(p: Picture) -> Vec<Picture> {
+    let (w, h) = (p.w.to_i64(), p.h.to_i64())
+    let label: Vec<u32> = Vec.filled(p.w * p.h, 0)
+    let sizes: Vec<u64> = [0]
+    let todo: Vec<(i64, i64)> = []
+    for y in 0..h {
+        for x in 0..w {
+            if !p.has(x, y) || label[(y * w + x).to_u64()] != 0 { continue }
+            let id = sizes.len()
+            sizes.push(0)
+            label[(y * w + x).to_u64()] = id.to_u32()
+            todo.push((x, y))
+            while (try todo.pop()).ok() is .Some(at) {
+                sizes[id] += 1
+                for (dx, dy) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+                    let (nx, ny) = (at.0 + dx, at.1 + dy)
+                    if p.has(nx, ny) && label[(ny * w + nx).to_u64()] == 0 {
+                        label[(ny * w + nx).to_u64()] = id.to_u32()
+                        todo.push((nx, ny))
+                    }
+                }
+            }
+        }
+    }
+    let area = p.sum[p.sum.len() - 1].to_u64()
+    let out: Vec<Picture> = []
+    for id in 1..sizes.len() {
+        if sizes[id] * 50 < area { continue }
+        let only: Vec<bool> = [l.to_u64() == id for l in label]
+        out.push(added(p.w, p.h, only))
+    }
+    move out
+}
+
+fn added(w: u64, h: u64, has: [bool]) -> Picture {
+    let sum: Vec<u32> = Vec.filled((w + 1) * (h + 1), 0)
+    for y in 0..h {
+        let row: u32 = 0
+        for x in 0..w {
+            if has[y * w + x] { row += 1 }
+            sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + row
+        }
+    }
+    Picture { w, h, sum }
+}
+
+/// The gaps of the figure: ground with figure closer than `reach` pixels on two opposite sides.
+pub fn Picture.gaps(p: Picture, reach: i64) -> Picture { p.near_gaps(reach, 0) }
+
+/// Gaps and all that is within `by` pixels of one.
+fn Picture.near_gaps(p: Picture, reach: i64, by: i64) -> Picture {
+    let (w, h) = (p.w.to_i64(), p.h.to_i64())
+    let cut: Vec<bool> = Vec.filled(p.w * p.h, false)
+    for y in 0..h {
+        for x in 0..w {
+            if p.has(x, y) { continue }
+            let gap = false
+            for (dx, dy) in [(1i64, 0i64), (0, 1), (1, 1), (1, -1)] {
+                let (one, two) = (reach, reach)
+                for k in 1..reach {
+                    if one == reach && p.has(x + k * dx, y + k * dy) { one = k }
+                    if two == reach && p.has(x - k * dx, y - k * dy) { two = k }
+                }
+                if one + two < reach { gap = true }
+            }
+            if !gap { continue }
+            for j in std.num.max(y - by, 0)..std.num.min(y + by + 1, h) {
+                for i in std.num.max(x - by, 0)..std.num.min(x + by + 1, w) { cut[(j * w + i).to_u64()] = true }
+            }
+        }
+    }
+    added(p.w, p.h, cut)
+}
+
+/// The same picture with its thin gaps `by` pixels wider on both sides, so that coarse cells can
+/// draw them.
+pub fn Picture.widen(p: Picture, reach: i64, by: i64) -> Picture {
+    let gaps = p.near_gaps(reach, by)
+    let has: Vec<bool> = [p.has((i % p.w).to_i64(), (i / p.w).to_i64()) && !gaps.has((i % p.w).to_i64(), (i / p.w).to_i64()) for i in 0..p.w * p.h]
+    added(p.w, p.h, has)
+}

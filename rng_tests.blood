@@ -1,0 +1,7 @@
+namespace bloodseed.rng
+
+test "twin seeds share their first step" {
+    let s: u64 = 12345678901234567
+    assert bloodseed.rng.step(s, 7) == bloodseed.rng.step(bloodseed.rng.twin(s), 7)
+    assert bloodseed.rng.twin(0) == (-7379792620528906219i64).to_u64()
+}

@@ -1,0 +1,62 @@
+/// `bloodseed find`: wishes from the command line.
+namespace bloodseed.cli
+
+/// `X,Z`.
+@derive(Copy)
+pub struct Cell { x: i64, z: i64 }
+
+/// `NAME@X,Z`.
+@derive(Copy)
+pub struct BiomeCell { id: u16, cell: Cell }
+
+impl cli.Value for Cell {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> Cell fails { cli.ValueError } { read_cell(texts[0])? }
+    fn choices() -> Vec<str> { [] }
+}
+
+impl cli.Value for BiomeCell {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> BiomeCell fails { cli.ValueError } {
+        let parts = texts[0].split_once("@") catch { std.NotFound => fail cli.ValueError { text: texts[0].clone(), expected: "a biome and a cell, such as desert@3,-4" } }
+        for b in bloodseed.gen.BIOMES { if b.name == parts.before { return BiomeCell { id: b.id, cell: read_cell(parts.after)? } } }
+        fail cli.ValueError { text: parts.before.clone(), expected: "a biome name of 1.13 or later, such as desert, forest, mountains, swamp, plains, taiga or jungle" }
+    }
+    fn choices() -> Vec<str> { [] }
+}
+
+fn read_cell(text: str) -> Cell fails { cli.ValueError } {
+    let parts = text.split(",")
+    try {
+        if parts.len() != 2 { fail std.Malformed { at: 0 } }
+        Cell { x: std.num.parse_i64(parts[0])?, z: std.num.parse_i64(parts[1])? }
+    } catch { std.Malformed { .. } | std.Overflow => fail cli.ValueError { text: text.clone(), expected: "a cell as two whole numbers, such as 3,-4" } }
+}
+
+/// Most steps from the origin to the farthest place, which makes just under a million places.
+const FAR: i64 = 499
+
+fn find(c: Command) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    let .Find { game, land, ocean, snow, mushroom, biome, within, draw, effort } = c else { return }
+    let v = version(game)?
+    let wishes: Vec<bloodseed.wish.Wish> = []
+    for w in land { wishes.push(.Land { x: w.x, z: w.z }) }
+    for w in ocean { wishes.push(.Ocean { x: w.x, z: w.z }) }
+    for w in snow { wishes.push(.Snow { x: w.x, z: w.z }) }
+    for w in mushroom { wishes.push(.Mushroom { x: w.x, z: w.z }) }
+    for w in biome { wishes.push(.Biome { id: w.id, x: w.cell.x, z: w.cell.z }) }
+    if wishes.len() == 0 { fail Stop { message: "nothing to find. Add wishes, such as --mushroom 0,0 --land 1,0. `bloodseed guide draws` explains them" } }
+    if within < 0 { fail Stop { message: "--within must not be negative" } }
+    let step = bloodseed.wish.step(v, wishes) catch { bloodseed.search.BadSearch { message } => fail Stop { message } }
+    if within / step > FAR { fail Stop { message: "--within $within is too far. Nothing over ${FAR * step} works for these wishes" } }
+    let search = bloodseed.search.Search { version: v, wishes, places: bloodseed.search.around(within, step), first: true }
+    let found = bloodseed.search.run(search, effort, bloodseed.search.Any {}) catch { bloodseed.search.BadSearch { message } => fail Stop { message } }
+    found.print(effort)?
+    let .Some(path) = draw else { return }
+    let maps: Vec<bloodseed.gen.Grid> = []
+    for h in found.hits {
+        if maps.len() == 12 { break }
+        maps.push(bloodseed.gen.map(v, h.seed, "zoom:64", h.at.x / 64 - 64, h.at.z / 64 - 64, 128, 128) catch { bloodseed.version.UnknownLayer { message } => fail Stop { message } })
+    }
+    if maps.len() > 0 { draw_sheet(path, maps, 4, 2)? }
+}

@@ -1,0 +1,426 @@
+/// Finds the low seed bits that draw a pattern, 512 pictures per instruction.
+///
+/// Some draws depend only on low bits: a draw from a hundred can only be zero when bits 24 and 25 of the
+/// cell's state are clear, and a draw from six can only be zero when bit 24 is clear. Take the low 26 bits (or
+/// 25) as `a + 2^13 * h`. The state is linear in `h` there, so its top 13 (or 12) bits are `c + h * d`
+/// with `d` odd, and the cell is right when they lie in one arc of the circle, a quarter (or a half).
+///
+/// For every `a` the first cell is right for exactly 2048 values of `h`. Counted by the top bits `u`
+/// of that cell they lie in a row, and every other cell is again `t + u * e`. Its set of `u` is a fixed
+/// bit string (one per odd `e`), read from some offset. A pattern is the `and` of its cells' strings.
+namespace bloodseed.sweep
+
+/// Most cells one sweep can ask for.
+pub const CELLS: u64 = 16
+
+const A32: u32 = bloodseed.rng.A.to_u32()
+const B32: u32 = bloodseed.rng.B.to_u32()
+const A32_INV: u32 = inv32(A32)
+
+@overflow(wrap)
+fn inv32(odd: u32) -> u32 {
+    let x = odd
+    for _ in 0..4 { x = x * (2 - odd * x) }
+    x
+}
+
+/// The draws a sweep can look for.
+pub struct Strings {
+    layer: u32
+    /// Size of the circle, and where the arc of right cells starts. It ends at the end of the circle.
+    circle: u32
+    first: u32
+    /// Added to the top bits so that the arc ends there.
+    turn: u32
+    /// Words per bit string row (circle / 64 + 32, cache-line aligned).
+    words: u32
+    bits: Vec<u64>
+    /// Precomputed `A * start(2 * half)` and `inverse(by(2 * half))` for all 4096 even low bases.
+    u_start: Vec<u32>
+    by_inv: Vec<u32>
+}
+
+/// Zero of four, so also zero of a hundred, in the layer with salt `salt`, by the low 26 bits.
+pub fn Strings.none(salt: u64) -> Strings { strings(salt, 8192, 6144) }
+
+/// The even half of an even draw in the layer with salt `salt`, by the low 25 bits.
+pub fn Strings.even(salt: u64) -> Strings { strings(salt, 4096, 2048) }
+
+@overflow(wrap)
+fn strings(salt: u64, circle: u64, turn: u32) -> Strings {
+    let first = circle - 2048
+    let words = circle / 64 + 32
+    let layer = bloodseed.rng.layer_salt(salt).to_u32()
+    let s = Strings {
+        layer, circle: circle.to_u32(), first: first.to_u32(), turn, words: words.to_u32()
+        bits: Vec.filled(circle / 2 * words, 0)
+        u_start: Vec.filled(4096, 0), by_inv: Vec.filled(4096, 0)
+    }
+    for k in 0..circle / 2 {
+        let e = 2 * k + 1
+        for u in 0..words * 64 { if u * e % circle >= first { s.bits[k * words + u / 64] |= 1 << u % 64 } }
+    }
+    let ring = circle.to_u32() - 1
+    for half in 0..4096u32 {
+        let (st, by): (u32, u32) = (2 * half, 1)
+        for k in 0..4 {
+            by = by * (2 * A32 * st + B32)
+            st = st * (st * A32 + B32) + (if k < 3 { layer } else { 0 })
+        }
+        s.u_start[half.to_u64()] = A32 * st
+        s.by_inv[half.to_u64()] = inv32(by) & ring
+    }
+    move s
+}
+
+/// Which cells must be ink. The first ones are looked at first.
+@derive(Copy)
+pub struct Cell { pub x: i64, pub z: i64 }
+
+@inline(always)
+fn all(x: u32) -> simd<u32, 16> { std.simd.u32x16.splat(x) }
+
+@inline(always) @overflow(wrap)
+fn load4(bits: [u64], pos: u64, t: u64, one: simd<u64, 8>) -> (simd<u64, 8>, simd<u64, 8>, simd<u64, 8>, simd<u64, 8>) {
+    let row: [u64] = bits[pos..pos + 33]
+    let right = std.simd.u64x8.splat(t)
+    let left = std.simd.u64x8.splat(63 - t)
+    (
+        std.simd.u64x8.load_slice(row, 0) >> right | std.simd.u64x8.load_slice(row, 1) << one << left,
+        std.simd.u64x8.load_slice(row, 8) >> right | std.simd.u64x8.load_slice(row, 9) << one << left,
+        std.simd.u64x8.load_slice(row, 16) >> right | std.simd.u64x8.load_slice(row, 17) << one << left,
+        std.simd.u64x8.load_slice(row, 24) >> right | std.simd.u64x8.load_slice(row, 25) << one << left
+    )
+}
+
+@inline(always) @overflow(wrap)
+fn emit_chunk(v_vec: simd<u64, 8>, nz_in: u32, offset_bits: u64, first: u64, base: u64, c0_l: u32, back: u32, ring: u32, mut out: Vec<u64>) {
+    let nz = nz_in
+    let w = std.simd.u64x8.to_array(v_vec)
+    while nz != 0 {
+        let i = nz.trailing_zeros().to_u64()
+        nz = nz & (nz - 1)
+        let v = w[i & 7]
+        while v != 0 {
+            let u = first + offset_bits + i * 64 + v.trailing_zeros()
+            v = v & (v - 1)
+            out.push(base + ((u.to_u32() - c0_l) * back & ring).to_u64() * 8192)
+        }
+    }
+}
+
+/// Writes hits directly into a pre-sized buffer `out` at index `kept` without a push check per hit.
+@inline(always) @overflow(wrap)
+fn emit_chunk_at(v_vec: simd<u64, 8>, nz_in: u32, offset_bits: u64, first: u64, base: u64, c0_l: u32, back: u32, ring: u32, mut out: Vec<u64>, mut kept: u64) {
+    let nz = nz_in
+    let w = std.simd.u64x8.to_array(v_vec)
+    while nz != 0 {
+        let i = nz.trailing_zeros().to_u64()
+        nz = nz & (nz - 1)
+        let v = w[i & 7]
+        if kept + 64 <= out.len() {
+            while v != 0 {
+                let u = first + offset_bits + i * 64 + v.trailing_zeros()
+                v = v & (v - 1)
+                out[kept] = base + ((u.to_u32() - c0_l) * back & ring).to_u64() * 8192
+                kept += 1
+            }
+        } else {
+            while v != 0 {
+                let u = first + offset_bits + i * 64 + v.trailing_zeros()
+                v = v & (v - 1)
+                let val = base + ((u.to_u32() - c0_l) * back & ring).to_u64() * 8192
+                if kept < out.len() { out[kept] = val } else { out.push(val) }
+                kept += 1
+            }
+        }
+    }
+}
+
+/// Appends every even low seed part that has all `cells` right, shifted by (`x`, `z`). Takes 1 to [[CELLS]] cells.
+@overflow(wrap)
+pub fn Strings.find(s: Strings, cells: [Cell], x: i64, z: i64, mut out: Vec<u64>) requires cells.len() > 0 && cells.len() <= CELLS {
+    let ring = s.circle - 1
+    let (vb, va_inv) = (all(B32), all(A32_INV))
+    let (vring, vturn, vfirst, vwords) = (all(ring), all(s.turn), all(s.first), all(s.words))
+    let (v2, v3, v13, v1, v6, v63) = (all(2), all(3), all(13), all(1), all(6), all(63))
+    let (ax, az, zs): ([u32; 16], [u32; 16], [u32; 16]) = ([0; 16], [0; 16], [0; 16])
+    let n = cells.len()
+    for i in 0..n {
+        let cx = (cells[i].x + x).to_u32()
+        let cz = (cells[i].z + z).to_u32()
+        ax[i] = A32 * cx
+        az[i] = A32 * cz
+        zs[i] = cz
+    }
+    let bits: [u64] = s.bits
+    let u_start: [u32] = s.u_start
+    let by_inv: [u32] = s.by_inv
+    let zero = std.simd.u64x8.splat(0)
+    let one = std.simd.u64x8.splat(1)
+    let at_buf: [[u32; 16]; 16] = [[0; 16]; 16]
+    let turn_buf: [[u32; 16]; 16] = [[0; 16]; 16]
+    let half_base: u64 = 0
+    while half_base < 4096 {
+        let u_st = std.simd.u32x16.load_slice(u_start, half_base)
+        let (vax0, vaz0) = (all(ax[0]), all(az[0]))
+        let u0 = u_st + vax0
+        let d0 = u0 + u0 + vb
+        u0 = u0 * (u0 + vb) + vaz0
+        d0 = d0 * (u0 + u0 + vb)
+        u0 = u0 * (u0 + vb) + vax0
+        d0 = d0 * (u0 + u0 + vb)
+        let t0 = va_inv * (u0 * (u0 + vb)) + all(zs[0])
+        let c0 = (t0 >> v13) + vturn
+        let d0_inv = v3 * d0 ^ v2
+        d0_inv = d0_inv * (v2 - d0 * d0_inv)
+        d0_inv = d0_inv * (v2 - d0 * d0_inv)
+        for i in 1..n {
+            let (vaxi, vazi) = (all(ax[i]), all(az[i]))
+            let u = u_st + vaxi
+            let d = u + u + vb
+            u = u * (u + vb) + vazi
+            d = d * (u + u + vb)
+            u = u * (u + vb) + vaxi
+            d = d * (u + u + vb)
+            let t = va_inv * (u * (u + vb)) + all(zs[i])
+            let c = (t >> v13) + vturn
+            let d_inv = v3 * d ^ v2
+            d_inv = d_inv * (v2 - d * d_inv)
+            d_inv = d_inv * (v2 - d * d_inv)
+            let e = d * d0_inv
+            let offset = (d0 * (c * d_inv) - c0 + vfirst) & vring
+            at_buf[i] = std.simd.u32x16.to_array(((e & vring) >> v1) * vwords + (offset >> v6))
+            turn_buf[i] = std.simd.u32x16.to_array(offset & v63)
+        }
+        let c0_arr = std.simd.u32x16.to_array(c0)
+        let d0_inv_arr = std.simd.u32x16.to_array(d0_inv)
+        for lane in 0..16u64 {
+            let (m0, m1, m2, m3) = (
+                std.simd.u64x8.splat(std.u64.MAX), std.simd.u64x8.splat(std.u64.MAX),
+                std.simd.u64x8.splat(std.u64.MAX), std.simd.u64x8.splat(std.u64.MAX)
+            )
+            let alive = true
+            for i in 1..n {
+                let pos = at_buf[i][lane].to_u64()
+                let row: [u64] = bits[pos..pos + 33]
+                let t = turn_buf[i][lane].to_u64()
+                let right = std.simd.u64x8.splat(t)
+                let left = std.simd.u64x8.splat(63 - t)
+                let a0 = std.simd.u64x8.load_slice(row, 0) >> right | std.simd.u64x8.load_slice(row, 1) << one << left
+                let a1 = std.simd.u64x8.load_slice(row, 8) >> right | std.simd.u64x8.load_slice(row, 9) << one << left
+                let a2 = std.simd.u64x8.load_slice(row, 16) >> right | std.simd.u64x8.load_slice(row, 17) << one << left
+                let a3 = std.simd.u64x8.load_slice(row, 24) >> right | std.simd.u64x8.load_slice(row, 25) << one << left
+                if i == 1 { m0 = a0; m1 = a1; m2 = a2; m3 = a3 } else { m0 = m0 & a0; m1 = m1 & a1; m2 = m2 & a2; m3 = m3 & a3 }
+                if ((m0 | m1 | m2 | m3) != zero).bitmask() == 0 { alive = false; break }
+            }
+            if !alive { continue }
+            let half = half_base + lane
+            let c0_l = c0_arr[lane]
+            let back = (d0_inv_arr[lane] * by_inv[half]) & ring
+            let base = 2 * half
+            let f64 = s.first.to_u64()
+            let nz0 = (m0 != zero).bitmask()
+            if nz0 != 0 { emit_chunk(m0, nz0, 0, f64, base, c0_l, back, ring, mut out) }
+            let nz1 = (m1 != zero).bitmask()
+            if nz1 != 0 { emit_chunk(m1, nz1, 512, f64, base, c0_l, back, ring, mut out) }
+            let nz2 = (m2 != zero).bitmask()
+            if nz2 != 0 { emit_chunk(m2, nz2, 1024, f64, base, c0_l, back, ring, mut out) }
+            let nz3 = (m3 != zero).bitmask()
+            if nz3 != 0 { emit_chunk(m3, nz3, 1536, f64, base, c0_l, back, ring, mut out) }
+        }
+        half_base += 16
+    }
+}
+
+/// Finds even low 26-bit seeds matching `trunk` and passing the first row gate directly on the 2048-bit
+/// masks before listing single seeds. Writes directly into `out[0..kept]` and returns `kept`.
+@overflow(wrap)
+pub fn Strings.find_mask_gated(
+    s: Strings, trunk: [Cell], gate_cells: [Cell], gate_any: [u32],
+    x: i64, z: i64, mut out: Vec<u64>
+) -> u64 requires trunk.len() > 0 && trunk.len() <= CELLS && gate_cells.len() <= 8 {
+    let ring = s.circle - 1
+    let (vb, va_inv) = (all(B32), all(A32_INV))
+    let (vring, vturn, vfirst, vwords) = (all(ring), all(s.turn), all(s.first), all(s.words))
+    let (v2, v3, v13, v1, v6, v63) = (all(2), all(3), all(13), all(1), all(6), all(63))
+    let (ax, az, zs): ([u32; 16], [u32; 16], [u32; 16]) = ([0; 16], [0; 16], [0; 16])
+    let nt = trunk.len()
+    let ng = gate_cells.len()
+    for i in 0..nt {
+        let cx = (trunk[i].x + x).to_u32()
+        let cz = (trunk[i].z + z).to_u32()
+        ax[i] = A32 * cx
+        az[i] = A32 * cz
+        zs[i] = cz
+    }
+    for i in 0..ng {
+        let cx = (gate_cells[i].x + x).to_u32()
+        let cz = (gate_cells[i].z + z).to_u32()
+        ax[nt + i] = A32 * cx
+        az[nt + i] = A32 * cz
+        zs[nt + i] = cz
+    }
+    let total = nt + ng
+    let np = gate_any.len()
+    let col_needs: [u32; 8] = [0; 8]
+    if np <= 5 {
+        for p in 0..np {
+            let bm = gate_any[p]
+            while bm != 0 {
+                let c = bm.trailing_zeros().to_u64()
+                bm = bm & (bm - 1)
+                col_needs[c & 7] |= 1u32 << p.to_u32()
+            }
+        }
+    }
+    let bits: [u64] = s.bits
+    let u_start: [u32] = s.u_start
+    let by_inv: [u32] = s.by_inv
+    let zero = std.simd.u64x8.splat(0)
+    let one = std.simd.u64x8.splat(1)
+    let at_buf: [[u32; 32]; 16] = [[0; 32]; 16]
+    let turn_buf: [[u32; 32]; 16] = [[0; 32]; 16]
+    let pass_buf: [[simd<u64, 8>; 4]; 32] = [[zero; 4]; 32]
+    let nz_buf: [u32; 32] = [0; 32]
+    let c0_buf: [u32; 32] = [0; 32]
+    let d0_inv_buf: [u32; 32] = [0; 32]
+    let f64 = s.first.to_u64()
+    let kept: u64 = 0
+    let half_base: u64 = 0
+    while half_base < 4096 {
+        // Compute addresses for 32 halves in lockstep (two u32x16 vectors) to saturate dual vector multipliers.
+        let u_stA = std.simd.u32x16.load_slice(u_start, half_base)
+        let u_stB = std.simd.u32x16.load_slice(u_start, half_base + 16)
+        let (vax0, vaz0, vz0) = (all(ax[0]), all(az[0]), all(zs[0]))
+        let u0A = u_stA + vax0; let u0B = u_stB + vax0
+        let d0A = u0A + u0A + vb; let d0B = u0B + u0B + vb
+        u0A = u0A * (u0A + vb) + vaz0; u0B = u0B * (u0B + vb) + vaz0
+        d0A = d0A * (u0A + u0A + vb); d0B = d0B * (u0B + u0B + vb)
+        u0A = u0A * (u0A + vb) + vax0; u0B = u0B * (u0B + vb) + vax0
+        d0A = d0A * (u0A + u0A + vb); d0B = d0B * (u0B + u0B + vb)
+        let c0A = ((va_inv * (u0A * (u0A + vb)) + vz0) >> v13) + vturn
+        let c0B = ((va_inv * (u0B * (u0B + vb)) + vz0) >> v13) + vturn
+        let d0_invA = v3 * d0A ^ v2; let d0_invB = v3 * d0B ^ v2
+        d0_invA = d0_invA * (v2 - d0A * d0_invA); d0_invB = d0_invB * (v2 - d0B * d0_invB)
+        d0_invA = d0_invA * (v2 - d0A * d0_invA); d0_invB = d0_invB * (v2 - d0B * d0_invB)
+        std.simd.u32x16.store_slice(c0A, mut c0_buf, 0)
+        std.simd.u32x16.store_slice(c0B, mut c0_buf, 16)
+        std.simd.u32x16.store_slice(d0_invA, mut d0_inv_buf, 0)
+        std.simd.u32x16.store_slice(d0_invB, mut d0_inv_buf, 16)
+        for i in 1..total {
+            let (vaxi, vazi, vzi) = (all(ax[i]), all(az[i]), all(zs[i]))
+            let uA = u_stA + vaxi; let uB = u_stB + vaxi
+            let dA = uA + uA + vb; let dB = uB + uB + vb
+            uA = uA * (uA + vb) + vazi; uB = uB * (uB + vb) + vazi
+            dA = dA * (uA + uA + vb); dB = dB * (uB + uB + vb)
+            uA = uA * (uA + vb) + vaxi; uB = uB * (uB + vb) + vaxi
+            dA = dA * (uA + uA + vb); dB = dB * (uB + uB + vb)
+            let cA = ((va_inv * (uA * (uA + vb)) + vzi) >> v13) + vturn
+            let cB = ((va_inv * (uB * (uB + vb)) + vzi) >> v13) + vturn
+            let d_invA = v3 * dA ^ v2; let d_invB = v3 * dB ^ v2
+            d_invA = d_invA * (v2 - dA * d_invA); d_invB = d_invB * (v2 - dB * d_invB)
+            d_invA = d_invA * (v2 - dA * d_invA); d_invB = d_invB * (v2 - dB * d_invB)
+            let eA = dA * d0_invA; let eB = dB * d0_invB
+            let offA = (d0A * (cA * d_invA) - c0A + vfirst) & vring
+            let offB = (d0B * (cB * d_invB) - c0B + vfirst) & vring
+            std.simd.u32x16.store_slice(((eA & vring) >> v1) * vwords + (offA >> v6), mut at_buf[i], 0)
+            std.simd.u32x16.store_slice(((eB & vring) >> v1) * vwords + (offB >> v6), mut at_buf[i], 16)
+            std.simd.u32x16.store_slice(offA & v63, mut turn_buf[i], 0)
+            std.simd.u32x16.store_slice(offB & v63, mut turn_buf[i], 16)
+        }
+        // Phase 1: branchless bitmask sweep across all 32 lanes so L3 loads stream without flushes.
+        let any_lanes: u32 = 0
+        for lane in 0..32u64 {
+            let (m0, m1, m2, m3) = if nt > 1 {
+                load4(bits, at_buf[1][lane].to_u64(), turn_buf[1][lane].to_u64(), one)
+            } else {
+                (std.simd.u64x8.splat(std.u64.MAX), std.simd.u64x8.splat(std.u64.MAX), std.simd.u64x8.splat(std.u64.MAX), std.simd.u64x8.splat(std.u64.MAX))
+            }
+            for i in 2..nt {
+                let (a0, a1, a2, a3) = load4(bits, at_buf[i][lane].to_u64(), turn_buf[i][lane].to_u64(), one)
+                m0 = m0 & a0; m1 = m1 & a1; m2 = m2 & a2; m3 = m3 & a3
+            }
+            let (pass0, pass1, pass2, pass3) = (zero, zero, zero, zero)
+            if np <= 5 {
+                let (p00, p01, p02, p03) = (m0, m1, m2, m3)
+                let (p10, p11, p12, p13) = if np > 1 { (m0, m1, m2, m3) } else { (zero, zero, zero, zero) }
+                let (p20, p21, p22, p23) = if np > 2 { (m0, m1, m2, m3) } else { (zero, zero, zero, zero) }
+                let (p30, p31, p32, p33) = if np > 3 { (m0, m1, m2, m3) } else { (zero, zero, zero, zero) }
+                let (p40, p41, p42, p43) = if np > 4 { (m0, m1, m2, m3) } else { (zero, zero, zero, zero) }
+                for g in 0..ng {
+                    let (cg0, cg1, cg2, cg3) = load4(bits, at_buf[nt + g][lane].to_u64(), turn_buf[nt + g][lane].to_u64(), one)
+                    let need = col_needs[g & 7]
+                    if (need & 1) != 0 { p00 = p00 & cg0; p01 = p01 & cg1; p02 = p02 & cg2; p03 = p03 & cg3 }
+                    if (need & 2) != 0 { p10 = p10 & cg0; p11 = p11 & cg1; p12 = p12 & cg2; p13 = p13 & cg3 }
+                    if (need & 4) != 0 { p20 = p20 & cg0; p21 = p21 & cg1; p22 = p22 & cg2; p23 = p23 & cg3 }
+                    if (need & 8) != 0 { p30 = p30 & cg0; p31 = p31 & cg1; p32 = p32 & cg2; p33 = p33 & cg3 }
+                    if (need & 16) != 0 { p40 = p40 & cg0; p41 = p41 & cg1; p42 = p42 & cg2; p43 = p43 & cg3 }
+                }
+                pass0 = (p00 | p10 | p20) | (p30 | p40)
+                pass1 = (p01 | p11 | p21) | (p31 | p41)
+                pass2 = (p02 | p12 | p22) | (p32 | p42)
+                pass3 = (p03 | p13 | p23) | (p33 | p43)
+            } else {
+                let gc0: [simd<u64, 8>; 8] = [zero; 8]
+                let gc1: [simd<u64, 8>; 8] = [zero; 8]
+                let gc2: [simd<u64, 8>; 8] = [zero; 8]
+                let gc3: [simd<u64, 8>; 8] = [zero; 8]
+                for g in 0..ng {
+                    let pos = at_buf[nt + g][lane].to_u64()
+                    let row: [u64] = bits[pos..pos + 33]
+                    let t = turn_buf[nt + g][lane].to_u64()
+                    let right = std.simd.u64x8.splat(t)
+                    let left = std.simd.u64x8.splat(63 - t)
+                    gc0[g & 7] = std.simd.u64x8.load_slice(row, 0) >> right | std.simd.u64x8.load_slice(row, 1) << one << left
+                    gc1[g & 7] = std.simd.u64x8.load_slice(row, 8) >> right | std.simd.u64x8.load_slice(row, 9) << one << left
+                    gc2[g & 7] = std.simd.u64x8.load_slice(row, 16) >> right | std.simd.u64x8.load_slice(row, 17) << one << left
+                    gc3[g & 7] = std.simd.u64x8.load_slice(row, 24) >> right | std.simd.u64x8.load_slice(row, 25) << one << left
+                }
+                for w in gate_any {
+                    let (p0, p1, p2, p3) = (m0, m1, m2, m3)
+                    let bm = w
+                    while bm != 0 {
+                        let c = bm.trailing_zeros().to_u64()
+                        bm = bm & (bm - 1)
+                        p0 = p0 & gc0[c & 7]
+                        p1 = p1 & gc1[c & 7]
+                        p2 = p2 & gc2[c & 7]
+                        p3 = p3 & gc3[c & 7]
+                    }
+                    pass0 = pass0 | p0
+                    pass1 = pass1 | p1
+                    pass2 = pass2 | p2
+                    pass3 = pass3 | p3
+                }
+            }
+            let nz = (pass0 != zero).bitmask() | ((pass1 != zero).bitmask() << 8) | ((pass2 != zero).bitmask() << 16) | ((pass3 != zero).bitmask() << 24)
+            nz_buf[lane] = nz
+            pass_buf[lane][0] = pass0
+            pass_buf[lane][1] = pass1
+            pass_buf[lane][2] = pass2
+            pass_buf[lane][3] = pass3
+            if nz != 0 { any_lanes |= 1u32 << lane.to_u32() }
+        }
+        // Phase 2: extract seeds only for lanes with hits.
+        while any_lanes != 0 {
+            let lane = any_lanes.trailing_zeros().to_u64()
+            any_lanes = any_lanes & (any_lanes - 1)
+            let nz = nz_buf[lane & 31]
+            let half = half_base + lane
+            let c0_l = c0_buf[lane & 31]
+            let back = (d0_inv_buf[lane & 31] * by_inv[half]) & ring
+            let base = 2 * half
+            let nz0 = nz & 255
+            if nz0 != 0 { emit_chunk_at(pass_buf[lane & 31][0], nz0, 0, f64, base, c0_l, back, ring, mut out, mut kept) }
+            let nz1 = (nz >> 8) & 255
+            if nz1 != 0 { emit_chunk_at(pass_buf[lane & 31][1], nz1, 512, f64, base, c0_l, back, ring, mut out, mut kept) }
+            let nz2 = (nz >> 16) & 255
+            if nz2 != 0 { emit_chunk_at(pass_buf[lane & 31][2], nz2, 1024, f64, base, c0_l, back, ring, mut out, mut kept) }
+            let nz3 = (nz >> 24) & 255
+            if nz3 != 0 { emit_chunk_at(pass_buf[lane & 31][3], nz3, 1536, f64, base, c0_l, back, ring, mut out, mut kept) }
+        }
+        half_base += 32
+    }
+    kept
+}

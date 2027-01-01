@@ -1,0 +1,37 @@
+namespace bloodseed.cli.fleet
+
+test "output of boat exec comes back whole, as JSON pieces or plain" {
+    let pieces = "{\"processId\":7,\"type\":\"attached\"}\n{\"data\":\"rank=0.1 se\",\"type\":\"stdout\"}\n{\"data\":\"9 places\\n\",\"type\":\"stderr\"}\n{\"data\":\"ed=1\\nrank=0.2 seed=2\\n\",\"type\":\"stdout\"}\n{\"error\":\"gone\",\"type\":\"error\"}\n{\"exitCode\":0,\"type\":\"exit\"}\n"
+    let (out, err) = unpack(pieces)
+    assert out == "rank=0.1 seed=1\nrank=0.2 seed=2\n"
+    assert err == "9 places\n"
+    let plain = "rank=0.1 seed=1\n{\"seed\":2,\"score\":0.5}\n"
+    assert unpack(plain).0 == plain
+}
+
+test "lines merge best first, once each" {
+    let lines: Vec<str> = ["note", "seed=1 rank=0.1", "{\"seed\":2,\"score\":0.5}", "rank=-3 seed=3", "", "seed=1 rank=0.1", "rank=1e2 score=0 seed=4"]
+    assert merge(lines, 10) == ["rank=1e2 score=0 seed=4", "{\"seed\":2,\"score\":0.5}", "seed=1 rank=0.1", "rank=-3 seed=3", "note"]
+    assert merge(lines, 2).len() == 2
+}
+
+test "files of a command move to the machine, everything else stays" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/art/maps")?
+        std.sys.Fs.write("/art/a.png", [1])?
+        std.sys.Fs.write("/art/b=1.json", [2])?
+        let (files, args) = collect(["picture", "/art/a.png", "--plan=/art/b=1.json", "--seconds", "60", "/art/maps", "--from=2", "-v"])
+        assert args == ["picture", "/home/user/in/0-a.png", "--plan=/home/user/in/1-b=1.json", "--seconds", "60", "/art/maps", "--from=2", "-v"]
+        assert [f.from.clone() for f in files] == ["/art/a.png", "/art/b=1.json"]
+        assert [f.to.clone() for f in files] == ["/home/user/in/0-a.png", "/home/user/in/1-b=1.json"]
+    }
+}
+
+fn from_boat(text: str) -> Trouble { trouble(std.sys.Output { status: .Code(1), stdout: text.clone(), stderr: "" }, "") }
+
+test "only passing trouble is worth another try" {
+    assert from_boat("{\"code\":\"no_ready_machine\",\"error\":\"none ready\",\"event\":\"error\"}").passes()
+    assert from_boat("{\"error\":\"too many starts\",\"event\":\"error\",\"status\":429}").passes()
+    assert !from_boat("{\"code\":\"unauthorized\",\"error\":\"not signed in\",\"event\":\"error\",\"status\":401}").passes()
+    assert from_boat("{\"error\":\"box_direct_failed\",\"message\":\"status: 404\",\"type\":\"error\"}").message == "box_direct_failed status: 404"
+}

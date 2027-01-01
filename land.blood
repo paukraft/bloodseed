@@ -1,0 +1,682 @@
+/// The coast of a Minecraft 1.0 to 1.6 world, from the continents (1:4096) down to 1:256.
+///
+/// A `Land` holds a fixed window and works on one seed at a time. Every cell is one bit (two after
+/// the snow layer) and one vector holds eight rows of 64 cells. What makes it fast:
+///
+/// 1. A state `s` is kept as `t = A * s`. The step `s * (s * A + B) + salt` becomes
+///    `t * (t + B) + A * salt`, one multiplication instead of two.
+/// 2. The first steps of a cell need only values per column and per row, see `Columns`.
+/// 3. Land changes only at coasts, so land draws are made only for blocks of eight cells with a
+///    coast. Zoom draws need 32 bit states and are made for every cell.
+/// 4. `v % n == 0` is one multiplication by the inverse of `n` and one comparison.
+///
+/// Grid: at `k` cells per continent cell, bit `b` of a row is `x = (cx - 1) * k + b` and row `r`
+/// is `z = (cz - 1) * k + r`, so a cell's zoomed copies start at `2 * b` and `2 * r`. The margin
+/// is one continent cell before the window and two after it.
+///
+/// Result of every step, at `k` cells per continent cell: the cell `x`, `z` counted from the
+/// corner of the window is bit `x % 64` of word `(x / 64) * (ch * k) + z`. That is one word per
+/// row, and if rows are longer than 64 cells, all rows of the first 64 columns come first.
+/// Mushroom islands, which come later, count as ocean. Frozen ocean counts as land, because the biome
+/// layer of these versions turns it into snowy land.
+namespace bloodseed.land
+
+/// Largest window, in continent cells.
+pub const MAX_WIDTH: u64 = 16
+/// Largest window, in continent cells.
+pub const MAX_HEIGHT: u64 = 10
+
+const A: u64 = bloodseed.rng.A
+const B: u64 = bloodseed.rng.B
+const A_INV: u64 = inverse(A)
+const INV3: u64 = inverse(3)
+const INV5: u64 = inverse(5)
+const BIT24: u64 = 0x100_0000
+const BIT25: u64 = 0x200_0000
+
+/// The bit of each column, and nothing for column 64.
+const PLACES: [u64; 65] = places()
+
+fn places() -> [u64; 65] {
+    let p: [u64; 65] = [0; 65]
+    for i in 0..64 { p[i] = 1 << i }
+    p
+}
+
+/// Rows per column of 64 cells: 13 continent cells of 16, and room for one more vector.
+const ROWS: u64 = 224
+
+/// The first level with snow, where levels 0 to 3 go to 1:2048, 1:1024, 1:512 and 1:256. Before it, `Land.hi` is not used.
+const SNOWY: u64 = 2
+
+/// Bytes of one plane of zoom draws: three words for each row of the largest parent grid.
+const DRAWS: u64 = 3 * ROWS * 8
+
+/// `n * inverse(n) == 1` modulo 2^64, for odd `n`.
+@overflow(wrap)
+fn inverse(n: u64) -> u64 {
+    let r = n
+    for _i in 0..5 { r = r * (2 - n * r) }
+    r
+}
+
+/// A window and the state of one seed in it.
+pub struct Land {
+    priv cx: i64
+    priv cz: i64
+    priv cw: u64
+    priv ch: u64
+    /// `A * salt` of the zoom and land layers at 2048, 1024, 512 and 256.
+    priv layers: simd<u64, 8>
+    /// `A * startSalt` and `A * startSeed` of those layers for the current seed.
+    priv salts: [u64; 8]
+    priv starts: [u64; 8]
+    /// The current scale: plains are `lo`, snow is `hi`, frozen ocean is both.
+    priv lo: [u64; 1344]
+    priv hi: [u64; 1344]
+    /// The same after the zoom.
+    priv zoomed_lo: [u64; 1344]
+    priv zoomed_hi: [u64; 1344]
+    /// Zoom draws depend only on the low 26 bits of the seed. `low` has these bits of this seed and
+    /// `drawn` those of the draws that each level has below, so seeds that share them share draws.
+    priv low: u64
+    priv drawn: [u64; 4]
+    /// Zoom draws of the four levels, `DRAWS` bytes each, one bit per parent cell: take the lower,
+    /// take the right, and the pick of four.
+    priv down: [u8; 21504]
+    priv right: [u8; 21504]
+    priv pick_lo: [u8; 21504]
+    priv pick_hi: [u8; 21504]
+    priv visible: [u64; 640]
+}
+
+/// The window `x` in `cx..cx + cw`, `z` in `cz..cz + ch`, in continent cells of 4096 blocks.
+@overflow(wrap)
+pub fn Land.new(cx: i64, cz: i64, cw: u64, ch: u64) -> Land requires cw >= 1 && cw <= MAX_WIDTH && ch >= 1 && ch <= MAX_HEIGHT {
+    let layers: [u64; 8] = [2000, 1, 2001, 2, 2002, 3, 2003, 4]
+    for i in 0..8 { layers[i] = A * bloodseed.rng.layer_salt(layers[i]) }
+    Land {
+        cx, cz, cw, ch,
+        layers: std.simd.u64x8.from_array(layers),
+        salts: [0; 8], starts: [0; 8],
+        lo: [0; 1344], hi: [0; 1344], zoomed_lo: [0; 1344], zoomed_hi: [0; 1344],
+        low: 0, drawn: [std.u64.MAX; 4],
+        down: [0; 21504], right: [0; 21504], pick_lo: [0; 21504], pick_hi: [0; 21504],
+        visible: [0; 640],
+    }
+}
+
+/// The part of the grid with `1 << scale` cells per continent cell that a layer has to fill for
+/// the layers after it. `x` and `z` are the corner of the grid, the rest is in bits and rows.
+@derive(Copy)
+priv struct Area { x: u64, z: u64, from: u64, x_end: u64, z_end: u64 }
+
+@inline(always) @overflow(wrap)
+fn Land.area(l: Land, scale: u64) -> Area {
+    let k: u64 = 1 << scale
+    let (before, after): (u64, u64) = if scale < 3 { (1, 2) } else if scale == 3 { (1, 1) } else { (0, 0) }
+    Area {
+        x: (l.cx - 1).to_u64() * k,
+        z: (l.cz - 1).to_u64() * k,
+        from: k - before,
+        x_end: (l.cw + 1) * k + after,
+        z_end: (l.ch + 1) * k + after,
+    }
+}
+
+/// The cells of word `w` in the eight rows from `r`.
+@inline(always) @overflow(wrap)
+fn Area.cells(a: Area, w: u64, r: u64) -> simd<u64, 8> {
+    pick(iota() < splat(a.z_end - r), splat(span(a.from, a.x_end, w)), splat(0))
+}
+
+/// Sets the seed. Follow with `continents` or `set_continents`.
+@overflow(wrap)
+pub fn Land.start(mut l: Land, seed: u64) {
+    l.low = seed & 0x3ff_ffff
+    let t = splat(A * seed)
+    for _i in 0..3 { t = step(t, l.layers) }
+    l.salts = t.to_array()
+    l.starts = step(t, splat(0)).to_array()
+}
+
+/// Computes the continents of the window and its margin.
+@overflow(wrap)
+pub fn Land.continents(mut l: Land) {
+    let area = l.area(0)
+    let c = columns(l.starts[1], area.x, 1, area.x_end)
+    for group in 0..2 {
+        let z = rows(area.z + group * 8)
+        let land = splat(0)
+        for n in 0..area.x_end {
+            let t = z.cells(c, n)
+            land = mark(land, divides(t, splat(INV5)) & lacks(t, BIT24), splat(PLACES[n]))
+        }
+        land.store_slice(mut l.lo, group * 8)
+    }
+    // The cell 0, 0 is always land.
+    let (x, z) = (0 - area.x, 0 - area.z)
+    if x < area.x_end && z < area.z_end { l.lo[z] |= 1 << x }
+}
+
+/// Takes the continents from the caller, who knows them already. Bit `b` of `rows[r]` is
+/// `x = cx - 1 + b`, `z = cz - 1 + r`: the margin is included, `ch + 3` rows of `cw + 3` bits.
+/// The cell 0, 0 has to be land.
+pub fn Land.set_continents(mut l: Land, rows: [u32]) {
+    for r in 0..l.ch + 3 { l.lo[r] = rows[r].to_u64() }
+}
+
+/// Land at 1:2048, after `continents` or `set_continents`.
+pub fn Land.to_2048(mut l: Land) -> [u64] {
+    zoom(mut l, 0)
+    grow(mut l, 0)
+    show(mut l, 1)
+}
+
+/// Land at 1:1024, after `to_2048`.
+pub fn Land.to_1024(mut l: Land) -> [u64] {
+    zoom(mut l, 1)
+    grow(mut l, 1)
+    show(mut l, 2)
+}
+
+/// Land at 1:512, after `to_1024`.
+pub fn Land.to_512(mut l: Land) -> [u64] {
+    snow(mut l)
+    zoom(mut l, 2)
+    grow(mut l, 2)
+    show(mut l, 3)
+}
+
+/// Land at 1:256, after `to_512`.
+pub fn Land.to_256(mut l: Land) -> [u64] {
+    zoom(mut l, 3)
+    grow(mut l, 3)
+    show(mut l, 4)
+}
+
+@inline(always)
+fn splat(x: u64) -> simd<u64, 8> { std.simd.u64x8.splat(x) }
+
+@inline(always)
+fn load(plane: [u64], at: u64) -> simd<u64, 8> { std.simd.u64x8.load_slice(plane, at) }
+
+@inline(always)
+fn pick(m: simd<bool, 8>, t: simd<u64, 8>, f: simd<u64, 8>) -> simd<u64, 8> { std.simd.u64x8.select(m, t, f) }
+
+/// Bitwise `m ? t : f`.
+@inline(always)
+fn mux(m: simd<u64, 8>, t: simd<u64, 8>, f: simd<u64, 8>) -> simd<u64, 8> { (m & t) | (~m & f) }
+
+/// The rows that have a bit of `place`.
+@inline(always)
+fn has(v: simd<u64, 8>, place: simd<u64, 8>) -> simd<bool, 8> { (v & place) != splat(0) }
+
+/// Sets the bit `place` in the rows of `m`.
+@inline(always)
+fn mark(v: simd<u64, 8>, m: simd<bool, 8>, place: simd<u64, 8>) -> simd<u64, 8> { pick(m, v | place, v) }
+
+@inline(always) @overflow(wrap)
+fn iota() -> simd<u64, 8> { std.simd.u64x8.from_array([0, 1, 2, 3, 4, 5, 6, 7]) }
+
+/// `rng.step` on states times `A`.
+@inline(always) @overflow(wrap)
+fn step(t: simd<u64, 8>, salt: simd<u64, 8>) -> simd<u64, 8> { t * (t + splat(B)) + salt }
+
+/// Where the draw of the state `t / A` is a multiple of `n`, with `inv = inverse(n)`. The draw is
+/// the signed upper 40 bits of the state. Times `inv` it is the small quotient if `n` divides it,
+/// and more than `2^39` away from zero if not.
+@inline(always) @overflow(wrap)
+fn divides(t: simd<u64, 8>, inv: simd<u64, 8>) -> simd<bool, 8> {
+    let sign = splat(1 << 39)
+    let draw = (((t * splat(A_INV)) >> splat(24)) ^ sign) - sign
+    draw * inv + sign < splat(1 << 40)
+}
+
+/// Where the draw of the state `t / A` has none of `bits`, given as bits of the state.
+@inline(always) @overflow(wrap)
+fn lacks(t: simd<u64, 8>, bits: u64) -> simd<bool, 8> { (t * splat(A_INV) & splat(bits)) == splat(0) }
+
+/// The part of 64 columns' first states that does not depend on the row: with `Z = A * z`, the
+/// state before the last step is `p + Z * q + Z * Z`.
+priv struct Columns { p: [u64; 65], q: [u64; 65] }
+
+/// The 64 columns `x + n * by`, of which only those before `count` are used.
+@inline(always) @overflow(wrap)
+fn columns(start: u64, x: u64, by: u64, count: u64) -> Columns {
+    let c = Columns { p: [0; 65], q: [0; 65] }
+    let n: u64 = 0
+    while n < 64 && n < count {
+        let ax = (splat(x + n * by) + iota() * splat(by)) * splat(A)
+        let t = step(splat(start) + ax, splat(0))
+        step(t, ax).store_slice(mut c.p, n)
+        (t + t + splat(B)).store_slice(mut c.q, n)
+        n += 8
+    }
+    c
+}
+
+/// `A * z` of eight rows and its square.
+@derive(Copy)
+priv struct Rows { z: simd<u64, 8>, zz: simd<u64, 8> }
+
+@inline(always) @overflow(wrap)
+fn rows(z: u64) -> Rows {
+    let az = (splat(z) + iota()) * splat(A)
+    Rows { z: az, zz: az * az }
+}
+
+/// First states of the cells of column `n` in eight rows.
+@inline(always) @overflow(wrap)
+fn Rows.cells(r: Rows, c: Columns, n: u64) -> simd<u64, 8> {
+    step(splat(c.p[n]) + r.z * splat(c.q[n]) + r.zz, r.z)
+}
+
+/// The columns in which any of the eight rows has a bit.
+@inline(always)
+fn any_row(v: simd<u64, 8>) -> u64 {
+    let a = v.to_array()
+    a[0] | a[1] | a[2] | a[3] | a[4] | a[5] | a[6] | a[7]
+}
+
+@inline(always)
+fn splat32(x: u64) -> simd<u32, 16> { std.simd.u32x16.splat((x & 0xffff_ffff).to_u32()) }
+
+/// Moves the top bit of every lane of `s` into `bits` from below.
+@inline(always)
+fn push(bits: simd<u32, 16>, s: simd<u32, 16>) -> simd<u32, 16> { (bits << splat32(1)) | (s >> splat32(31)) }
+
+/// Stores 32 columns of 16 rows next to the 32 columns after them.
+@inline(always) @overflow(wrap)
+fn store_halves(a: simd<u32, 16>, b: simd<u32, 16>, mut out: [u8], at: u64) {
+    let (x, y) = (a.to_array(), b.to_array())
+    std.simd.u32x16.from_array([x[0], y[0], x[1], y[1], x[2], y[2], x[3], y[3], x[4], y[4], x[5], y[5], x[6], y[6], x[7], y[7]]).store(mut out, at)
+    std.simd.u32x16.from_array([x[8], y[8], x[9], y[9], x[10], y[10], x[11], y[11], x[12], y[12], x[13], y[13], x[14], y[14], x[15], y[15]]).store(mut out, at + 64)
+}
+
+/// The draws of the zoom to level `i`, for its parent cells. They use bits 24 and 25 of the
+/// states, so 32 bits are enough.
+@inline(never) @overflow(wrap)
+fn zoom_draws(mut l: Land, i: u64) {
+    let area = l.area(i)
+    let b = splat32(B)
+    let salt = splat32(l.salts[2 * i])
+    // Next to the state `t` runs `s = t / A * 2^6`, which has bit 25 on top.
+    let read = splat32(A_INV << 6)
+    let read_salt = splat32((l.salts[2 * i] * A_INV) << 6)
+    let iota = std.simd.u32x16.from_array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+    let zero = splat32(0)
+    for w in 0..(area.x_end + 63) >> 6 {
+        let columns = columns(l.starts[2 * i], 2 * (area.x + w * 64), 2, area.x_end - w * 64)
+        let r = area.from
+        while r < area.z_end {
+            let z = (splat32(area.z + r) + iota) * splat32(2 * A)
+            let zz = z * z
+            let down: [simd<u32, 16>; 2] = [zero; 2]
+            let right: [simd<u32, 16>; 2] = [zero; 2]
+            let pick_lo: [simd<u32, 16>; 2] = [zero; 2]
+            let pick_hi: [simd<u32, 16>; 2] = [zero; 2]
+            for half in 0..2 {
+                let first = half * 32
+                let from = if w == 0 && half == 0 { area.from } else { first }
+                let n = std.num.min(first + 32, area.x_end - w * 64)
+                let (d, e, f, g) = (zero, zero, zero, zero)
+                while n > from {
+                    n -= 1
+                    let t = splat32(columns.p[n]) + z * splat32(columns.q[n]) + zz
+                    t = t * (t + b) + z
+                    let s = t * read
+                    d = push(d, s + s)
+                    s = s * (t + b) + read_salt
+                    t = t * (t + b) + salt
+                    e = push(e, s + s)
+                    s = s * (t + b) + read_salt
+                    f = push(f, s + s)
+                    g = push(g, s)
+                }
+                let shift = splat32(from - first)
+                down[half] = d << shift
+                right[half] = e << shift
+                pick_lo[half] = f << shift
+                pick_hi[half] = g << shift
+            }
+            let at = i * DRAWS + (w * ROWS + r) * 8
+            store_halves(down[0], down[1], mut l.down, at)
+            store_halves(right[0], right[1], mut l.right, at)
+            store_halves(pick_lo[0], pick_lo[1], mut l.pick_lo, at)
+            store_halves(pick_hi[0], pick_hi[1], mut l.pick_hi, at)
+            r += 16
+        }
+    }
+}
+
+/// Four parents and the draws of eight rows.
+priv struct Parents {
+    down: simd<u64, 8>
+    right: simd<u64, 8>
+    pick_lo: simd<u64, 8>
+    pick_hi: simd<u64, 8>
+}
+
+/// A plane of parents: the cell, its right, lower and diagonal neighbour.
+@derive(Copy)
+priv struct Quad { a: simd<u64, 8>, b: simd<u64, 8>, c: simd<u64, 8>, d: simd<u64, 8> }
+
+@inline(always)
+fn quad(plane: [u64], at: u64) -> Quad {
+    Quad { a: load(plane, at), b: right(plane, at), c: load(plane, at + 1), d: right(plane, at + 1) }
+}
+
+/// The low 32 bits of `a` on even and of `b` on odd places.
+@inline(always)
+fn weave(a: simd<u64, 8>, b: simd<u64, 8>) -> simd<u64, 8> {
+    let bytes: [u8; 64] = [0; 64]
+    a.store(mut bytes, 0)
+    let even = EVEN.swizzle(nibbles(std.simd.u8x64.from_array(bytes)))
+    b.store(mut bytes, 0)
+    let odd = ODD.swizzle(nibbles(std.simd.u8x64.from_array(bytes)))
+    (even | odd).store(mut bytes, 0)
+    std.simd.u64x8.load(bytes, 0)
+}
+
+/// The eight nibbles in the low half of every word, one per byte.
+@inline(always)
+fn nibbles(v: simd<u8, 64>) -> simd<u8, 64> {
+    let twice = v.swizzle(TWICE)
+    (twice & LOW) | ((twice >> std.simd.u8x64.splat(4)) & ~LOW)
+}
+
+/// A nibble with a zero before each bit, and with a zero after each bit.
+const EVEN: simd<u8, 64> = spread_nibbles(1)
+const ODD: simd<u8, 64> = spread_nibbles(2)
+/// Each of the low four bytes of a word twice, and the low nibble of every first copy.
+const TWICE: simd<u8, 64> = twice()
+const LOW: simd<u8, 64> = low()
+
+fn spread_nibbles(unit: u8) -> simd<u8, 64> {
+    let t: [u8; 64] = [0; 64]
+    for i in 0..64 {
+        let n = (i & 15).to_u8()
+        t[i] = ((n & 1) | ((n & 2) << 1) | ((n & 4) << 2) | ((n & 8) << 3)) * unit
+    }
+    std.simd.u8x64.from_array(t)
+}
+
+fn twice() -> simd<u8, 64> {
+    let t: [u8; 64] = [0; 64]
+    for i in 0..64 { t[i] = ((i & 8) + (i & 7) / 2).to_u8() }
+    std.simd.u8x64.from_array(t)
+}
+
+fn low() -> simd<u8, 64> {
+    let t: [u8; 64] = [0; 64]
+    for i in 0..32 { t[i * 2] = 15 }
+    std.simd.u8x64.from_array(t)
+}
+
+/// Stores `a` in the even and `b` in the odd rows from `at`.
+@inline(always)
+fn store_rows(a: simd<u64, 8>, b: simd<u64, 8>, mut out: [u64], at: u64) {
+    let (x, y) = (a.to_array(), b.to_array())
+    std.simd.u64x8.from_array([x[0], y[0], x[1], y[1], x[2], y[2], x[3], y[3]]).store_slice(mut out, at)
+    std.simd.u64x8.from_array([x[4], y[4], x[5], y[5], x[6], y[6], x[7], y[7]]).store_slice(mut out, at + 8)
+}
+
+/// Zooms one plane. `s0` and `s1` select the parent of the lower right copy.
+@inline(always)
+fn zoom_plane(q: Quad, d: Parents, s0: simd<u64, 8>, s1: simd<u64, 8>, mut out: [u64], at: u64, wide: bool) {
+    let right = mux(d.right, q.b, q.a)
+    let down = mux(d.down, q.c, q.a)
+    let diagonal = mux(s1, mux(s0, q.d, q.c), mux(s0, q.b, q.a))
+    store_rows(weave(q.a, right), weave(down, diagonal), mut out, at)
+    if wide {
+        let half = splat(32)
+        store_rows(weave(q.a >> half, right >> half), weave(down >> half, diagonal >> half), mut out, at + ROWS)
+    }
+}
+
+/// Zooms to level `i`.
+@inline(never) @overflow(wrap)
+fn zoom(mut l: Land, i: u64) {
+    let kinds = i >= SNOWY
+    let area = l.area(i)
+    if l.drawn[i] != l.low {
+        zoom_draws(mut l, i)
+        l.drawn[i] = l.low
+    }
+    for w in 0..(area.x_end + 63) >> 6 {
+        let r = area.from
+        while r < area.z_end {
+            let at = w * ROWS + r
+            let drawn = i * DRAWS + at * 8
+            let d = Parents {
+                down: std.simd.u64x8.load(l.down, drawn),
+                right: std.simd.u64x8.load(l.right, drawn),
+                pick_lo: std.simd.u64x8.load(l.pick_lo, drawn),
+                pick_hi: std.simd.u64x8.load(l.pick_hi, drawn),
+            }
+            let lo = quad(l.lo, at)
+            let none = splat(0)
+            let hi = if kinds { quad(l.hi, at) } else { Quad { a: none, b: none, c: none, d: none } }
+            let s0 = d.pick_lo
+            let s1 = d.pick_hi
+            if i > 0 {
+                let ab = (lo.a ^ lo.b) | (hi.a ^ hi.b)
+                let ac = (lo.a ^ lo.c) | (hi.a ^ hi.c)
+                let ad = (lo.a ^ lo.d) | (hi.a ^ hi.d)
+                let bc = (lo.b ^ lo.c) | (hi.b ^ hi.c)
+                let bd = (lo.b ^ lo.d) | (hi.b ^ hi.d)
+                let cd = (lo.c ^ lo.d) | (hi.c ^ hi.d)
+                // Without a most common value among the four the draw decides.
+                let clear = (ab ^ cd) | (ac ^ bd) | (ad ^ bc)
+                let not_a = ab & ac & ad
+                let not_b = bc & bd
+                s0 = mux(clear, not_a & ~not_b, s0)
+                s1 = mux(clear, not_a & not_b, s1)
+            }
+            let out = 2 * w * ROWS + 2 * r
+            let wide = w * 64 + 32 < area.x_end
+            zoom_plane(lo, d, s0, s1, mut l.zoomed_lo, out, wide)
+            if kinds { zoom_plane(hi, d, s0, s1, mut l.zoomed_hi, out, wide) }
+            r += 8
+        }
+    }
+}
+
+/// The eight rows from `at`, moved so that each cell sees its left or right neighbour.
+@inline(always)
+fn left(plane: [u64], at: u64, w: u64) -> simd<u64, 8> {
+    let v = load(plane, at) << splat(1)
+    if w == 0 { v } else { v | (load(plane, at - ROWS) >> splat(63)) }
+}
+
+@inline(always)
+fn right(plane: [u64], at: u64) -> simd<u64, 8> {
+    (load(plane, at) >> splat(1)) | (load(plane, at + ROWS) << splat(63))
+}
+
+/// Bits `from..to` of word `w` of a row.
+@inline(always)
+fn span(from: u64, to: u64, w: u64) -> u64 {
+    let start = w * 64
+    let below = if to >= start + 64 { std.u64.MAX } else if to > start { std.u64.mask_below(to - start) } else { 0 }
+    if from > start { below & ~std.u64.mask_below(from - start) } else { below }
+}
+
+/// Eight rows before the land layer: the cells and their four corners.
+priv struct Corners {
+    lo: simd<u64, 8>
+    hi: simd<u64, 8>
+    nw: Kind
+    ne: Kind
+    sw: Kind
+    se: Kind
+}
+
+/// What a corner is, as in `Land.lo` and `Land.hi`.
+@derive(Copy)
+priv struct Kind { lo: simd<u64, 8>, hi: simd<u64, 8> }
+
+@inline(always)
+fn Kind.land(k: Kind) -> simd<u64, 8> { k.lo | k.hi }
+
+@inline(always)
+fn corners(l: Land, at: u64, w: u64, kinds: bool) -> Corners {
+    let none = splat(0)
+    Corners {
+        lo: load(l.zoomed_lo, at),
+        hi: if kinds { load(l.zoomed_hi, at) } else { none },
+        nw: Kind { lo: left(l.zoomed_lo, at - 1, w), hi: if kinds { left(l.zoomed_hi, at - 1, w) } else { none } },
+        ne: Kind { lo: right(l.zoomed_lo, at - 1), hi: if kinds { right(l.zoomed_hi, at - 1) } else { none } },
+        sw: Kind { lo: left(l.zoomed_lo, at + 1, w), hi: if kinds { left(l.zoomed_hi, at + 1, w) } else { none } },
+        se: Kind { lo: right(l.zoomed_lo, at + 1), hi: if kinds { right(l.zoomed_hi, at + 1) } else { none } },
+    }
+}
+
+/// `new` where `take` says so, else `old`.
+@inline(always)
+fn Kind.or(old: Kind, take: simd<u64, 8>, new: Kind) -> Kind { Kind { lo: mux(take, new.lo, old.lo), hi: mux(take, new.hi, old.hi) } }
+
+/// The land layer of level `i`: ocean with land at a corner may become land, land with ocean at
+/// a corner may become ocean.
+@inline(never) @overflow(wrap)
+fn grow(mut l: Land, i: u64) {
+    let kinds = i >= SNOWY
+    let area = l.area(i + 1)
+    let salt = splat(l.salts[2 * i + 1])
+    let zero = splat(0)
+    for w in 0..(area.x_end + 63) >> 6 {
+        let c = columns(l.starts[2 * i + 1], area.x + w * 64, 1, area.x_end - w * 64)
+        let r = area.from
+        while r < area.z_end {
+            let at = w * ROWS + r
+            let v = corners(l, at, w, kinds)
+            let (nw, ne, sw, se) = (v.nw.land(), v.ne.land(), v.sw.land(), v.se.land())
+            let land = v.lo | v.hi
+            let inside = area.cells(w, r)
+            let shrinks = inside & land & ~(nw & ne & sw & se)
+            let grows = inside & ~land & (nw | ne | sw | se)
+            let (north, south) = (nw ^ ne, sw ^ se)
+            let (norths, souths) = (nw & ne, sw & se)
+            let two = grows & (norths | souths | (north & south))
+            let three = grows & (norths | souths) & (north | south | (norths & souths))
+            let four = grows & norths & souths
+
+            // One draw for lost land, after as many steps as there are land corners for new land.
+            let z = rows(area.z + r)
+            let hit = zero
+            let todo = any_row(shrinks | grows)
+            // Four columns at a time keep the processor busy while the steps of each one wait.
+            while todo != 0 {
+                let place: [simd<u64, 8>; 4] = [zero; 4]
+                let t: [simd<u64, 8>; 4] = [zero; 4]
+                let first: [simd<u64, 8>; 4] = [zero; 4]
+                for j in 0..4 {
+                    let n = todo.trailing_zeros()
+                    todo &= todo - 1
+                    place[j] = splat(PLACES[n])
+                    first[j] = z.cells(c, n)
+                }
+                for j in 0..4 { t[j] = step(first[j], salt) }
+                for j in 0..4 { t[j] = pick(has(two, place[j]), step(t[j], salt), t[j]) }
+                for j in 0..4 { t[j] = pick(has(three, place[j]), step(t[j], salt), t[j]) }
+                for j in 0..4 {
+                    let g = has(grows, place[j])
+                    hit = mark(hit, divides(pick(g, t[j], first[j]), pick(g, splat(INV3), splat(INV5))), place[j])
+                }
+            }
+
+            // Rare: a fourth step, and the choice between corners of different kinds.
+            let mixed = if kinds {
+                // Some corner is snow and one is not, or some corner is plains and one is not.
+                let snowy = (v.nw.hi & ~v.nw.lo) | (v.ne.hi & ~v.ne.lo) | (v.sw.hi & ~v.sw.lo) | (v.se.hi & ~v.se.lo)
+                let plain = (v.nw.lo & ~v.nw.hi) | (v.ne.lo & ~v.ne.hi) | (v.sw.lo & ~v.sw.hi) | (v.se.lo & ~v.se.hi)
+                grows & ((snowy & (v.nw.lo | v.ne.lo | v.sw.lo | v.se.lo)) | (plain & (v.nw.hi | v.ne.hi | v.sw.hi | v.se.hi)))
+            } else { zero }
+            let (second, third, fourth, last) = (zero, zero, zero, zero)
+            todo = any_row(mixed | four)
+            while todo != 0 {
+                let n = todo.trailing_zeros()
+                todo &= todo - 1
+                let place = splat(PLACES[n])
+                let t1 = step(z.cells(c, n), salt)
+                let t2 = step(t1, salt)
+                let t3 = step(t2, salt)
+                last = mark(last, divides(step(t3, salt), splat(INV3)), place)
+                if kinds {
+                    second = mark(second, lacks(t1, BIT24), place)
+                    third = mark(third, divides(t2, splat(INV3)), place)
+                    fourth = mark(fourth, lacks(t3, BIT24 | BIT25), place)
+                }
+            }
+            hit = mux(four, last, hit) & (shrinks | grows)
+            if !kinds {
+                (land ^ hit).store_slice(mut l.lo, at)
+            } else {
+                // The kind of new land: each later land corner replaces the choice if its draw
+                // says so. Which draw it is depends on how many land corners came before.
+                let take_sw = sw & mux(norths, third, ~north | second)
+                let take_se = se & mux(norths, mux(sw, fourth, third), mux(north, mux(sw, third, second), ~sw | second))
+                let new = v.nw.or(ne & (~nw | second), v.ne).or(take_sw, v.sw).or(take_se, v.se)
+                let kind = Kind { lo: v.lo, hi: v.hi }.or(~land, new)
+                // Lost land is ocean, lost snow is frozen ocean.
+                let ocean = Kind { lo: kind.hi & ~kind.lo, hi: kind.hi & ~kind.lo }
+                let after = kind.or(~(land ^ hit), ocean)
+                after.lo.store_slice(mut l.lo, at)
+                after.hi.store_slice(mut l.hi, at)
+            }
+            r += 8
+        }
+    }
+}
+
+/// The snow layer at 1:1024: one land cell in five turns from plains to snow. It has the salt of
+/// the land layer before it, `starts[3]`.
+@inline(never) @overflow(wrap)
+fn snow(mut l: Land) {
+    let area = l.area(2)
+    let zero = splat(0)
+    for w in 0..(area.x_end + 63) >> 6 {
+        let c = columns(l.starts[3], area.x + w * 64, 1, area.x_end - w * 64)
+        let r = area.from
+        while r < area.z_end {
+            let at = w * ROWS + r
+            let land = load(l.lo, at) & area.cells(w, r)
+            let z = rows(area.z + r)
+            let hit = zero
+            let todo = any_row(land)
+            while todo != 0 {
+                let n = todo.trailing_zeros()
+                todo &= todo - 1
+                hit = mark(hit, divides(z.cells(c, n), splat(INV5)), splat(PLACES[n]))
+            }
+            (land & hit).store_slice(mut l.hi, at)
+            (land & ~hit).store_slice(mut l.lo, at)
+            r += 8
+        }
+    }
+}
+
+/// The window at `1 << scale` cells per continent cell, without its margin.
+@inline(always) @overflow(wrap)
+fn show(mut l: Land, scale: u64) -> [u64] {
+    let k: u64 = 1 << scale
+    let (width, height) = (l.cw * k, l.ch * k)
+    let words = (width + 63) >> 6
+    for w in 0..words {
+        let inside = splat(span(0, width, w))
+        let z: u64 = 0
+        while z < height {
+            let at = w * ROWS + k + z
+            let near = load(l.lo, at)
+            let far = load(l.lo, at + ROWS)
+            if scale > SNOWY {
+                near = near | load(l.hi, at)
+                far = far | load(l.hi, at + ROWS)
+            }
+            (((near >> splat(k)) | (far << splat(64 - k))) & inside).store_slice(mut l.visible, w * height + z)
+            z += 8
+        }
+    }
+    l.visible[0..words * height]
+}

@@ -1,0 +1,322 @@
+/// The land to expect when only the low 26 bits of a seed and its continents are known, and how
+/// much every single draw matters for it.
+///
+/// All zoom choices depend only on the low 26 bits, so they are exact. Whether a coast cell grows
+/// or crumbles depends on the whole seed, so every cell carries its chance to be land instead.
+/// Neighbours count as independent. They are not, but it tells good from bad well: the
+/// correlation with the mean of drawn worlds is 0.96.
+///
+/// A map is judged by a sum: every cell of land adds its weight. `Hope.look` goes from the
+/// continents to the sum, `Hope.blame` goes back and finds what the sum changes for each cell of
+/// each scale.
+///
+/// Grid: as in `land`, at `k = 2^level` cells per continent cell, column `b` is
+/// `x = (cx - 1) * k + b` and row `r` is `z = (cz - 1) * k + r`, where `cx`, `cz` is the corner of the
+/// map's window. A row has `wide(level)` cells.
+namespace bloodseed.hope
+
+/// Largest window in continent cells.
+pub const WIDEST: u64 = 13
+pub const HIGHEST: u64 = 7
+
+/// Cells per row: the window, its margin of three and room for one more vector.
+@inline(always)
+pub fn wide(level: u64) -> u64 { ((WIDEST + 3) << level) + 8 }
+
+fn size(level: u64) -> u64 { wide(level) * (((HIGHEST + 3) << level) + 1) }
+
+@inline(always)
+fn load(v: [f32], at: u64) -> simd<f32, 8> { std.simd.f32x8.load_slice(v, at) }
+
+@inline(always)
+fn splat(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
+
+@inline(always)
+fn add(mut v: [f32], at: u64, x: simd<f32, 8>) { (load(v, at) + x).store_slice(mut v, at) }
+
+/// The low eight bits of `m` as lanes.
+@inline(always)
+fn lanes(m: u32) -> simd<bool, 8> {
+    (std.simd.u32x8.splat(m) & std.simd.u32x8.from_array([1, 2, 4, 8, 16, 32, 64, 128])) != std.simd.u32x8.splat(0)
+}
+
+@inline(always)
+fn pick(m: u32, t: simd<f32, 8>, f: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(lanes(m), t, f) }
+
+/// What the land of a sharp map at `level` adds up to. The mask is laid out as `land.Land` shows
+/// it, and the weights as all grids here.
+@inline(never)
+pub fn sum(weight: [f32], mask: [u64], level: u64, cw: u64, ch: u64) -> f32 {
+    let (rows, columns, k, w) = (ch << level, cw << level, 1u64 << level, wide(level))
+    let s = splat(0.0)
+    for r in 0..rows {
+        let n: u64 = 0
+        while n < columns {
+            s = s + pick((mask[(n >> 6) * rows + r] >> (n & 63)).to_u32(), load(weight, (r + k) * w + k + n), splat(0.0))
+            n += 8
+        }
+    }
+    std.simd.f32x8.reduce_add(s)
+}
+
+/// Chances of land, and what they are worth, at every level.
+pub struct Hope {
+    /// Before the land layer of each level. Level 0 is the continents.
+    pub before: [Vec<f32>; 4]
+    /// After the land layer.
+    pub after: [Vec<f32>; 4]
+    /// How the sum changes with every cell of `before` and `after`.
+    pub before_worth: [Vec<f32>; 4]
+    pub after_worth: [Vec<f32>; 4]
+    /// The window in continent cells, and its place in the window of the zoom draws.
+    pub cw: u64
+    pub ch: u64
+    pub ox: u64
+    pub oz: u64
+}
+
+fn grids() -> [Vec<f32>; 4] {
+    [Vec.filled(size(0), 0.0), Vec.filled(size(1), 0.0), Vec.filled(size(2), 0.0), Vec.filled(size(3), 0.0)]
+}
+
+pub fn Hope.new() -> Hope {
+    Hope { before: grids(), after: grids(), before_worth: grids(), after_worth: grids(), cw: 0, ch: 0, ox: 0, oz: 0 }
+}
+
+/// Choices of eight parents: take the lower, take the right, and the two bits of the pick of four.
+@derive(Copy)
+priv struct Choice { down: u32, right: u32, lo: u32, hi: u32 }
+
+/// The choices of one row of parents.
+@derive(Copy)
+priv struct Choices { down: u64, right: u64, lo: u64, hi: u64 }
+
+@inline(always)
+fn Hope.choices(h: Hope, l: bloodseed.land.Land, i: u64, r: u64) -> Choices {
+    let at = i * bloodseed.land.DRAWS + (r + (h.oz << i)) * 8
+    let by = h.ox << i
+    Choices {
+        down: std.simd.u64x8.load(l.down, at).lane(0) >> by
+        right: std.simd.u64x8.load(l.right, at).lane(0) >> by
+        lo: std.simd.u64x8.load(l.pick_lo, at).lane(0) >> by
+        hi: std.simd.u64x8.load(l.pick_hi, at).lane(0) >> by
+    }
+}
+
+@inline(always)
+fn Choices.at(c: Choices, n: u64) -> Choice {
+    Choice { down: (c.down >> n).to_u32(), right: (c.right >> n).to_u32(), lo: (c.lo >> n).to_u32(), hi: (c.hi >> n).to_u32() }
+}
+
+/// Four parents in the order of the diagonal copy: the picked one, then the others, where the
+/// first parent stands in for the picked one.
+@derive(Copy)
+priv struct Four { p: simd<f32, 8>, e: simd<f32, 8>, f: simd<f32, 8>, g: simd<f32, 8> }
+
+@inline(always)
+fn Choice.four(c: Choice, a: simd<f32, 8>, right: simd<f32, 8>, down: simd<f32, 8>, far: simd<f32, 8>) -> Four {
+    Four {
+        p: pick(c.hi, pick(c.lo, far, down), pick(c.lo, right, a))
+        e: pick(c.lo & ~c.hi, a, right)
+        f: pick(c.hi & ~c.lo, a, down)
+        g: pick(c.lo & c.hi, a, far)
+    }
+}
+
+/// The zoom from level `i` to `i + 1`.
+@inline(never)
+fn Hope.zoom(mut h: Hope, l: bloodseed.land.Land, i: u64) {
+    let (k, w, v): (u64, u64, u64) = (1 << i, wide(i), wide(i + 1))
+    let one = splat(1.0)
+    for r in k - 1..(h.ch + 1) * k + 2 {
+        let row = h.choices(l, i, r)
+        let n: u64 = 0
+        while n < (h.cw + 1) * k + 2 {
+            let at = r * w + n
+            let (a, b, c, d) = (load(h.after[i], at), load(h.after[i], at + 1), load(h.after[i], at + w), load(h.after[i], at + w + 1))
+            let s = row.at(n)
+            let q = s.four(a, b, c, d)
+            let diagonal = q.p
+            // Three of a kind win. With two against two the drawn parent decides.
+            if i > 0 { diagonal = q.p * (one - (one - q.e) * (one - q.f) * (one - q.g)) + (one - q.p) * (q.e * q.f * q.g) }
+            weave(a, pick(s.right, b, a), mut h.before[i + 1], 2 * r * v + 2 * n)
+            weave(pick(s.down, c, a), diagonal, mut h.before[i + 1], (2 * r + 1) * v + 2 * n)
+            n += 8
+        }
+    }
+}
+
+/// Stores `a` on even and `b` on odd columns.
+@inline(always)
+fn weave(a: simd<f32, 8>, b: simd<f32, 8>, mut to: [f32], at: u64) {
+    let (x, y) = (a.to_array(), b.to_array())
+    std.simd.f32x8.from_array([x[0], y[0], x[1], y[1], x[2], y[2], x[3], y[3]]).store_slice(mut to, at)
+    std.simd.f32x8.from_array([x[4], y[4], x[5], y[5], x[6], y[6], x[7], y[7]]).store_slice(mut to, at + 8)
+}
+
+/// The even and the odd columns from `at`.
+@inline(always)
+fn unweave(from: [f32], at: u64) -> (simd<f32, 8>, simd<f32, 8>) {
+    let (x, y) = (load(from, at).to_array(), load(from, at + 8).to_array())
+    (std.simd.f32x8.from_array([x[0], x[2], x[4], x[6], y[0], y[2], y[4], y[6]]),
+     std.simd.f32x8.from_array([x[1], x[3], x[5], x[7], y[1], y[3], y[5], y[7]]))
+}
+
+/// The way back through `zoom`.
+@inline(never)
+fn Hope.zoom_back(mut h: Hope, l: bloodseed.land.Land, i: u64) {
+    let (k, w, v): (u64, u64, u64) = (1 << i, wide(i), wide(i + 1))
+    let (one, none) = (splat(1.0), splat(0.0))
+    std.slice.fill(mut h.after_worth[i].view_of_mut(), 0.0f32)
+    for r in k - 1..(h.ch + 1) * k + 2 {
+        let row = h.choices(l, i, r)
+        let n: u64 = 0
+        while n < (h.cw + 1) * k + 2 {
+            let at = r * w + n
+            let s = row.at(n)
+            let (first, right) = unweave(h.before_worth[i + 1], 2 * r * v + 2 * n)
+            let (down, diagonal) = unweave(h.before_worth[i + 1], (2 * r + 1) * v + 2 * n)
+            let (p, e, f, g) = (diagonal, none, none, none)
+            if i > 0 {
+                let q = s.four(load(h.after[i], at), load(h.after[i], at + 1), load(h.after[i], at + w), load(h.after[i], at + w + 1))
+                p = diagonal * (one - (one - q.e) * (one - q.f) * (one - q.g) - q.e * q.f * q.g)
+                e = diagonal * (q.p * (one - q.f) * (one - q.g) + (one - q.p) * q.f * q.g)
+                f = diagonal * (q.p * (one - q.e) * (one - q.g) + (one - q.p) * q.e * q.g)
+                g = diagonal * (q.p * (one - q.e) * (one - q.f) + (one - q.p) * q.e * q.f)
+            }
+            let own = pick(s.hi, pick(s.lo, g, f), pick(s.lo, e, p))
+            add(mut h.after_worth[i], at, first + pick(s.right, none, right) + pick(s.down, none, down) + own)
+            add(mut h.after_worth[i], at + 1, pick(s.right, right, none) + pick(s.lo & ~s.hi, p, e))
+            add(mut h.after_worth[i], at + w, pick(s.down, down, none) + pick(s.hi & ~s.lo, p, f))
+            add(mut h.after_worth[i], at + w + 1, pick(s.lo & s.hi, p, g))
+            n += 8
+        }
+    }
+}
+
+/// Chance that sea with land at a corner becomes land, and that land with sea at a corner is lost.
+const GROWS: f32 = 0.33333334
+const CRUMBLES: f32 = 0.2
+
+/// The land layer of level `i`.
+@inline(never)
+fn Hope.grow(mut h: Hope, i: u64) {
+    let (k, w): (u64, u64) = (1 << i, wide(i))
+    let one = splat(1.0)
+    for r in k - 1..(h.ch + 1) * k + 2 {
+        let n = k - 1
+        while n < (h.cw + 1) * k + 2 {
+            let at = r * w + n
+            let v = load(h.before[i], at)
+            let (a, b) = (load(h.before[i], at - w - 1), load(h.before[i], at - w + 1))
+            let (c, d) = (load(h.before[i], at + w - 1), load(h.before[i], at + w + 1))
+            let near = one - (one - a) * (one - b) * (one - c) * (one - d)
+            let coast = one - a * b * c * d
+            (v * (one - coast * splat(CRUMBLES)) + (one - v) * near * splat(GROWS)).store_slice(mut h.after[i], at)
+            n += 8
+        }
+    }
+}
+
+/// The way back through `grow`.
+@inline(never)
+fn Hope.grow_back(mut h: Hope, i: u64) {
+    let (k, w): (u64, u64) = (1 << i, wide(i))
+    let one = splat(1.0)
+    std.slice.fill(mut h.before_worth[i].view_of_mut(), 0.0f32)
+    // What one row gives to its corners, collected first because the stores overlap.
+    let (nw, ne): ([f32; 144], [f32; 144]) = ([0.0; 144], [0.0; 144])
+    let (sw, se): ([f32; 144], [f32; 144]) = ([0.0; 144], [0.0; 144])
+    let end = (h.cw + 1) * k + 2
+    for r in k - 1..(h.ch + 1) * k + 2 {
+        let n = k - 1
+        while n < end {
+            let at = r * w + n
+            let (x, v) = (load(h.after_worth[i], at), load(h.before[i], at))
+            let (a, b) = (load(h.before[i], at - w - 1), load(h.before[i], at - w + 1))
+            let (c, d) = (load(h.before[i], at + w - 1), load(h.before[i], at + w + 1))
+            let (na, nb, nc, nd) = (one - a, one - b, one - c, one - d)
+            let (ab, cd, nab, ncd) = (a * b, c * d, na * nb, nc * nd)
+            let near = one - nab * ncd
+            let coast = one - ab * cd
+            add(mut h.before_worth[i], at, x * (one - coast * splat(CRUMBLES) - near * splat(GROWS)))
+            let (land, sea) = (x * v * splat(CRUMBLES), x * (one - v) * splat(GROWS))
+            let (lcd, scd, lab, sab) = (land * cd, sea * ncd, land * ab, sea * nab)
+            (lcd * b + scd * nb).store_slice(mut nw, n)
+            (lcd * a + scd * na).store_slice(mut ne, n)
+            (lab * d + sab * nd).store_slice(mut sw, n)
+            (lab * c + sab * nc).store_slice(mut se, n)
+            n += 8
+        }
+        n = k - 1
+        while n < end {
+            let at = r * w + n
+            add(mut h.before_worth[i], at - w - 1, load(nw, n))
+            add(mut h.before_worth[i], at + w - 1, load(sw, n))
+            n += 8
+        }
+        n = k - 1
+        while n < end {
+            let at = r * w + n
+            add(mut h.before_worth[i], at - w + 1, load(ne, n))
+            add(mut h.before_worth[i], at + w + 1, load(se, n))
+            n += 8
+        }
+    }
+}
+
+/// From the land in `after[from]` to the sum at `level`. The continents are `after[0]`.
+pub fn Hope.look(mut h: Hope, l: bloodseed.land.Land, weight: [f32], from: u64, level: u64) -> f32 {
+    for i in from..level {
+        h.zoom(l, i)
+        h.grow(i + 1)
+    }
+    let (k, w): (u64, u64) = (1 << level, wide(level))
+    let s = splat(0.0)
+    for r in k..(h.ch + 1) * k {
+        let n = k
+        while n < (h.cw + 1) * k {
+            s = s + load(h.after[level], r * w + n) * load(weight, r * w + n)
+            n += 8
+        }
+    }
+    std.simd.f32x8.reduce_add(s)
+}
+
+/// After `look`: what every cell of `after[from]` and of the levels between is worth.
+pub fn Hope.blame(mut h: Hope, l: bloodseed.land.Land, weight: [f32], from: u64, level: u64) {
+    let _ = std.slice.copy_from(mut h.after_worth[level].view_of_mut(), weight)
+    for back in 0..level - from {
+        let i = level - 1 - back
+        h.grow_back(i + 1)
+        h.zoom_back(l, i)
+    }
+}
+
+namespace bloodseed.land
+
+/// The zoom draws of the first `levels` zooms of the seed set by `start`, for readers of the draws.
+pub fn Land.draw_zooms(mut l: Land, levels: u64) {
+    for i in 0..levels {
+        if l.drawn[i] != l.low {
+            zoom_draws(mut l, i)
+            l.drawn[i] = l.low
+        }
+    }
+}
+
+/// Changes the window. The next step has to be `start`.
+pub fn Land.look_at(mut l: Land, cx: i64, cz: i64, cw: u64, ch: u64) {
+    if l.cx == cx && l.cz == cz && l.cw == cw && l.ch == ch { return }
+    l.cx = cx
+    l.cz = cz
+    l.cw = cw
+    l.ch = ch
+    l.drawn = [std.u64.MAX; 4]
+}
+
+/// Takes the land at 1:2048 from the caller, in place of `to_2048`. Bit `b` of `rows[r]` is
+/// `x = 2 * (cx - 1) + b`, `z = 2 * (cz - 1) + r`.
+pub fn Land.set_2048(mut l: Land, rows: [u64]) {
+    for r in 0..2 * l.ch + 4 { l.lo[r] = rows[r] }
+}

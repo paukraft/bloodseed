@@ -1,0 +1,187 @@
+/// What a world should have, without knowing how Minecraft draws it.
+///
+/// Every wish becomes at most one wanted draw for the solver. A draw alone is often not enough: a
+/// mushroom island also needs open water. So `Maps` makes the few map cells that decide, with
+/// `bloodseed.gen`, and only seeds that really have the wish pass.
+namespace bloodseed.wish
+
+/// All cells count from the origin, west to east and north to south, in cells of the named layer.
+@derive(Copy)
+pub enum Wish {
+    /// A continent starts here: land in `continent` (4096 blocks, 8192 in Beta 1.8). Coasts move
+    /// a little in the layers after it.
+    Land { x: i64, z: i64 }
+    /// No continent starts here. Nine cells in ten have it, so it only filters.
+    Ocean { x: i64, z: i64 }
+    /// Snowy land in a cell of 1024 blocks. From 1.7 on it is still freezing after the warm climates.
+    /// There snow also grows over water from a neighbour, which is no draw of this cell. Seeds with
+    /// such snow are not found: a quarter to 44 % of those with snow at one cell, most of them for several cells together.
+    Snow { x: i64, z: i64 }
+    /// A mushroom island in a cell of 256 blocks.
+    Mushroom { x: i64, z: i64 }
+    /// A biome in a cell of 256 blocks, up to 1.6.
+    Biome { id: u16, x: i64, z: i64 }
+    /// Any draw, in a layer with cells of `scale` blocks. Nothing else is checked.
+    Raw { draw: bloodseed.solve.Draw, scale: i64 }
+}
+
+/// A cell of a layer and the value it must have.
+@derive(Copy)
+struct Cell { x: i64, z: i64, value: u16 }
+
+/// Cells of one layer that are made together. Layers are numbers in `Version.layers`.
+struct Group { layer: u64, x: i64, z: i64, w: u64, h: u64, cells: Vec<Cell> }
+
+/// The wishes at one place, ready for the solver and for `Maps`.
+pub struct Plan {
+    pub version: bloodseed.version.Version
+    pub at: bloodseed.search.Place
+    pub draws: Vec<bloodseed.solve.Draw>
+    /// Coarse layers first, as they cost least.
+    groups: Vec<Group>
+}
+
+/// A wish as a cell to look at, the draw that is needed for it, and its cells' size.
+struct Need { layer: u64, cell: Cell, draw: Option<bloodseed.solve.Draw>, scale: i64 }
+
+/// The smallest step in blocks by which all wishes can move together.
+pub fn step(v: bloodseed.version.Version, wishes: [Wish]) -> i64 fails { bloodseed.search.BadSearch } {
+    let most: i64 = 1
+    for w in wishes { most = std.num.max(most, w.need(v, bloodseed.search.Place {})?.scale) }
+    most
+}
+
+/// Most cells a group makes for nothing.
+const SPARE: u64 = 64
+
+/// One plan per place that can have all wishes.
+pub fn plans(v: bloodseed.version.Version, wishes: [Wish], places: [bloodseed.search.Place]) -> Vec<Plan> fails { bloodseed.search.BadSearch } {
+    let out: Vec<Plan> = []
+    for at in places { if plan(v, wishes, at)? is .Some(p) { out.push(p) } }
+    if out.len() == 0 {
+        fail bloodseed.search.BadSearch { message: if places.len() == 0 { "there is no place to search: give at least one" } else { "the continent cell 0,0 is land in every world, so it cannot be ocean" } }
+    }
+    out
+}
+
+/// Nothing if no seed can have the wishes at this place.
+fn plan(v: bloodseed.version.Version, wishes: [Wish], at: bloodseed.search.Place) -> Option<Plan> fails { bloodseed.search.BadSearch } {
+    let p = Plan { version: v, at, draws: [], groups: [] }
+    let asked: Vec<Need> = []
+    for w in wishes {
+        let need = w.need(v, at)?
+        let at_origin = need.cell.x == 0 && need.cell.z == 0
+        if w is .Ocean { .. } && at_origin { return .None }
+        // The game puts land on the origin without a draw.
+        if w is .Land { .. } && at_origin { continue }
+        if !(w is .Raw { .. }) {
+            for other in asked {
+                if other.layer == need.layer && other.cell.x == need.cell.x && other.cell.z == need.cell.z && other.cell.value != need.cell.value {
+                    fail bloodseed.search.BadSearch { message: "two wishes want different things of the same cell ${need.cell.x},${need.cell.z}. Drop one of them" }
+                }
+            }
+        }
+        // Asked twice is asked once. The solver cannot use the same draw as two directions.
+        if need.draw is .Some(d) && !p.draws.contains(d) { p.draws.push(d) }
+        // Land is its draw and nothing else, and a raw draw has no map.
+        if !(w is .Land { .. } | .Raw { .. }) { p.look(need.layer, need.cell) }
+        if !(w is .Raw { .. }) { asked.push(need) }
+    }
+    p.groups.sort_by({ (a: Group, b: Group) -> Ordering => a.layer.cmp(b.layer) })
+    .Some(p)
+}
+
+fn Wish.need(w: Wish, v: bloodseed.version.Version, at: bloodseed.search.Place) -> Need fails { bloodseed.search.BadSearch } {
+    let modern = v is .V1_7 | .V1_14
+    match w {
+        .Land { x, z } => cell(v, "continent", x, z, bloodseed.gen.PLAINS, 10, 0, at)?
+        .Ocean { x, z } => {
+            let need = cell(v, "continent", x, z, bloodseed.gen.OCEAN, 1, 0, at)?
+            need.draw = .None
+            need
+        }
+        .Snow { x, z } => {
+            if modern { cell(v, "heat:1024", x, z, bloodseed.gen.FREEZING, 6, 0, at)? } else { cell(v, "snow:1024", x, z, bloodseed.gen.SNOWY_TUNDRA, 5, 0, at)? }
+        }
+        .Mushroom { x, z } => {
+            cell(v, "mushroom:256", x, z, bloodseed.gen.MUSHROOM_FIELDS, 100, 0, at)?
+        }
+        .Biome { id, x, z } => {
+            let name = bloodseed.gen.biome_name(id)
+            let .Some((n, want)) = bloodseed.gen.old_biome_draw(v, id) else {
+                let why = if modern { "from 1.7 on a biome is not one draw: the climate around the cell picks the list it is drawn from. Look for it in your own check with bloodseed.gen.Generator, or search 1.6.4 or older" } else { "in ${v.releases()} no single draw makes it. For snowy_tundra wish for snow, for mushroom_fields a mushroom island, for ocean an ocean" }
+                fail bloodseed.search.BadSearch { message: "cannot wish for $name: $why" }
+            }
+            cell(v, "biome:256", x, z, id, n, want, at)?
+        }
+        .Raw { draw, scale } => {
+            if draw.n == 0 || draw.want >= draw.n || draw.n % 512 == 0 || draw.n > 2147483647 {
+                fail bloodseed.search.BadSearch { message: "no draw can be ${draw.want} out of ${draw.n} here: n must be 1 to 2147483647 and no multiple of 512, and want below n" }
+            }
+            let need = Need { layer: 0, cell: Cell { x: draw.x, z: draw.z, value: 0 }, draw: .None, scale }
+            need.shift(at)?
+            need.draw = .Some(bloodseed.solve.Draw { x: need.cell.x, z: need.cell.z, ..draw })
+            need
+        }
+    }
+}
+
+/// The need for one cell of a layer, whose draw is made with the salt of the layer that decides.
+fn cell(v: bloodseed.version.Version, layer: str, x: i64, z: i64, value: u16, n: u64, want: u64, at: bloodseed.search.Place) -> Need fails { bloodseed.search.BadSearch } {
+    // `heat:1024` draws nothing. What it changes was drawn in `snow:1024`.
+    let drawn = v.layers()[number(v, if layer == "heat:1024" { "snow:1024" } else { layer })?]
+    let need = Need { layer: number(v, layer)?, cell: Cell { x, z, value }, draw: .None, scale: drawn.scale.to_i64() }
+    need.shift(at)?
+    need.draw = .Some(bloodseed.solve.Draw { salt: drawn.salt, x: need.cell.x, z: need.cell.z, n, want })
+    need
+}
+
+fn number(v: bloodseed.version.Version, layer: str) -> u64 fails { bloodseed.search.BadSearch } {
+    v.find_layer(layer) catch {
+        bloodseed.version.UnknownLayer { .. } => fail bloodseed.search.BadSearch { message: "Minecraft ${v.releases()} has no layer $layer, so it has no snow and no mushroom islands to wish for. Use 1.0 or later" }
+    }
+}
+
+/// Moves the cell to a place.
+fn Need.shift(mut n: Need, at: bloodseed.search.Place) fails { bloodseed.search.BadSearch } {
+    if n.scale < 1 || at.x % n.scale != 0 || at.z % n.scale != 0 {
+        fail bloodseed.search.BadSearch { message: "a wish has cells of ${n.scale} blocks, so places must be multiples of that, not ${at.x},${at.z}" }
+    }
+    n.cell.x += at.x / n.scale
+    n.cell.z += at.z / n.scale
+}
+
+/// Adds a cell to a group of the same layer nearby, or starts a new one.
+fn Plan.look(mut p: Plan, layer: u64, c: Cell) {
+    for g in mut p.groups {
+        if g.layer != layer { continue }
+        let (x, z) = (std.num.min(g.x, c.x), std.num.min(g.z, c.z))
+        let (w, h) = ((std.num.max(g.x + g.w.to_i64(), c.x + 1) - x).to_u64(), (std.num.max(g.z + g.h.to_i64(), c.z + 1) - z).to_u64())
+        if w > SPARE || h > SPARE || w * h > g.w * g.h + SPARE { continue }
+        g.x = x
+        g.z = z
+        g.w = w
+        g.h = h
+        g.cells.push(c)
+        return
+    }
+    p.groups.push(Group { layer, x: c.x, z: c.z, w: 1, h: 1, cells: [c] })
+}
+
+/// Makes the cells that decide, again and again without allocating. One generator per layer.
+pub struct Maps { generators: Vec<bloodseed.gen.Generator>, grid: bloodseed.gen.Grid }
+
+pub fn Maps.new(v: bloodseed.version.Version) -> Maps fails { bloodseed.version.UnknownLayer } {
+    let m = Maps { generators: [], grid: bloodseed.gen.Grid {} }
+    for name in v.layer_names() { m.generators.push(bloodseed.gen.Generator.new(v, name)?) }
+    m
+}
+
+/// Whether a seed has every wish of a plan.
+pub fn Maps.hold(mut m: Maps, p: Plan, seed: u64) -> bool {
+    for g in p.groups {
+        m.generators[g.layer].fill(seed, g.x, g.z, g.w, g.h, mut m.grid)
+        for c in g.cells { if m.grid.at((c.x - g.x).to_u64(), (c.z - g.z).to_u64()) != c.value { return false } }
+    }
+    true
+}
