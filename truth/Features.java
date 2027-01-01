@@ -82,6 +82,14 @@ public class Features extends Terrain {
             // Bees ask for these two when they move into their nest.
             set(level, L + "Level", "random", new Random(0));
             set(level, L + "Level", "profiler", (java.util.function.Supplier<Object>) () -> { try { return field("net.minecraft.util.profiling.InactiveProfiler", "INSTANCE").get(null); } catch (Exception e) { throw new IllegalStateException(e); } });
+            // Mobs that come with a structure ask how hard the game is. They are not compared.
+            Object normal = field("net.minecraft.world.Difficulty", "NORMAL").get(null);
+            Object data = java.lang.reflect.Proxy.newProxyInstance(loader, new Class<?>[] { type(L + "storage.WritableLevelData") }, (p, m, a) ->
+                m.getReturnType() == long.class ? (Object) 0L : m.getReturnType() == int.class ? (Object) 0 : m.getReturnType() == float.class ? (Object) 0f : m.getReturnType() == boolean.class ? (Object) false : m.getReturnType().isInstance(normal) ? normal : null);
+            set(level, L + "Level", "levelData", data);
+            set(region, wr, "levelData", data);
+            set(level, "net.minecraft.server.level.ServerLevel", "structureFeatureManager", starts);
+            set(level, L + "Level", "dimensionType", field(L + "dimension.DimensionType", "DEFAULT_OVERWORLD").get(null));
             set(region, wr, "level", level);
         }
 

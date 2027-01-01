@@ -856,6 +856,25 @@ pub fn find(text: str) -> Option<u16> {
     .None
 }
 
+/// The same with the properties in any order. All have to be there.
+pub fn find_any(block: str, given: Vec<(str, str)>) -> Option<u16> {
+    for r in ROWS {
+        if r.name != block { continue }
+        if r.props == "" { return .Some(r.first) }
+        let n: u16 = 0
+        for p in r.props.split(" ") {
+            let eq = p.find("=") catch { NotFound => 0 }
+            let values = p[eq + 1..p.len()].clone().split("|")
+            let chosen = values.len()
+            for (name, value) in given { if name == p[0..eq] { for k in 0..values.len() { if values[k] == value { chosen = k } } } }
+            if chosen == values.len() { return .None }
+            n = n * values.len().to_u16() + chosen.to_u16()
+        }
+        return .Some(r.first + n)
+    }
+    .None
+}
+
 /// Like `find`, for constants: a name that does not exist stops the build.
 pub fn of(text: str) -> u16 {
     if find(text) is .Some(s) { return s }

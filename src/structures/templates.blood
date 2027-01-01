@@ -1,0 +1,176 @@
+/// The building plans of houses, ships and ruins. They belong to Mojang and are not part of bloodseed: it reads them from your own
+/// copy of the game, the file `1.16.5.jar`.
+namespace bloodseed.templates
+
+/// The file is not the game's jar, or not of the right version.
+pub struct NotTheGame { pub message: str }
+
+/// Mojang's format for nested data.
+pub enum Tag {
+    Number(i64)
+    Real(f64)
+    Text(str)
+    List(Vec<Tag>)
+    Fields(Vec<(str, Tag)>)
+}
+
+/// A field by its name.
+pub fn Tag.field(t: Tag, name: str) -> Option<Tag> {
+    if t is .Fields(all) { for (n, v) in all { if n == name { return .Some(v.clone()) } } }
+    .None
+}
+
+pub fn Tag.text(t: Tag, name: str) -> str { if t.field(name) is .Some(v) { if v is .Text(s) { return s.clone() } }; "" }
+
+pub fn Tag.number(t: Tag, name: str) -> i64 { if t.field(name) is .Some(v) { if v is .Number(n) { return n } }; 0 }
+
+pub fn Tag.list(t: Tag, name: str) -> Vec<Tag> { if t.field(name) is .Some(v) { if v is .List(all) { return all.clone() } }; [] }
+
+struct Reader { data: Vec<u8>, at: u64 }
+
+fn Reader.big(mut r: Reader, bytes: u64) -> u64 fails { NotTheGame } {
+    if r.at + bytes > r.data.len() { fail NotTheGame { message: "a plan ends too early" } }
+    let n: u64 = 0
+    for _ in 0..bytes { n = n << 8 | r.data[r.at].to_u64(); r.at += 1 }
+    n
+}
+
+fn Reader.text(mut r: Reader) -> str fails { NotTheGame } {
+    let n = r.big(2)?
+    if r.at + n > r.data.len() { fail NotTheGame { message: "a plan ends too early" } }
+    let out = std.text.from_utf8_slice(r.data[r.at..r.at + n]) catch { _ => fail NotTheGame { message: "a name is not text" } }
+    r.at += n
+    out.clone()
+}
+
+@overflow(wrap)
+fn Reader.tag(mut r: Reader, kind: u64) -> Tag fails { NotTheGame } {
+    match kind {
+        1 => .Number((r.big(1)? << 56).to_i64() >> 56)
+        2 => .Number((r.big(2)? << 48).to_i64() >> 48)
+        3 => .Number((r.big(4)? << 32).to_i64() >> 32)
+        4 => .Number(r.big(8)?.to_i64())
+        5 => .Real(std.f32.from_bits(r.big(4)?.to_u32()).to_f64())
+        6 => .Real(std.f64.from_bits(r.big(8)?))
+        8 => .Text(r.text()?)
+        9 => {
+            let inner = r.big(1)?
+            let out: Vec<Tag> = []
+            for _ in 0..r.big(4)? { out.push(r.tag(inner)?) }
+            .List(out)
+        }
+        10 => {
+            let out: Vec<(str, Tag)> = []
+            loop {
+                let inner = r.big(1)?
+                if inner == 0 { break }
+                let name = r.text()?
+                out.push((name, r.tag(inner)?))
+            }
+            .Fields(out)
+        }
+        7 | 11 | 12 => {
+            let inner: u64 = match kind { 7 => 1, 11 => 3, _ => 4 }
+            let out: Vec<Tag> = []
+            for _ in 0..r.big(4)? { out.push(r.tag(inner)?) }
+            .List(out)
+        }
+        _ => fail NotTheGame { message: "a plan has an unknown kind of data" }
+    }
+}
+
+/// A block of a plan, and what the game saves about it: for chests, doors to the next room and markers.
+pub struct Block { pub x: i64, pub y: i64, pub z: i64, pub state: u16, pub data: Option<Tag> }
+
+/// A building plan. Most have one set of blocks, ships have several that differ in their wood.
+pub struct Template { pub size: (i64, i64, i64), pub looks: Vec<Vec<Block>> }
+
+/// The game's jar. Plans are read when they are first needed.
+pub struct Jar { data: Vec<u8>, files: std.Map<str, (u64, u64, u64)>, plans: std.Map<str, Template> }
+
+fn low(data: Vec<u8>, at: u64, bytes: u64) -> u64 {
+    let n: u64 = 0
+    for k in 0..bytes { if at + k < data.len() { n |= data[at + k].to_u64() << (8 * k) } }
+    n
+}
+
+pub fn Jar.open(path: str) -> Jar needs { std.sys.Fs } fails { std.sys.IoError, NotTheGame } {
+    let data = std.sys.Fs.read(path)?
+    let files: std.Map<str, (u64, u64, u64)> = std.Map.new()
+    // The list of all files stands at the end of the jar, and where it starts comes last.
+    if data.len() < 22 { fail NotTheGame { message: path.clone() } }
+    let end = data.len() - 22
+    while end > 0 && low(data, end, 4) != 0x06054b50 { end -= 1 }
+    let (at, count) = (low(data, end + 16, 4), low(data, end + 10, 2))
+    for _ in 0..count {
+        if low(data, at, 4) != 0x02014b50 { break }
+        let n = low(data, at + 28, 2)
+        if at + 46 + n > data.len() { break }
+        let name = std.text.from_utf8_slice(data[at + 46..at + 46 + n]) catch { _ => "" }
+        if name.starts_with("data/minecraft/structures/") { let _ = files.insert(name[26..name.len()].clone(), (low(data, at + 42, 4), low(data, at + 20, 4), low(data, at + 10, 2))) }
+        at += 46 + n + low(data, at + 30, 2) + low(data, at + 32, 2)
+    }
+    if !files.contains("village/plains/town_centers/plains_fountain_01.nbt") { fail NotTheGame { message: path.clone() } }
+    Jar { data, files, plans: std.Map.new() }
+}
+
+/// The names of all plans, such as `igloo/top`.
+pub fn Jar.names(j: Jar) -> Vec<str> { [n[0..n.len() - 4].clone() for n in j.files.keys_view() if n.ends_with(".nbt")] }
+
+/// The plan with this name, such as `igloo/top`.
+pub fn Jar.plan(mut j: Jar, name: str) -> view Template fails { NotTheGame } {
+    if !j.plans.contains(name) {
+        let t = j.read(name)?
+        let _ = j.plans.insert(name.clone(), t)
+    }
+    let .Some(t) = j.plans.get_view(name) else { fail NotTheGame { message: name.clone() } }
+    t
+}
+
+fn Jar.read(j: Jar, name: str) -> Template fails { NotTheGame } {
+    let .Some((at, packed, method)) = j.files.lookup("$name.nbt") else { fail NotTheGame { message: name.clone() } }
+    let from = at + 30 + low(j.data, at + 26, 2) + low(j.data, at + 28, 2)
+    if from + packed > j.data.len() { fail NotTheGame { message: name.clone() } }
+    let file: Vec<u8> = if method == 0 { [b for b in j.data[from..from + packed]] } else { std.compress.deflate.inflate_raw(j.data[from..from + packed], 1 << 26) catch { _ => fail NotTheGame { message: name.clone() } } }
+    let r = Reader { data: std.compress.gzip.decompress(file, 1 << 26) catch { _ => fail NotTheGame { message: name.clone() } }, at: 0 }
+    let kind = r.big(1)?
+    let _ = r.text()?
+    let root = r.tag(kind)?
+    let size = numbers(root.list("size"))
+    let looks: Vec<Vec<Block>> = []
+    let many = root.list("palettes")
+    let palettes: Vec<Vec<Tag>> = if many.len() == 0 { [root.list("palette")] } else { [match p { .List(all) => all.clone(), _ => [] } for p in many] }
+    for p in palettes {
+        let states: Vec<u16> = []
+        for s in p {
+            let props: Vec<(str, str)> = []
+            if s.field("Properties") is .Some(all) { if all is .Fields(list) { for (n, v) in list { if v is .Text(t) { props.push((n.clone(), t.clone())) } } } }
+            let full = s.text("Name")
+            let .Some(state) = bloodseed.states.find_any(full[10..full.len()].clone(), props) else { fail NotTheGame { message: "$name has an unknown block $full" } }
+            states.push(state)
+        }
+        // The game places full blocks first, then those that need others to hold on to, then those with data.
+        let (full, loose, rich): (Vec<Block>, Vec<Block>, Vec<Block>) = ([], [], [])
+        for b in root.list("blocks") {
+            let at = numbers(b.list("pos"))
+            let state = states[b.number("state").to_u64()]
+            let data = b.field("nbt")
+            let rich_one = data.is_some()
+            let block = Block { x: at.0, y: at.1, z: at.2, state, data }
+            if rich_one { rich.push(block) } else if bloodseed.states.is(state, bloodseed.states.FULL_BLOCK) { full.push(block) } else { loose.push(block) }
+        }
+        let all: Vec<Block> = []
+        for part in [full, loose, rich] {
+            let sorted = part.clone()
+            sorted.sort_by_key({ b => b.y << 40 | b.x << 20 | b.z })
+            for b in sorted { all.push(b.clone()) }
+        }
+        looks.push(all)
+    }
+    Template { size, looks }
+}
+
+fn numbers(list: Vec<Tag>) -> (i64, i64, i64) {
+    let n = [if t is .Number(v) { v } else { 0 } for t in list]
+    if n.len() < 3 { (0, 0, 0) } else { (n[0], n[1], n[2]) }
+}

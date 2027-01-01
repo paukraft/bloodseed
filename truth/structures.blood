@@ -58,6 +58,70 @@ fn rare(path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.Io
     missing + more
 }
 
+/// The game itself, for the structures that follow its plans.
+fn jar() -> Option<bloodseed.templates.Jar> needs { std.sys.Fs } fails { std.sys.IoError, bloodseed.templates.NotTheGame } { .Some(bloodseed.templates.Jar.open("truth/jars/1.16.5.jar")?) }
+
+/// Compares pieces and blocks with a file of `Structures.java blocks`. Kinds that bloodseed cannot build yet are left out.
+fn build(path: str, only: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer, bloodseed.templates.NotTheGame } {
+    let (scene, chunk) = (bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new())
+    let builder = bloodseed.structures.Builder.new(0, jar()?)?
+    let (here, thing): (str, bloodseed.structures.Structure) = ("", .Nothing)
+    // For each kind: structures, wrong ones, chunks, wrong ones.
+    let counts: [(u64, u64, u64, u64); 14] = [(0, 0, 0, 0); 14]
+    for line in std.sys.Fs.read_text(path)?.lines() {
+        let f = line.split(" ")
+        if f.len() != 8 || f[7].len() != 16 || (only != "" && f[3] != only) { continue }
+        let n: u64 = 0
+        while bloodseed.places.KINDS[n].name() != f[3] { n += 1 }
+        let name = "${f[0]} ${f[1]} ${f[2]} ${f[3]}"
+        if name != here {
+            here = name.clone()
+            let seed = std.num.parse_i64(f[0])?.to_u64()
+            builder.enter(seed)?
+            thing = builder.make(bloodseed.places.KINDS[n], std.num.parse_i64(f[1])?, std.num.parse_i64(f[2])?)?
+        }
+        if thing is .Nothing || f[6] == "ground" { continue }
+        let text = ""
+        if f[6] == "pieces" {
+            for (piece, b) in thing.pieces() { text.push("$piece ${b.x0} ${b.y0} ${b.z0} ${b.x1} ${b.y1} ${b.z1}\n") }
+            counts[n].0 += 1
+        } else {
+            scene.prepare(mut builder.heights.world, std.num.parse_i64(f[4])?, std.num.parse_i64(f[5])?, mut chunk)
+            builder.build(mut thing, mut scene)?
+            text = bloodseed.golden_features.changes(scene).0
+            counts[n].2 += 1
+        }
+        let h = bloodseed.golden_features.hash(text)
+        if std.enc.hex_str([(h >> (56 - 8 * i)).to_u8() for i in 0..8u64]) == f[7] { continue }
+        if f[6] == "pieces" { counts[n].1 += 1 } else { counts[n].3 += 1 }
+        if counts[n].1 + counts[n].3 < 4 { std.sys.Stdio.eprintln("differs: $line") }
+    }
+    let bad: u64 = 0
+    for n in 0..14u64 {
+        let (a, b, c, d) = counts[n]
+        if a == 0 { continue }
+        std.sys.Stdio.write_out("${bloodseed.places.KINDS[n].name()}: $a structures, $b with other pieces, $c chunks, $d with other blocks\n")?
+        bad += b + d
+    }
+    bad
+}
+
+/// Prints the pieces of a structure, or with a chunk the blocks that it changes there, like `Structures.java pieces` and `diff`.
+fn show(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer, bloodseed.templates.NotTheGame } {
+    let builder = bloodseed.structures.Builder.new(std.num.parse_i64(a[1])?.to_u64(), jar()?)?
+    let n: u64 = 0
+    while n < 13 && bloodseed.places.KINDS[n].name() != a[4] { n += 1 }
+    let thing = builder.make(bloodseed.places.KINDS[n], std.num.parse_i64(a[2])?, std.num.parse_i64(a[3])?)?
+    if a.len() < 7 {
+        for (piece, b) in thing.pieces() { std.sys.Stdio.write_out("$piece ${b.x0} ${b.y0} ${b.z0} ${b.x1} ${b.y1} ${b.z1}\n")? }
+        return
+    }
+    let (scene, chunk) = (bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new())
+    scene.prepare(mut builder.heights.world, std.num.parse_i64(a[5])?, std.num.parse_i64(a[6])?, mut chunk)
+    builder.build(mut thing, mut scene)?
+    std.sys.Stdio.write_out(bloodseed.golden_features.changes(scene).0)?
+}
+
 /// Prints `n` starts of each kind, each in another world, some near the origin and some far away.
 fn find(n: u64, seed: u64) needs { std.sys.Stdio } fails { std.sys.IoError, bloodseed.version.UnknownLayer } {
     let r = bloodseed.java_random.Random.new(seed)
@@ -76,10 +140,12 @@ fn find(n: u64, seed: u64) needs { std.sys.Stdio } fails { std.sys.IoError, bloo
     } }
 }
 
+/// structures build FILE [KIND]: compares pieces and blocks with what `Structures.java blocks` wrote.
+/// structures show SEED X Z KIND [CX CZ]: prints the pieces, or the blocks that change in and around a chunk.
 /// structures FILE: compares where structures start with Mojang's own code. `structures rare FILE` does it for `Structures.java rare`. `structures find COUNT SEED` lists starts of every kind. Exit code 1 if anything differs.
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let a = std.os.args()
-        try { if a[0] == "find" { find(std.num.parse_u64(a[1])?, std.num.parse_u64(a[2])?)?; 0 } else if (if a[0] == "rare" { rare(a[1])? } else { compare(a[0])? }) > 0 { 1 } else { 0 } } catch { _ => { std.sys.Stdio.eprintln("cannot read ${a[0]}"); 2 } }
+        try { if a[0] == "show" { show(a)?; 0 } else if a[0] == "build" { if build(a[1], if a.len() > 2 { a[2].clone() } else { "" })? > 0 { 1 } else { 0 } } else if a[0] == "find" { find(std.num.parse_u64(a[1])?, std.num.parse_u64(a[2])?)?; 0 } else if (if a[0] == "rare" { rare(a[1])? } else { compare(a[0])? }) > 0 { 1 } else { 0 } } catch { _ => { std.sys.Stdio.eprintln("cannot read ${a[0]}"); 2 } }
     }
 }

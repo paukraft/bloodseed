@@ -1,7 +1,7 @@
 namespace bloodseed.golden_features
 
 /// The changes as text, sorted from the bottom up, from north to south and from west to east, and how many there are.
-fn changes(s: bloodseed.scene.Scene) -> (str, u64) {
+pub fn changes(s: bloodseed.scene.Scene) -> (str, u64) {
     let first: std.Map<u32, u16> = std.Map.new()
     let places: Vec<u32> = []
     for (i, old) in s.changes { if !first.contains(i) { let _ = first.insert(i, old); places.push(i) } }
@@ -17,7 +17,7 @@ fn changes(s: bloodseed.scene.Scene) -> (str, u64) {
     (out, n)
 }
 
-fn hash(text: str) -> u64 {
+pub fn hash(text: str) -> u64 {
     let h: u64 = 0xcbf29ce484222325
     let bytes = std.bytes.of_str(text)
     for b in bytes { h = (h ^ b.to_u64()).wrapping_mul(0x100000001b3) }

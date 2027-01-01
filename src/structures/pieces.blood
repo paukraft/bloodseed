@@ -1,0 +1,210 @@
+/// What all structures are made of: boxes, and pieces that can face four ways. Every position is in blocks of the world.
+namespace bloodseed.pieces
+
+/// A box of blocks, with both corners inside.
+@derive(Copy, Eq)
+pub struct Box { pub x0: i64, pub y0: i64, pub z0: i64, pub x1: i64, pub y1: i64, pub z1: i64 }
+
+@inline
+pub fn Box.has(b: Box, x: i64, y: i64, z: i64) -> bool { x >= b.x0 && x <= b.x1 && z >= b.z0 && z <= b.z1 && y >= b.y0 && y <= b.y1 }
+
+@inline
+pub fn Box.meets(a: Box, b: Box) -> bool { a.x1 >= b.x0 && a.x0 <= b.x1 && a.z1 >= b.z0 && a.z0 <= b.z1 && a.y1 >= b.y0 && a.y0 <= b.y1 }
+
+@inline
+pub fn Box.moved(b: Box, x: i64, y: i64, z: i64) -> Box { Box { x0: b.x0 + x, y0: b.y0 + y, z0: b.z0 + z, x1: b.x1 + x, y1: b.y1 + y, z1: b.z1 + z } }
+
+/// The smallest box around both.
+pub fn Box.with(a: Box, b: Box) -> Box {
+    Box { x0: std.num.min(a.x0, b.x0), y0: std.num.min(a.y0, b.y0), z0: std.num.min(a.z0, b.z0), x1: std.num.max(a.x1, b.x1), y1: std.num.max(a.y1, b.y1), z1: std.num.max(a.z1, b.z1) }
+}
+
+/// The middle, rounded like the game does.
+pub fn Box.centre(b: Box) -> (i64, i64, i64) { (b.x0 + (b.x1 - b.x0 + 1) / 2, b.y0 + (b.y1 - b.y0 + 1) / 2, b.z0 + (b.z1 - b.z0 + 1) / 2) }
+
+/// All blocks of a chunk.
+pub fn chunk_box(cx: i64, cz: i64) -> Box { Box { x0: cx * 16, y0: 1, z0: cz * 16, x1: cx * 16 + 15, y1: 512, z1: cz * 16 + 15 } }
+
+/// In the order of the game.
+@derive(Copy, Eq, Show)
+pub enum Side { Down, Up, North, South, West, East }
+
+/// The four that lie flat, in the order in which the game draws one at random.
+pub const FLAT: [Side; 4] = [.North, .East, .South, .West]
+
+/// How far a step to this side goes along x, y and z.
+@inline
+pub fn Side.step(s: Side) -> (i64, i64, i64) {
+    match s { .Down => (0, -1, 0), .Up => (0, 1, 0), .North => (0, 0, -1), .South => (0, 0, 1), .West => (-1, 0, 0), .East => (1, 0, 0) }
+}
+
+pub fn Side.opposite(s: Side) -> Side { match s { .Down => .Up, .Up => .Down, .North => .South, .South => .North, .West => .East, .East => .West } }
+
+/// Clockwise, seen from above. Up and down stay.
+pub fn Side.right(s: Side) -> Side { match s { .North => .East, .East => .South, .South => .West, .West => .North, s => s } }
+
+/// The random numbers from which a structure takes its shape.
+@overflow(wrap)
+pub fn shape_random(seed: u64, cx: i64, cz: i64) -> bloodseed.java_random.Random {
+    let r = bloodseed.java_random.Random.new(seed)
+    let (a, b) = (r.long(), r.long())
+    bloodseed.java_random.Random.new(cx.to_u64() * a ^ cz.to_u64() * b ^ seed)
+}
+
+/// The random numbers for the blocks of a structure in a chunk. `k` counts the kinds of structures in the same `step`.
+@overflow(wrap)
+pub fn block_random(seed: u64, cx: i64, cz: i64, k: u64, step: u64) -> bloodseed.java_random.Random {
+    bloodseed.java_random.Random.new(bloodseed.place.chunk_seed(seed, cx, cz) + k + 10000 * step)
+}
+
+/// A piece that is described as if it looked south, and then put down in any of the four ways. Its own positions count from its
+/// corner: x to the side, y up, z forward. It only ever changes blocks inside `clip`, which is the chunk that is made.
+@derive(Copy)
+pub struct Frame { pub box: Box, pub facing: Option<Side>, pub clip: Box }
+
+/// A position of the piece in the world.
+@inline
+pub fn Frame.at(f: Frame, x: i64, y: i64, z: i64) -> (i64, i64, i64) {
+    match f.facing {
+        .None => (x, y, z)
+        .Some(s) => match s {
+            .North => (f.box.x0 + x, f.box.y0 + y, f.box.z1 - z)
+            .South => (f.box.x0 + x, f.box.y0 + y, f.box.z0 + z)
+            .West => (f.box.x1 - z, f.box.y0 + y, f.box.z0 + x)
+            .East => (f.box.x0 + z, f.box.y0 + y, f.box.z0 + x)
+            _ => (x, y, z)
+        }
+    }
+}
+
+/// How a state looks in the world.
+@inline
+pub fn Frame.turned(f: Frame, state: u16) -> u16 {
+    let .Some(s) = f.facing else { return state }
+    match s {
+        .South => bloodseed.turns.mirror(state, .LeftRight)
+        .West => bloodseed.turns.turn(bloodseed.turns.mirror(state, .LeftRight), .Right)
+        .East => bloodseed.turns.turn(state, .Right)
+        _ => state
+    }
+}
+
+/// The block at a place in the world. The scene must reach that far.
+@inline
+pub fn block(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> u16 { s.get(x - s.cx * 16, y, z - s.cz * 16) }
+
+@inline
+pub fn set_block(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, state: u16) { s.set(x - s.cx * 16, y, z - s.cz * 16, state) }
+
+@inline
+pub fn Frame.put(f: Frame, mut s: bloodseed.scene.Scene, state: u16, x: i64, y: i64, z: i64) {
+    let (a, b, c) = f.at(x, y, z)
+    if f.clip.has(a, b, c) { set_block(mut s, a, b, c, f.turned(state)) }
+}
+
+/// The block at a position of the piece. Outside `clip` it is air.
+@inline
+pub fn Frame.get(f: Frame, s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> u16 {
+    let (a, b, c) = f.at(x, y, z)
+    if f.clip.has(a, b, c) { block(s, a, b, c) } else { bloodseed.scene.AIR }
+}
+
+/// Whether the place above lies below the old ground. Outside `clip` it does not.
+pub fn Frame.covered(f: Frame, s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> bool {
+    let (a, b, c) = f.at(x, y + 1, z)
+    f.clip.has(a, b, c) && b < s.height(.OldFloor, a - s.cx * 16, c - s.cz * 16)
+}
+
+/// Fills a box of the piece, from the bottom up, then along x, then along z. Its sides can be of another block. With `only_solid`
+/// air stays air.
+pub fn Frame.fill(f: Frame, mut s: bloodseed.scene.Scene, x0: i64, y0: i64, z0: i64, x1: i64, y1: i64, z1: i64, side: u16, inner: u16, only_solid: bool) {
+    for y in y0..=y1 { for x in x0..=x1 { for z in z0..=z1 {
+        if only_solid && bloodseed.states.is(f.get(s, x, y, z), bloodseed.states.AIR) { continue }
+        f.put(mut s, if y == y0 || y == y1 || x == x0 || x == x1 || z == z0 || z == z1 { side } else { inner }, x, y, z)
+    } } }
+}
+
+pub fn Frame.clear(f: Frame, mut s: bloodseed.scene.Scene, x0: i64, y0: i64, z0: i64, x1: i64, y1: i64, z1: i64) {
+    f.fill(mut s, x0, y0, z0, x1, y1, z1, bloodseed.scene.AIR, bloodseed.scene.AIR, false)
+}
+
+/// Like `fill`, where `pick` chooses each block. It is told whether the block lies on a side, and it draws from `r` even for blocks
+/// outside `clip`.
+pub fn Frame.fill_with(f: Frame, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x0: i64, y0: i64, z0: i64, x1: i64, y1: i64, z1: i64, only_solid: bool, pick: (mut bloodseed.java_random.Random, bool) -> u16) {
+    for y in y0..=y1 { for x in x0..=x1 { for z in z0..=z1 {
+        if only_solid && bloodseed.states.is(f.get(s, x, y, z), bloodseed.states.AIR) { continue }
+        let state = pick(mut r, y == y0 || y == y1 || x == x0 || x == x1 || z == z0 || z == z1)
+        f.put(mut s, state, x, y, z)
+    } } }
+}
+
+/// Like `fill`, but each block only comes with a chance, and with `covered` only below the old ground.
+pub fn Frame.fill_maybe(f: Frame, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, chance: f32, x0: i64, y0: i64, z0: i64, x1: i64, y1: i64, z1: i64, side: u16, inner: u16, only_solid: bool, covered: bool) {
+    for y in y0..=y1 { for x in x0..=x1 { for z in z0..=z1 {
+        if r.float() > chance { continue }
+        if only_solid && bloodseed.states.is(f.get(s, x, y, z), bloodseed.states.AIR) { continue }
+        if covered && !f.covered(s, x, y, z) { continue }
+        f.put(mut s, if y == y0 || y == y1 || x == x0 || x == x1 || z == z0 || z == z1 { side } else { inner }, x, y, z)
+    } } }
+}
+
+pub fn Frame.put_maybe(f: Frame, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, chance: f32, state: u16, x: i64, y: i64, z: i64) {
+    if r.float() < chance { f.put(mut s, state, x, y, z) }
+}
+
+/// Clears everything from here up to the first air.
+pub fn Frame.clear_up(f: Frame, mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) {
+    let (a, b, c) = f.at(x, y, z)
+    if !f.clip.has(a, b, c) { return }
+    while b < 255 && !bloodseed.states.is(block(s, a, b, c), bloodseed.states.AIR) { set_block(mut s, a, b, c, bloodseed.scene.AIR); b += 1 }
+}
+
+/// Fills air and water from here down to the ground.
+pub fn Frame.stand(f: Frame, mut s: bloodseed.scene.Scene, state: u16, x: i64, y: i64, z: i64) {
+    let (a, b, c) = f.at(x, y, z)
+    if !f.clip.has(a, b, c) { return }
+    while b > 1 && bloodseed.states.is(block(s, a, b, c), bloodseed.states.AIR | bloodseed.states.LIQUID) { set_block(mut s, a, b, c, f.turned(state)); b -= 1 }
+}
+
+const CHEST: [u16; 6] = [
+    bloodseed.states.of("chest[facing=north,type=single,waterlogged=false]"), bloodseed.states.of("chest[facing=north,type=single,waterlogged=false]")
+    bloodseed.states.of("chest[facing=north,type=single,waterlogged=false]"), bloodseed.states.of("chest[facing=south,type=single,waterlogged=false]")
+    bloodseed.states.of("chest[facing=west,type=single,waterlogged=false]"), bloodseed.states.of("chest[facing=east,type=single,waterlogged=false]")
+]
+
+@inline
+fn is_chest(state: u16) -> bool { state >= CHEST[2] - 1 && state < CHEST[2] + 23 }
+
+/// Puts a chest that looks away from the wall behind it. Returns false where there is one already or outside `clip`. What lies in
+/// the chest takes one long number, which is drawn here.
+pub fn Frame.chest(f: Frame, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+    let (a, b, c) = f.at(x, y, z)
+    if !f.clip.has(a, b, c) || is_chest(block(s, a, b, c)) { return false }
+    set_block(mut s, a, b, c, CHEST[chest_side(s, a, b, c).number()])
+    let _ = r.long()
+    true
+}
+
+@inline
+pub fn Side.number(s: Side) -> u64 { match s { .Down => 0, .Up => 1, .North => 2, .South => 3, .West => 4, .East => 5 } }
+
+/// Away from the only solid block next to it. With none or several it keeps north, and turns until nothing is in front.
+fn chest_side(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> Side {
+    let wall: Option<Side> = .None
+    for side in [Side.North, .East, .South, .West] {
+        let (dx, _, dz) = side.step()
+        let near = block(s, x + dx, y, z + dz)
+        if is_chest(near) { return .North }
+        if !bloodseed.states.is(near, bloodseed.states.SOLID_RENDER) { continue }
+        if wall is .Some(_) { wall = .None; break }
+        wall = .Some(side)
+    }
+    if wall is .Some(w) { return w.opposite() }
+    let side = Side.North
+    for turn in 0..3u64 {
+        let (dx, _, dz) = side.step()
+        if !bloodseed.states.is(block(s, x + dx, y, z + dz), bloodseed.states.SOLID_RENDER) { break }
+        side = match turn { 0 => side.opposite(), 1 => side.right(), _ => side.opposite() }
+    }
+    side
+}
