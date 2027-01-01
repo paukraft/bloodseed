@@ -1,0 +1,9 @@
+namespace bloodseed.turns
+
+test "stairs turn and mirror" {
+    let s = bloodseed.states.of("oak_stairs[facing=north,half=bottom,shape=inner_left,waterlogged=false]")
+    assert turn(s, .Right) == bloodseed.states.of("oak_stairs[facing=east,half=bottom,shape=inner_left,waterlogged=false]")
+    assert turn(turn(s, .Right), .Left) == s
+    assert mirror(s, .LeftRight) == bloodseed.states.of("oak_stairs[facing=south,half=bottom,shape=inner_right,waterlogged=false]")
+    assert turn(bloodseed.states.of("stone"), .Half) == bloodseed.states.of("stone")
+}

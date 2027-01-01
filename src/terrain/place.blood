@@ -17,6 +17,9 @@ pub fn Placer.new() -> Placer {
     Placer { info: bloodseed.noise.Octaves.new(mut r, 1) }
 }
 
+/// The kinds of structures in each step. They come first, and the game counts on after them.
+pub const STRUCTURES: [u64; 10] = [0, 0, 0, 2, 13, 1, 0, 2, 0, 0]
+
 /// Places everything in the middle chunk that `wanted` says yes to, in the order of the game.
 pub fn Placer.all(p: Placer, mut s: bloodseed.scene.Scene, wanted: bloodseed.plans.Entry -> bool) {
     let (from, to) = bloodseed.plans.of(s.chunk_biome())
@@ -27,7 +30,7 @@ pub fn Placer.all(p: Placer, mut s: bloodseed.scene.Scene, wanted: bloodseed.pla
 @overflow(wrap)
 pub fn Placer.one(p: Placer, mut s: bloodseed.scene.Scene, e: bloodseed.plans.Entry) -> bool {
     s.turned = false
-    let r = bloodseed.java_random.Random.new(chunk_seed(s.seed, s.cx, s.cz) + e.place.to_u64() + 10000 * e.step.to_u64())
+    let r = bloodseed.java_random.Random.new(chunk_seed(s.seed, s.cx, s.cz) + STRUCTURES[e.step.to_u64()] + e.place.to_u64() + 10000 * e.step.to_u64())
     p.plan(mut s, mut r, bloodseed.plans.plan(e.plan), 0, 0, 0, 0)
 }
 

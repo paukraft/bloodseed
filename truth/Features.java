@@ -9,6 +9,7 @@ import java.util.*;
  *   Features golden JAR MAP OUT WORLDS PLACES SEED   a line for each feature: SEED CX CZ STEP PLACE CHANGED HASH
  *   Features diff   JAR MAP SEED CX CZ STEP PLACE    every block that one feature changed
  *   Features blocks JAR MAP          the game's numbers of all block states, their names and what the game knows about them
+ *   Features turns JAR MAP           for every block state its number when it is turned by 90, 180 and 270 degrees clockwise, and mirrored left to right and front to back
  *   Features bench  JAR MAP [CHUNKS]   nanoseconds for everything that is placed in a chunk, and for the ores alone, one thread, best round after the warm up
  *   Features states JAR MAP WORLDS PLACES SEED       every block state that occurs when all features are placed
  *
@@ -32,34 +33,46 @@ public class Features extends Terrain {
         lightEngine = make(L + "lighting.LevelLightEngine", new Class<?>[] { type(C + "LightChunkGetter"), boolean.class, boolean.class }, getter, true, true);
     }
 
+    /** The kinds of structures that the game places in a step, before the features. */
+    static List<?> structures(Object biome, int step) throws Exception {
+        Object list = ((Map<?, ?>) field(B + "Biome", "structuresByStep").get(biome)).get(step);
+        return list == null ? Collections.emptyList() : (List<?>) list;
+    }
+
     /** Finished ground around a chunk, and what the game needs to change it. */
     class Ground {
-        final int cx, cz;
-        final Object[] chunks = new Object[9];
+        final int cx, cz, reach;
+        final Object[] chunks;
         final Object region;
 
-        Ground(int cx, int cz) throws Exception {
+        Ground(int cx, int cz) throws Exception { this(cx, cz, 1); }
+
+        /** With the ground of `reach` chunks in each direction. */
+        Ground(int cx, int cz, int reach) throws Exception {
             this.cx = cx;
             this.cz = cz;
+            this.reach = reach;
+            int side = 2 * reach + 1;
+            chunks = new Object[side * side];
             String wr = "net.minecraft.server.level.WorldGenRegion";
             Object status = field(C + "ChunkStatus", "LIQUID_CARVERS").get(null);
-            for (int k = 0; k < 9; k++) {
-                chunks[k] = Features.this.carved(cx - 1 + k % 3, cz - 1 + k / 3);
+            for (int k = 0; k < side * side; k++) {
+                chunks[k] = Features.this.carved(cx - reach + k % side, cz - reach + k / side);
                 method(C + "ProtoChunk", "setStatus(" + C + "ChunkStatus)").invoke(chunks[k], status);
             }
             region = unsafe.allocateInstance(type(wr));
             set(region, wr, "cache", Arrays.asList(chunks));
-            for (Object[] v : new Object[][] { { "x", cx }, { "z", cz }, { "size", 3 } }) unsafe.putInt(region, unsafe.objectFieldOffset(field(wr, (String) v[0])), (Integer) v[1]);
+            for (Object[] v : new Object[][] { { "x", cx }, { "z", cz }, { "size", side } }) unsafe.putInt(region, unsafe.objectFieldOffset(field(wr, (String) v[0])), (Integer) v[1]);
             unsafe.putLong(region, unsafe.objectFieldOffset(field(wr, "seed")), seed);
             set(region, wr, "random", new Random(0));
             set(region, wr, "biomeManager", biomeManager);
             set(region, wr, "dimensionType", field(L + "dimension.DimensionType", "DEFAULT_OVERWORLD").get(null));
-            set(region, wr, "firstPos", make(L + "ChunkPos", new Class<?>[] { int.class, int.class }, cx - 1, cz - 1));
-            set(region, wr, "lastPos", make(L + "ChunkPos", new Class<?>[] { int.class, int.class }, cx + 1, cz + 1));
+            set(region, wr, "firstPos", make(L + "ChunkPos", new Class<?>[] { int.class, int.class }, cx - reach, cz - reach));
+            set(region, wr, "lastPos", make(L + "ChunkPos", new Class<?>[] { int.class, int.class }, cx + reach, cz + reach));
             Object ticks = java.lang.reflect.Proxy.newProxyInstance(loader, new Class<?>[] { type(L + "TickList") }, (p, m, a) -> m.getReturnType() == boolean.class ? (Object) false : null);
             set(region, wr, "blockTicks", ticks);
             set(region, wr, "liquidTicks", ticks);
-            set(region, wr, "structureFeatureManager", make(L + "StructureFeatureManager", new Class<?>[] { type(L + "LevelAccessor"), type(G + "WorldGenSettings") }, region, null));
+            set(region, wr, "structureFeatureManager", starts != null ? starts : make(L + "StructureFeatureManager", new Class<?>[] { type(L + "LevelAccessor"), type(G + "WorldGenSettings") }, region, null));
             // Only asked for the light and the height of the sea.
             Object level = unsafe.allocateInstance(type("net.minecraft.server.level.ServerLevel"));
             Object source = unsafe.allocateInstance(type("net.minecraft.server.level.ServerChunkCache"));
@@ -72,9 +85,12 @@ public class Features extends Terrain {
             set(region, wr, "level", level);
         }
 
+        /** One of the 3 x 3 chunks in the middle. */
+        Object near(int k) { return chunks[(k / 3 + reach - 1) * (2 * reach + 1) + k % 3 + reach - 1]; }
+
         String[][] read() throws Exception {
             String[][] out = new String[9][];
-            for (int k = 0; k < 9; k++) out[k] = states(chunks[k]);
+            for (int k = 0; k < 9; k++) out[k] = states(near(k));
             return out;
         }
 
@@ -87,9 +103,11 @@ public class Features extends Terrain {
             List<?> steps = (List<?>) field(B + "BiomeGenerationSettings", "features").get(field(B + "Biome", "generationSettings").get(biome));
             for (int s = 0; s < steps.size(); s++) {
                 List<?> list = (List<?>) steps.get(s);
+                // The game counts on after the structures of the same step.
+                int structures = structures(biome, s).size();
                 for (int k = 0; k < list.size(); k++) {
                     if (only != null && (only[0] != s || only[1] != k)) continue;
-                    setFeatureSeed.invoke(random, own, k, s);
+                    setFeatureSeed.invoke(random, own, structures + k, s);
                     place.invoke(fresh(((java.util.function.Supplier<?>) list.get(k)).get()), region, generator, random, pos);
                 }
             }
@@ -103,7 +121,7 @@ public class Features extends Terrain {
                 String[] p = line.split(" ");
                 int x = Integer.parseInt(p[0]), y = Integer.parseInt(p[1]), z = Integer.parseInt(p[2]), k = (z + 16) / 16 * 3 + (x + 16) / 16;
                 Object pos = make("net.minecraft.core.BlockPos", new Class<?>[] { int.class, int.class, int.class }, cx * 16 + x, y, cz * 16 + z);
-                set.invoke(chunks[k], pos, byName.get(before[k][y << 8 | (z & 15) << 4 | x & 15]), false);
+                set.invoke(near(k), pos, byName.get(before[k][y << 8 | (z & 15) << 4 | x & 15]), false);
             }
         }
 
@@ -144,6 +162,20 @@ public class Features extends Terrain {
             Object s = byId.invoke(registry, id);
             if (s == null) break;
             out.println(id + " " + s.toString().replaceAll("^Block\\{minecraft:([a-z_0-9]+)\\}", "$1") + " " + flags(s, nowhere, origin));
+        }
+    }
+
+    static void printTurns(PrintStream out) throws Exception {
+        Object registry = field(L + "block.Block", "BLOCK_STATE_REGISTRY").get(null);
+        Method byId = method("net.minecraft.core.IdMapper", "byId(int)"), id = method("net.minecraft.core.IdMapper", "getId(java.lang.Object)");
+        String base = L + "block.state.BlockBehaviour$BlockStateBase", r = L + "block.Rotation", m = L + "block.Mirror";
+        for (int k = 0; ; k++) {
+            Object s = byId.invoke(registry, k);
+            if (s == null) break;
+            StringBuilder line = new StringBuilder("" + k);
+            for (String n : new String[] { "CLOCKWISE_90", "CLOCKWISE_180", "COUNTERCLOCKWISE_90" }) line.append(' ').append(id.invoke(registry, method(base, "rotate(" + r + ")").invoke(s, field(r, n).get(null))));
+            for (String n : new String[] { "LEFT_RIGHT", "FRONT_BACK" }) line.append(' ').append(id.invoke(registry, method(base, "mirror(" + m + ")").invoke(s, field(m, n).get(null))));
+            out.println(line);
         }
     }
 
@@ -246,6 +278,7 @@ public class Features extends Terrain {
             out.println("ores: " + best[0] + " ns for a chunk, everything that is placed: " + best[1] + " ns");
             return;
         }
+        if (a[0].equals("turns")) { printTurns(out); return; }
         if (a[0].equals("blocks")) { printBlocks(out); return; }
         if (a[0].equals("states")) {
             Random random = new Random(Long.parseLong(a[5]));

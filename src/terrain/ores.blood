@@ -15,14 +15,32 @@ const SNOW: u16 = bloodseed.states.of("snow_block")
 
 const BIT16: simd<u16, 16> = std.simd.u16x16.from_array([1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768])
 
-/// Lane padding added to `dx^2` for invalid lanes `>= count` (`count` in `1..=4`): valid lanes add `0.0`, invalid add `2.0`.
-const LANE_PAD: [f64; 20] = [
-    2.0, 2.0, 2.0, 2.0,
-    0.0, 2.0, 2.0, 2.0,
-    0.0, 0.0, 2.0, 2.0,
-    0.0, 0.0, 0.0, 2.0,
-    0.0, 0.0, 0.0, 0.0,
-]
+const IOTA8_F32: simd<f32, 8> = std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+const IOTA4_DUP_F32: simd<f32, 8> = std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 0.0, 1.0, 2.0, 3.0])
+
+/// Padding for 8-lane `rx^2` (valid lanes `0..nx` add `0.0`, invalid add `100.0`).
+const PAD8_F32: [f32; 64] = make_pad8()
+/// Padding for duplicated 4+4 lane `rx^2` (`nx in 1..=4`, two copies side by side).
+const PAD4_DUP_F32: [f32; 40] = make_pad4_dup()
+
+fn make_pad8() -> [f32; 64] {
+    let out: [f32; 64] = [100.0; 64]
+    for nx in 0..8u64 {
+        for i in 0..nx { out[nx * 8 + i] = 0.0 }
+    }
+    out
+}
+
+fn make_pad4_dup() -> [f32; 40] {
+    let out: [f32; 40] = [100.0; 40]
+    for nx in 0..5u64 {
+        for i in 0..nx {
+            out[nx * 8 + i] = 0.0
+            out[nx * 8 + 4 + i] = 0.0
+        }
+    }
+    out
+}
 
 // Split sine table reproducing `Math.sin(i * 2*pi / 65536)` rounded to `f32` bit-for-bit in 6.6 KiB.
 const SIN_HI: [f64; 320] = make_sin_hi()
@@ -179,16 +197,6 @@ fn mants4_to_d16(m: simd<u64, 4>) -> simd<f64, 4> {
     base - std.simd.f64x4.select(hi, std.simd.f64x4.splat(0.0), std.simd.f64x4.splat(0.03125))
 }
 
-@inline(always) @overflow(wrap)
-fn fast_floor(v: f64) -> i64 {
-    let f = std.f64.floor(v)
-    if f >= -2147483648.0 && f <= 2147483647.0 {
-        (f + FLOOR_MAGIC).to_bits().to_u32().to_i32().to_i64()
-    } else {
-        f.to_i64()
-    }
-}
-
 @inline(always)
 fn keeps_heights(state: u16) -> bool {
     !bloodseed.states.is(state, bloodseed.states.AIR | bloodseed.states.LEAVES) && bloodseed.states.is(state, bloodseed.states.BLOCKS_MOTION)
@@ -205,9 +213,21 @@ fn box_below_floor_scan(floor_h: [u16], lx: i64, ly_u: u16, lz: i64, span: i64) 
         let vly = std.simd.u16x16.splat(ly_u)
         if span == 16 && x_lo <= 31 {
             let xl = x_lo.to_u64()
-            for j in z_lo.to_u64()..=z_hi.to_u64() {
+            let j = z_lo.to_u64()
+            let je = z_hi.to_u64()
+            while j + 3 <= je {
+                let r0 = j * 48 + xl
+                let m = (std.simd.u16x16.load_slice(floor_h, r0) >= vly)
+                    | (std.simd.u16x16.load_slice(floor_h, r0 + 48) >= vly)
+                    | (std.simd.u16x16.load_slice(floor_h, r0 + 96) >= vly)
+                    | (std.simd.u16x16.load_slice(floor_h, r0 + 144) >= vly)
+                if std.simd.boolx16.any(m) || floor_h[r0 + 16] >= ly_u || floor_h[r0 + 64] >= ly_u || floor_h[r0 + 112] >= ly_u || floor_h[r0 + 160] >= ly_u { return true }
+                j += 4
+            }
+            while j <= je {
                 let row = j * 48 + xl
                 if std.simd.boolx16.any(std.simd.u16x16.load_slice(floor_h, row) >= vly) || floor_h[row + 16] >= ly_u { return true }
+                j += 1
             }
             return false
         }
@@ -265,36 +285,52 @@ fn make_size_reach() -> [i8; 65] {
 /// A vein: balls along a line.
 @overflow(wrap)
 pub fn ore(state: u16, size: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
-    let angle = r.float() * PI
-    let long = size.to_f32() / 8.0
     let wide: i64 = if size >= 0 && size <= 64 { SIZE_WIDE[size.to_u64()].to_i64() } else { std.f64.ceil(((size.to_f32() / 16.0 * 2.0 + 1.0) / 2.0).to_f64()).to_i64() }
+    let reach: i64 = if size >= 0 && size <= 64 { SIZE_REACH[size.to_u64()].to_i64() } else { std.f64.ceil((size.to_f32() / 8.0).to_f64()).to_i64() + wide }
+    let (lx, ly, lz) = (x - reach, y - 2 - wide, z - reach)
+    if !box_below_floor(s, x, z, lx, ly, lz, 2 * reach) {
+        let _ = r.next(24)
+        let _ = r.below(3)
+        let _ = r.below(3)
+        return false
+    }
+    let angle = r.float() * PI
+    let long = (size.to_f32() / 8.0).to_f64()
     let (wx, wz) = ((s.cx * 16 + x).to_f64(), (s.cz * 16 + z).to_f64())
-    let (dx, dz) = (std.f64.sin(angle.to_f64()) * long.to_f64(), std.f64.cos(angle.to_f64()) * long.to_f64())
+    let a64 = angle.to_f64()
+    let (dx, dz) = (std.f64.sin(a64) * long, std.f64.cos(a64) * long)
     let (x0, x1, z0, z1) = (wx + dx, wx - dx, wz + dz, wz - dz)
     let y0 = (y + r.below(3).to_i64() - 2).to_f64()
     let y1 = (y + r.below(3).to_i64() - 2).to_f64()
-    let reach: i64 = if size >= 0 && size <= 64 { SIZE_REACH[size.to_u64()].to_i64() } else { std.f64.ceil(long.to_f64()).to_i64() + wide }
-    let (lx, ly, lz) = (x - reach, y - 2 - wide, z - reach)
-    if !box_below_floor(s, x, z, lx, ly, lz, 2 * reach) { return false }
-    if size <= 33 && x >= -9 && x <= 23 && z >= -9 && z <= 22 {
+    if size <= 33 && x >= -9 && x <= 23 && z >= -9 && z <= 22 && s.cx > -60000000 && s.cx < 60000000 && s.cz > -60000000 && s.cz < 60000000 {
         return vein_le33(state, size, mut s, mut r, (x0, y0, z0), (x1, y1, z1), x, y, z, (lx, ly, lz))
     }
     vein_large(state, size, mut s, mut r, (x0, y0, z0), (x1, y1, z1), (lx, ly, lz), (2 * reach, 2 * (2 + wide)))
 }
 
-/// Fills SoA ball slices `bx, by, bz, bw[0..n]` using 8-lane SIMD LCG and precomputed tables when available.
-/// Returns the maximum ball radius `max_w`.
+/// Converts 4 `f64` lanes into `f32` and stores into `dst[at..at+4]`.
 @inline(always) @overflow(wrap)
-fn gen_balls(
+fn store4_f32(v: simd<f64, 4>, mut dst: [f32], at: u64) requires at + 4 <= dst.len() {
+    let a = v.to_array()
+    std.simd.f32x4.from_array([a[0].to_f32(), a[1].to_f32(), a[2].to_f32(), a[3].to_f32()]).store_slice(mut dst, at)
+}
+
+/// Fills exact `f64` ball arrays AND relative `f32` arrays (`rx32, ry32, rz32, rw32`) for fast 8-lane pruning (`size <= 33`).
+@inline(always) @overflow(wrap)
+fn gen_balls_33(
     size: i32,
     from: (f64, f64, f64),
     to: (f64, f64, f64),
     mut r: bloodseed.java_random.Random,
-    mut bx: [f64],
-    mut by: [f64],
-    mut bz: [f64],
-    mut bw: [f64]
-) -> f64 requires bx.len() >= 36 && by.len() >= 36 && bz.len() >= 36 && bw.len() >= 36 {
+    mut bx: [f64; 37],
+    mut by: [f64; 37],
+    mut bz: [f64; 37],
+    mut bw: [f64; 37],
+    mut rx32: [f32; 44],
+    mut ry32: [f32; 44],
+    mut rz32: [f32; 44],
+    mut rw32: [f32; 44]
+) {
     let n = size.to_u64()
     let sz_f = size.to_f64()
     let (sx, sy, sz) = (to.0 - from.0, to.1 - from.1, to.2 - from.2)
@@ -314,7 +350,6 @@ fn gen_balls(
         let vsz = std.simd.f64x4.splat(sz)
         let vszf = std.simd.f64x4.splat(sz_f)
         let vhalf = std.simd.f64x4.splat(0.5)
-        let vmax = vhalf
         let st = (std.simd.u64x8.splat(r.state) * DBL_MUL + DBL_ADD) & vmask
         let vm16 = std.simd.u64x8.splat(STEP16_A)
         let va16 = std.simd.u64x8.splat(STEP16_C)
@@ -329,20 +364,28 @@ fn gen_balls(
             let hs0 = std.simd.f64x4.load_slice(TBL_HSIN1, off + i)
             let w0 = mants4_to_d16(std.simd.u64x4.load(tmp, 0)) * vszf
             let r0 = hs0 * w0 + vhalf
-            vmax = std.simd.f64x4.max(vmax, r0)
-            (vfx + d0 * vsx).store_slice(mut bx, i)
-            (vfy + d0 * vsy).store_slice(mut by, i)
-            (vfz + d0 * vsz).store_slice(mut bz, i)
+            let (ox0, oy0, oz0) = (d0 * vsx, d0 * vsy, d0 * vsz)
+            (vfx + ox0).store_slice(mut bx, i)
+            (vfy + oy0).store_slice(mut by, i)
+            (vfz + oz0).store_slice(mut bz, i)
             r0.store_slice(mut bw, i)
+            store4_f32(ox0, mut rx32, i)
+            store4_f32(oy0, mut ry32, i)
+            store4_f32(oz0, mut rz32, i)
+            store4_f32(r0, mut rw32, i)
             let d1 = std.simd.f64x4.load_slice(TBL_D, off + i + 4)
             let hs1 = std.simd.f64x4.load_slice(TBL_HSIN1, off + i + 4)
             let w1 = mants4_to_d16(std.simd.u64x4.load(tmp, 32)) * vszf
             let r1 = hs1 * w1 + vhalf
-            vmax = std.simd.f64x4.max(vmax, r1)
-            (vfx + d1 * vsx).store_slice(mut bx, i + 4)
-            (vfy + d1 * vsy).store_slice(mut by, i + 4)
-            (vfz + d1 * vsz).store_slice(mut bz, i + 4)
+            let (ox1, oy1, oz1) = (d1 * vsx, d1 * vsy, d1 * vsz)
+            (vfx + ox1).store_slice(mut bx, i + 4)
+            (vfy + oy1).store_slice(mut by, i + 4)
+            (vfz + oz1).store_slice(mut bz, i + 4)
             r1.store_slice(mut bw, i + 4)
+            store4_f32(ox1, mut rx32, i + 4)
+            store4_f32(oy1, mut ry32, i + 4)
+            store4_f32(oz1, mut rz32, i + 4)
+            store4_f32(r1, mut rw32, i + 4)
             r.state = s2.lane(7)
             if i + 16 <= n { st = (st * vm16 + va16) & vmask }
             i += 8
@@ -356,122 +399,179 @@ fn gen_balls(
             let hs0 = std.simd.f64x4.load_slice(TBL_HSIN1, off)
             let w0 = mants4_to_d16(std.simd.u64x4.load(tmp, 0)) * vszf
             let r0 = hs0 * w0 + vhalf
-            vmax = std.simd.f64x4.max(vmax, r0)
-            (vfx + d0 * vsx).store_slice(mut bx, 0)
-            (vfy + d0 * vsy).store_slice(mut by, 0)
-            (vfz + d0 * vsz).store_slice(mut bz, 0)
+            let (ox0, oy0, oz0) = (d0 * vsx, d0 * vsy, d0 * vsz)
+            (vfx + ox0).store_slice(mut bx, 0)
+            (vfy + oy0).store_slice(mut by, 0)
+            (vfz + oz0).store_slice(mut bz, 0)
             r0.store_slice(mut bw, 0)
+            store4_f32(ox0, mut rx32, 0)
+            store4_f32(oy0, mut ry32, 0)
+            store4_f32(oz0, mut rz32, 0)
+            store4_f32(r0, mut rw32, 0)
             let d1 = std.simd.f64x4.load_slice(TBL_D, off + 4)
             let hs1 = std.simd.f64x4.load_slice(TBL_HSIN1, off + 4)
             let w1 = mants4_to_d16(std.simd.u64x4.load(tmp, 32)) * vszf
             let r1 = hs1 * w1 + vhalf
-            vmax = std.simd.f64x4.max(vmax, r1)
-            (vfx + d1 * vsx).store_slice(mut bx, 4)
-            (vfy + d1 * vsy).store_slice(mut by, 4)
-            (vfz + d1 * vsz).store_slice(mut bz, 4)
+            let (ox1, oy1, oz1) = (d1 * vsx, d1 * vsy, d1 * vsz)
+            (vfx + ox1).store_slice(mut bx, 4)
+            (vfy + oy1).store_slice(mut by, 4)
+            (vfz + oz1).store_slice(mut bz, 4)
             r1.store_slice(mut bw, 4)
+            store4_f32(ox1, mut rx32, 4)
+            store4_f32(oy1, mut ry32, 4)
+            store4_f32(oz1, mut rz32, 4)
+            store4_f32(r1, mut rw32, 4)
             r.state = s2.lane(6)
-            return vmax.reduce_max()
+            return
         }
-        let max_w = vmax.reduce_max()
         while i < n {
             let d = TBL_D[off + i]
             let w = r.double() * sz_f / 16.0
             let rad = TBL_HSIN1[off + i] * w + 0.5
-            if rad > max_w { max_w = rad }
-            bx[i] = from.0 + d * sx
-            by[i] = from.1 + d * sy
-            bz[i] = from.2 + d * sz
+            let (ox, oy, oz) = (d * sx, d * sy, d * sz)
+            bx[i] = from.0 + ox
+            by[i] = from.1 + oy
+            bz[i] = from.2 + oz
             bw[i] = rad
+            rx32[i] = ox.to_f32()
+            ry32[i] = oy.to_f32()
+            rz32[i] = oz.to_f32()
+            rw32[i] = rad.to_f32()
             i += 1
         }
-        return max_w
+        return
     }
     let sf = size.to_f32()
-    let max_w = 0.5
     for i in 0..n {
         let t = i.to_f32() / sf
         let w = r.double() * sz_f / 16.0
         let wide = ((sin(PI * t) + 1.0f32).to_f64() * w + 1.0) / 2.0
-        if wide > max_w { max_w = wide }
         let d = t.to_f64()
-        bx[i] = from.0 + d * sx
-        by[i] = from.1 + d * sy
-        bz[i] = from.2 + d * sz
+        let (ox, oy, oz) = (d * sx, d * sy, d * sz)
+        bx[i] = from.0 + ox
+        by[i] = from.1 + oy
+        bz[i] = from.2 + oz
         bw[i] = wide
+        rx32[i] = ox.to_f32()
+        ry32[i] = oy.to_f32()
+        rz32[i] = oz.to_f32()
+        rw32[i] = wide.to_f32()
     }
-    max_w
 }
 
-/// Drops balls strictly inside another ball, returning a bitmask of surviving ball indices.
+/// Exact `f64` fallback for one 8-ball chunk in `prune_balls_33` when `|dw^2 - dist^2| <= 1e-4`.
+@cold @overflow(wrap)
+fn prune_chunk_exact(
+    i: u64,
+    j: u64,
+    chunk_alive: u32,
+    bx: [f64; 37],
+    by: [f64; 37],
+    bz: [f64; 37],
+    bw: [f64; 37]
+) -> (u32, u32) {
+    let (xi, yi, zi, wi) = (bx[i], by[i], bz[i], bw[i])
+    let (kill_j, kill_i): (u32, u32) = (0, 0)
+    let m = chunk_alive
+    while m != 0 {
+        let lane = m.trailing_zeros()
+        m &= m - 1
+        let k = j + lane.to_u64()
+        let (dx, dy, dz, dw) = (xi - bx[k], yi - by[k], zi - bz[k], wi - bw[k])
+        if dw * dw > (dx * dx + dy * dy) + dz * dz {
+            if dw > 0.0 { kill_j |= 1u32 << lane } else { kill_i |= 1u32 << lane }
+        }
+    }
+    (kill_j, kill_i)
+}
+
+/// Single-iteration `f32x8` pairwise pruning for `size <= 33`: since `|dw| < 2.0625 < 9 * 0.25`, only `j in i+1..=i+8` can interact.
 @inline(always) @overflow(wrap)
-fn prune_balls(
+fn prune_balls_33(
     n: u64,
-    from: (f64, f64, f64),
-    sx: f64, sy: f64, sz: f64,
-    max_w: f64,
-    bx: [f64],
-    by: [f64],
-    bz: [f64],
-    bw: [f64]
-) -> u64 requires bx.len() >= n + 4 && by.len() >= n + 4 && bz.len() >= n + 4 && bw.len() >= n + 4 {
-    let alive: u64 = if n >= 64 { std.u64.MAX } else { (1u64 << n) - 1 }
+    bx: [f64; 37],
+    by: [f64; 37],
+    bz: [f64; 37],
+    bw: [f64; 37],
+    rx32: [f32; 44],
+    ry32: [f32; 44],
+    rz32: [f32; 44],
+    rw32: [f32; 44]
+) -> u64 {
+    let alive: u64 = (1u64 << n) - 1
     if n <= 1 { return alive }
-    let seg_len = std.f64.sqrt(sx * sx + sy * sy + sz * sz)
-    let step_lo = seg_len / n.to_f64()
-    let use_win = step_lo > 0.05 && std.f64.abs(from.0) < 1.0e9 && std.f64.abs(from.2) < 1.0e9
-    let inv_step = if use_win { 1.0 / step_lo } else { 0.0 }
-    let zero4 = std.simd.f64x4.splat(0.0)
+    let zero8 = std.simd.f32x8.splat(0.0)
+    let eps8 = std.simd.f32x8.splat(1.0e-4)
     let i: u64 = 0
     while i + 1 < n {
         let rem = alive >> i
         if rem == 0 { break }
         i += rem.trailing_zeros()
         if i + 1 >= n { break }
-        let wi = bw[i]
-        let j_end: u64 = if use_win {
-            let mdw = std.f64.max(wi - 0.5, max_w - wi)
-            let dj = (((mdw + 0.05) * inv_step + 2.5) + FLOOR_MAGIC).to_bits() & 0xffff
-            std.num.min(n, i + dj)
-        } else {
-            n
-        }
-        let vxi = std.simd.f64x4.splat(bx[i])
-        let vyi = std.simd.f64x4.splat(by[i])
-        let vzi = std.simd.f64x4.splat(bz[i])
-        let vwi = std.simd.f64x4.splat(wi)
         let j = i + 1
-        while j < j_end {
-            let chunk_alive = ((alive >> j) & 15).to_u32()
-            if chunk_alive != 0 {
-                let dx = vxi - std.simd.f64x4.load_slice(bx, j)
-                let dy = vyi - std.simd.f64x4.load_slice(by, j)
-                let dz = vzi - std.simd.f64x4.load_slice(bz, j)
-                let dw = vwi - std.simd.f64x4.load_slice(bw, j)
-                let inside = (dw * dw) > ((dx * dx + dy * dy) + dz * dz)
-                let hit = std.simd.boolx4.bitmask(inside) & chunk_alive
-                if hit != 0 {
-                    let pos = std.simd.boolx4.bitmask(dw > zero4)
-                    let kill_j = hit & pos
-                    let kill_i = hit & ~pos
-                    if kill_i != 0 {
-                        let first = kill_i.trailing_zeros()
-                        let before = kill_j & ((1u32 << first) - 1)
-                        alive &= ~((before.to_u64() << j) | (1u64 << i))
-                        break
-                    }
-                    alive &= ~(kill_j.to_u64() << j)
-                }
+        let chunk_alive = ((alive >> j) & 255).to_u32()
+        if chunk_alive != 0 {
+            let dx = std.simd.f32x8.splat(rx32[i]) - std.simd.f32x8.load_slice(rx32, j)
+            let dy = std.simd.f32x8.splat(ry32[i]) - std.simd.f32x8.load_slice(ry32, j)
+            let dz = std.simd.f32x8.splat(rz32[i]) - std.simd.f32x8.load_slice(rz32, j)
+            let dw = std.simd.f32x8.splat(rw32[i]) - std.simd.f32x8.load_slice(rw32, j)
+            let lhs = dw * dw
+            let rhs = (dx * dx + dy * dy) + dz * dz
+            let ambig = std.simd.boolx8.bitmask(std.simd.f32x8.abs(lhs - rhs) <= eps8) & chunk_alive
+            let (kill_j, kill_i): (u32, u32) = if ambig == 0 {
+                let hit = std.simd.boolx8.bitmask(lhs > rhs) & chunk_alive
+                let pos = std.simd.boolx8.bitmask(dw > zero8)
+                (hit & pos, hit & ~pos)
+            } else {
+                prune_chunk_exact(i, j, chunk_alive, bx, by, bz, bw)
             }
-            j += 4
+            if kill_i != 0 {
+                let first = kill_i.trailing_zeros()
+                let before = kill_j & ((1u32 << first) - 1)
+                alive &= ~((before.to_u64() << j) | (1u64 << i))
+            } else {
+                alive &= ~(kill_j.to_u64() << j)
+            }
         }
         i += 1
     }
     alive
 }
 
+/// Exact division fallback for a single ball when any block falls within the `f32` boundary band.
+@cold @overflow(wrap)
+fn raster_ball_exact(
+    x: f64, y: f64, z: f64, w: f64,
+    ox: i64, oz: i64,
+    x0: i64, x1: i64, y0: i64, y1: i64, z0: i64, z1: i64,
+    vx_base: i64, vy_base: i64, vz_base: i64,
+    mut vein_mask: [u16; 128],
+    mut y_dirty: u32
+) {
+    for i in x0..=x1 {
+        let dx = ((i + ox).to_f64() + 0.5 - x) / w
+        let dx2 = dx * dx
+        if dx2 >= 1.0 { continue }
+        let bit = (1u32 << (i - vx_base).to_u32()).to_u16()
+        for h in y0..=y1 {
+            let dy = (h.to_f64() + 0.5 - y) / w
+            let dxy2 = dx2 + dy * dy
+            if dxy2 >= 1.0 { continue }
+            let ry = (h - vy_base).to_u64() & 7
+            let y_off = ry << 4
+            for j in z0..=z1 {
+                let dz = ((j + oz).to_f64() + 0.5 - z) / w
+                if dxy2 + dz * dz < 1.0 {
+                    vein_mask[y_off | ((j - vz_base).to_u64() & 15)] |= bit
+                    y_dirty |= 1u32 << ry.to_u32()
+                }
+            }
+        }
+    }
+}
+
 /// Applies the 3D `vein_mask` (`8` layers x `16` z-rows) to `blocks` and `changes` using 16-wide SIMD (no heightmap work).
-@inline(always) @overflow(wrap)
+@inline(never) @overflow(wrap)
 fn write_vein_8(
     state: u16,
     vx_base: i64,
@@ -504,26 +604,37 @@ fn write_vein_8(
             let m = vein_mask[row_off | rz].to_u32()
             let row_at = (y_base + (vz_base + rz.to_i64() + 16) * 48).to_u64()
             let here = std.simd.u16x16.load_slice(blocks, row_at)
-            let is_stone = (here == v_s0) | (here == v_s1) | (here == v_s2) | (here == v_s3)
+            let is_s0 = here == v_s0
+            let is_stone = is_s0 | (here == v_s1) | (here == v_s2) | (here == v_s3)
             let hit_bits = std.simd.boolx16.bitmask(is_stone) & m
             if hit_bits == 0 { continue }
             placed = true
             let chg_bits = if state_is_stone { hit_bits & std.simd.boolx16.bitmask(here != v_state) } else { hit_bits }
             if chg_bits == 0 { continue }
             let chg_mask = (std.simd.u16x16.splat(chg_bits.to_u16()) & BIT16) != zero16
-            std.simd.u16x16.select(chg_mask, v_state, here).store_slice(mut blocks, row_at)
-            let arr = here.to_array()
-            while chg_bits != 0 {
-                let b = chg_bits.trailing_zeros().to_u64()
-                chg_bits &= chg_bits - 1
-                changes.push(((row_at + b).to_u32(), arr[b]))
+            let stone_bits = std.simd.boolx16.bitmask(is_s0)
+            if (chg_bits & ~stone_bits) == 0 {
+                std.simd.u16x16.select(chg_mask, v_state, here).store_slice(mut blocks, row_at)
+                while chg_bits != 0 {
+                    let b = chg_bits.trailing_zeros().to_u64()
+                    chg_bits &= chg_bits - 1
+                    changes.push(((row_at + b).to_u32(), STONES[0]))
+                }
+            } else {
+                let c = chg_bits
+                while c != 0 {
+                    let b = c.trailing_zeros().to_u64()
+                    c &= c - 1
+                    changes.push(((row_at + b).to_u32(), blocks[row_at + b]))
+                }
+                std.simd.u16x16.select(chg_mask, v_state, here).store_slice(mut blocks, row_at)
             }
         }
     }
     placed
 }
 
-/// Fast path for all standard veins (`size <= 33`): small stack frame, single-pass rasterization into `8 x 16 x 16` bitmask.
+/// Fast path for all standard veins (`size <= 33`): `f32x8` single-step pruning and Ziv-guarded `f32x8` rasterization.
 @inline(never) @overflow(wrap)
 fn vein_le33(
     state: u16,
@@ -542,116 +653,148 @@ fn vein_le33(
     let by: [f64; 37] = [0.0; 37]
     let bz: [f64; 37] = [0.0; 37]
     let bw: [f64; 37] = [0.0; 37]
-    let max_w = gen_balls(size, from, to, mut r, mut bx, mut by, mut bz, mut bw)
-    let alive = prune_balls(n, from, to.0 - from.0, to.1 - from.1, to.2 - from.2, max_w, bx, by, bz, bw)
+    let rx32: [f32; 44] = [0.0; 44]
+    let ry32: [f32; 44] = [0.0; 44]
+    let rz32: [f32; 44] = [0.0; 44]
+    let rw32: [f32; 44] = [0.0; 44]
+    gen_balls_33(size, from, to, mut r, mut bx, mut by, mut bz, mut bw, mut rx32, mut ry32, mut rz32, mut rw32)
+    let alive = prune_balls_33(n, bx, by, bz, bw, rx32, ry32, rz32, rw32)
+
     let (ox, oz) = (s.cx * 16, s.cz * 16)
+    let lx_f = (low.0 + ox).to_f64()
+    let ly_f = low.1.to_f64()
+    let lz_f = (low.2 + oz).to_f64()
     let vx_base = cx_blk - 7
     let vz_base = cz_blk - 7
     let vy_base = std.num.max(cy_blk - 5, 0)
 
     let vein_mask: [u16; 128] = [0; 128]
     let y_dirty: u32 = 0
-    let iota4 = std.simd.f64x4.from_array([0.0, 1.0, 2.0, 3.0])
-    let one4 = std.simd.f64x4.splat(1.0)
     let rem = alive
     while rem != 0 {
         let k = rem.trailing_zeros()
         rem &= rem - 1
         let (x, y, z, w) = (bx[k], by[k], bz[k], bw[k])
-        let y0 = std.num.max(fast_floor(y - w), low.1)
-        let y1 = std.num.max(fast_floor(y + w), y0)
-        if y0 < 0 { y0 = 0 }
-        if y1 > 255 { y1 = 255 }
-        if y0 > y1 { continue }
-        if y0.to_f64() + 0.5 - y <= -w { y0 += 1 }
-        if y1.to_f64() + 0.5 - y >= w { y1 -= 1 }
-        if y0 > y1 { continue }
-        let x0 = std.num.max(fast_floor(x - w) - ox, low.0)
-        let x1 = std.num.max(fast_floor(x + w) - ox, x0)
-        if (x0 + ox).to_f64() + 0.5 - x <= -w { x0 += 1 }
-        if (x1 + ox).to_f64() + 0.5 - x >= w { x1 -= 1 }
-        if x0 > x1 { continue }
-        let z0 = std.num.max(fast_floor(z - w) - oz, low.2)
-        let z1 = std.num.max(fast_floor(z + w) - oz, z0)
-        if (z0 + oz).to_f64() + 0.5 - z <= -w { z0 += 1 }
-        if (z1 + oz).to_f64() + 0.5 - z >= w { z1 -= 1 }
-        if z0 > z1 { continue }
+        let fy0 = std.f64.floor(y - w)
+        if fy0 < ly_f { fy0 = ly_f }
+        let fy1 = std.f64.floor(y + w)
+        if fy1 < fy0 { fy1 = fy0 }
+        if fy0 < 0.0 { fy0 = 0.0 }
+        if fy1 > 255.0 { fy1 = 255.0 }
+        if fy0 > fy1 { continue }
+        fy0 += if (fy0 + 0.5) - y <= -w { 1.0 } else { 0.0 }
+        fy1 -= if (fy1 + 0.5) - y >= w { 1.0 } else { 0.0 }
+        if fy0 > fy1 { continue }
 
-        let nx = (x1 - x0 + 1).to_u64()
-        let ny = (y1 - y0 + 1).to_u64()
-        let nz = (z1 - z0 + 1).to_u64()
+        let fx0 = std.f64.floor(x - w)
+        if fx0 < lx_f { fx0 = lx_f }
+        let fx1 = std.f64.floor(x + w)
+        if fx1 < fx0 { fx1 = fx0 }
+        fx0 += if (fx0 + 0.5) - x <= -w { 1.0 } else { 0.0 }
+        fx1 -= if (fx1 + 0.5) - x >= w { 1.0 } else { 0.0 }
+        if fx0 > fx1 { continue }
+
+        let fz0 = std.f64.floor(z - w)
+        if fz0 < lz_f { fz0 = lz_f }
+        let fz1 = std.f64.floor(z + w)
+        if fz1 < fz0 { fz1 = fz0 }
+        fz0 += if (fz0 + 0.5) - z <= -w { 1.0 } else { 0.0 }
+        fz1 -= if (fz1 + 0.5) - z >= w { 1.0 } else { 0.0 }
+        if fz0 > fz1 { continue }
+
+        let x0 = (fx0 + FLOOR_MAGIC).to_bits().to_u32().to_i32().to_i64() - ox
+        let y0 = (fy0 + FLOOR_MAGIC).to_bits().to_u32().to_i32().to_i64()
+        let z0 = (fz0 + FLOOR_MAGIC).to_bits().to_u32().to_i32().to_i64() - oz
+        let nx = ((fx1 - fx0 + 1.0) + FLOOR_MAGIC).to_bits() & 7
+        let ny = ((fy1 - fy0 + 1.0) + FLOOR_MAGIC).to_bits() & 7
+        let nz = ((fz1 - fz0 + 1.0) + FLOOR_MAGIC).to_bits() & 7
         let x_shift = (x0 - vx_base).to_u32()
         let ry0 = (y0 - vy_base).to_u64()
         let rz0 = (z0 - vz_base).to_u64()
-        if nx == 1 && ny == 1 && nz == 1 {
-            let dx = ((x0 + ox).to_f64() + 0.5 - x) / w
-            let dy = (y0.to_f64() + 0.5 - y) / w
-            let dz = ((z0 + oz).to_f64() + 0.5 - z) / w
-            if (dx * dx + dy * dy) + dz * dz < 1.0 {
-                vein_mask[((ry0 & 7) << 4) | (rz0 & 15)] |= (1u32 << x_shift).to_u16()
-                y_dirty |= 1u32 << (ry0 & 7).to_u32()
-            }
-            continue
-        }
-        let vw = std.simd.f64x4.splat(w)
-        let vdx0 = ((std.simd.f64x4.splat((x0 + ox).to_f64() + 0.5) + iota4) - std.simd.f64x4.splat(x)) / vw
-        if nx <= 4 && ny <= 4 && nz <= 4 {
-            let vdx2 = vdx0 * vdx0 + std.simd.f64x4.load_slice(LANE_PAD, nx << 2)
-            let vdy = ((std.simd.f64x4.splat(y0.to_f64() + 0.5) + iota4) - std.simd.f64x4.splat(y)) / vw
-            let dy_a = (vdy * vdy).to_array()
-            let vdz = ((std.simd.f64x4.splat((z0 + oz).to_f64() + 0.5) + iota4) - std.simd.f64x4.splat(z)) / vw
-            let dz_a = (vdz * vdz).to_array()
-            for iy in 0..ny {
-                let vxy = vdx2 + std.simd.f64x4.splat(dy_a[iy])
-                if !std.simd.boolx4.any(vxy < one4) { continue }
-                let ry = (ry0 + iy) & 7
-                let y_off = ry << 4
-                let any_m: u32 = 0
-                for iz in 0..nz {
-                    let m = std.simd.boolx4.bitmask((vxy + std.simd.f64x4.splat(dz_a[iz])) < one4)
-                    any_m |= m
-                    vein_mask[y_off | ((rz0 + iz) & 15)] |= (m << x_shift).to_u16()
+
+        let rx0 = ((fx0 + 0.5) - x).to_f32()
+        let ry0_f = ((fy0 + 0.5) - y).to_f32()
+        let rz0_f = ((fz0 + 0.5) - z).to_f32()
+        let wf = w.to_f32()
+        let w2 = wf * wf
+        let eps = w2 * 1.0e-4f32 + 2.0e-5f32
+        let w2_lo = std.simd.f32x8.splat(w2 - eps)
+        let w2_hi = std.simd.f32x8.splat(w2 + eps)
+        let vry = std.simd.f32x8.splat(ry0_f) + IOTA8_F32
+        let ry_a = (vry * vry).to_array()
+        let vrz = std.simd.f32x8.splat(rz0_f) + IOTA8_F32
+        let rz_a = (vrz * vrz).to_array()
+        let ambig_v = std.simd.boolx8.splat(false)
+
+        if nx <= 4 && nz <= 4 {
+            let vrx = std.simd.f32x8.splat(rx0) + IOTA4_DUP_F32
+            let vrx2 = vrx * vrx + std.simd.f32x8.load_slice(PAD4_DUP_F32, nx << 3)
+            let rz0v = rz_a[0]
+            let rz1v = if nz > 1 { rz_a[1] } else { 100.0f32 }
+            let vrz01 = std.simd.f32x8.from_array([rz0v, rz0v, rz0v, rz0v, rz1v, rz1v, rz1v, rz1v])
+            if nz <= 2 {
+                for iy in 0..ny {
+                    let ry = (ry0 + iy) & 7
+                    let y_off = ry << 4
+                    let d01 = (vrx2 + std.simd.f32x8.splat(ry_a[iy & 7])) + vrz01
+                    let c_lo = d01 < w2_lo
+                    let c_hi = d01 < w2_hi
+                    ambig_v = ambig_v | (c_lo != c_hi)
+                    let m01 = std.simd.boolx8.bitmask(c_lo)
+                    if m01 != 0 {
+                        vein_mask[y_off | (rz0 & 15)] |= ((m01 & 15) << x_shift).to_u16()
+                        vein_mask[y_off | ((rz0 + 1) & 15)] |= ((m01 >> 4) << x_shift).to_u16()
+                        y_dirty |= 1u32 << ry.to_u32()
+                    }
                 }
-                if any_m != 0 { y_dirty |= 1u32 << ry.to_u32() }
+            } else {
+                let rz2v = rz_a[2]
+                let rz3v = if nz > 3 { rz_a[3] } else { 100.0f32 }
+                let vrz23 = std.simd.f32x8.from_array([rz2v, rz2v, rz2v, rz2v, rz3v, rz3v, rz3v, rz3v])
+                for iy in 0..ny {
+                    let ry = (ry0 + iy) & 7
+                    let y_off = ry << 4
+                    let vxy = vrx2 + std.simd.f32x8.splat(ry_a[iy & 7])
+                    let d01 = vxy + vrz01
+                    let c01_lo = d01 < w2_lo
+                    let c01_hi = d01 < w2_hi
+                    let d23 = vxy + vrz23
+                    let c23_lo = d23 < w2_lo
+                    let c23_hi = d23 < w2_hi
+                    ambig_v = ambig_v | (c01_lo != c01_hi) | (c23_lo != c23_hi)
+                    let m01 = std.simd.boolx8.bitmask(c01_lo)
+                    let m23 = std.simd.boolx8.bitmask(c23_lo)
+                    if (m01 | m23) != 0 {
+                        vein_mask[y_off | (rz0 & 15)] |= ((m01 & 15) << x_shift).to_u16()
+                        vein_mask[y_off | ((rz0 + 1) & 15)] |= ((m01 >> 4) << x_shift).to_u16()
+                        vein_mask[y_off | ((rz0 + 2) & 15)] |= ((m23 & 15) << x_shift).to_u16()
+                        vein_mask[y_off | ((rz0 + 3) & 15)] |= ((m23 >> 4) << x_shift).to_u16()
+                        y_dirty |= 1u32 << ry.to_u32()
+                    }
+                }
             }
         } else {
-            let vdx2_0 = vdx0 * vdx0 + std.simd.f64x4.load_slice(LANE_PAD, std.num.min(nx, 4) << 2)
-            let vdx2_1 = if nx > 4 {
-                let vdx1 = ((std.simd.f64x4.splat((x0 + 4 + ox).to_f64() + 0.5) + iota4) - std.simd.f64x4.splat(x)) / vw
-                vdx1 * vdx1 + std.simd.f64x4.load_slice(LANE_PAD, (nx - 4) << 2)
-            } else {
-                std.simd.f64x4.splat(2.0)
-            }
-            let dy2: [f64; 8] = [2.0; 8]
-            let vdy0 = ((std.simd.f64x4.splat(y0.to_f64() + 0.5) + iota4) - std.simd.f64x4.splat(y)) / vw
-            (vdy0 * vdy0).store_slice(mut dy2, 0)
-            if ny > 4 {
-                let vdy1 = ((std.simd.f64x4.splat((y0 + 4).to_f64() + 0.5) + iota4) - std.simd.f64x4.splat(y)) / vw
-                (vdy1 * vdy1).store_slice(mut dy2, 4)
-            }
-            let dz2: [f64; 8] = [2.0; 8]
-            let vdz0 = ((std.simd.f64x4.splat((z0 + oz).to_f64() + 0.5) + iota4) - std.simd.f64x4.splat(z)) / vw
-            (vdz0 * vdz0).store_slice(mut dz2, 0)
-            if nz > 4 {
-                let vdz1 = ((std.simd.f64x4.splat((z0 + 4 + oz).to_f64() + 0.5) + iota4) - std.simd.f64x4.splat(z)) / vw
-                (vdz1 * vdz1).store_slice(mut dz2, 4)
-            }
+            let vrx = std.simd.f32x8.splat(rx0) + IOTA8_F32
+            let vrx2 = vrx * vrx + std.simd.f32x8.load_slice(PAD8_F32, nx << 3)
             for iy in 0..ny {
-                let vdy_s = std.simd.f64x4.splat(dy2[iy])
-                let vxy0 = vdx2_0 + vdy_s
-                let vxy1 = vdx2_1 + vdy_s
-                if !std.simd.boolx4.any((vxy0 < one4) | (vxy1 < one4)) { continue }
+                let vxy = vrx2 + std.simd.f32x8.splat(ry_a[iy & 7])
                 let ry = (ry0 + iy) & 7
                 let y_off = ry << 4
                 let any_m: u32 = 0
                 for iz in 0..nz {
-                    let vdz_s = std.simd.f64x4.splat(dz2[iz])
-                    let m = std.simd.boolx4.bitmask((vxy0 + vdz_s) < one4) | (std.simd.boolx4.bitmask((vxy1 + vdz_s) < one4) << 4)
+                    let d = vxy + std.simd.f32x8.splat(rz_a[iz & 7])
+                    let c_lo = d < w2_lo
+                    let c_hi = d < w2_hi
+                    ambig_v = ambig_v | (c_lo != c_hi)
+                    let m = std.simd.boolx8.bitmask(c_lo)
                     any_m |= m
                     vein_mask[y_off | ((rz0 + iz) & 15)] |= (m << x_shift).to_u16()
                 }
                 if any_m != 0 { y_dirty |= 1u32 << ry.to_u32() }
             }
+        }
+        if ambig_v.any() {
+            raster_ball_exact(x, y, z, w, ox, oz, x0, x0 + nx.to_i64() - 1, y0, y0 + ny.to_i64() - 1, z0, z0 + nz.to_i64() - 1, vx_base, vy_base, vz_base, mut vein_mask, mut y_dirty)
         }
     }
     if y_dirty == 0 { return false }
@@ -680,7 +823,7 @@ fn vein_le33(
     placed
 }
 
-/// Fallback path for non-standard veins (`size > 33` or coordinates outside the middle chunk).
+/// Fallback path for non-standard veins (`size > 33` or extreme coordinates).
 @cold @overflow(wrap)
 fn vein_large(state: u16, size: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, from: (f64, f64, f64), to: (f64, f64, f64), low: (i64, i64, i64), room: (i64, i64)) -> bool {
     let n = size.to_u64()
@@ -688,8 +831,31 @@ fn vein_large(state: u16, size: i32, mut s: bloodseed.scene.Scene, mut r: bloods
     let by: [f64; 68] = [0.0; 68]
     let bz: [f64; 68] = [0.0; 68]
     let bw: [f64; 68] = [0.0; 68]
-    let max_w = gen_balls(size, from, to, mut r, mut bx, mut by, mut bz, mut bw)
-    let alive = prune_balls(n, from, to.0 - from.0, to.1 - from.1, to.2 - from.2, max_w, bx, by, bz, bw)
+    let sf = size.to_f32()
+    let sz_f = size.to_f64()
+    let (sx, sy, sz) = (to.0 - from.0, to.1 - from.1, to.2 - from.2)
+    for i in 0..n {
+        let t = i.to_f32() / sf
+        let w = r.double() * sz_f / 16.0
+        let wide = ((sin(PI * t) + 1.0f32).to_f64() * w + 1.0) / 2.0
+        let d = t.to_f64()
+        bx[i] = from.0 + d * sx
+        by[i] = from.1 + d * sy
+        bz[i] = from.2 + d * sz
+        bw[i] = wide
+    }
+    let alive: u64 = if n >= 64 { std.u64.MAX } else { (1u64 << n) - 1 }
+    if n > 1 {
+        for i in 0..n - 1 {
+            if (alive >> i) & 1 == 0 { continue }
+            for j in i + 1..n {
+                if (alive >> j) & 1 == 0 { continue }
+                let (dx, dy, dz, dw) = (bx[i] - bx[j], by[i] - by[j], bz[i] - bz[j], bw[i] - bw[j])
+                if dw * dw <= (dx * dx + dy * dy) + dz * dz { continue }
+                if dw > 0.0 { alive &= ~(1u64 << j) } else { alive &= ~(1u64 << i); break }
+            }
+        }
+    }
     let (ox, oz) = (s.cx * 16, s.cz * 16)
     let placed = false
     let seen: [u64; 256] = [0; 256]
@@ -804,14 +970,14 @@ fn round_simd(
             placed = true
             let chg_bits = hit_bits & std.simd.boolx16.bitmask(here != v_state)
             if chg_bits == 0 { continue }
+            let c = chg_bits
+            while c != 0 {
+                let b = c.trailing_zeros().to_u64()
+                c &= c - 1
+                changes.push(((row_at + b).to_u32(), blocks[row_at + b]))
+            }
             let chg_mask = (std.simd.u16x16.splat(chg_bits.to_u16()) & BIT16) != zero16
             std.simd.u16x16.select(chg_mask, v_state, here).store_slice(mut blocks, row_at)
-            let arr = here.to_array()
-            while chg_bits != 0 {
-                let b = chg_bits.trailing_zeros().to_u64()
-                chg_bits &= chg_bits - 1
-                changes.push(((row_at + b).to_u32(), arr[b]))
-            }
         }
     }
     placed

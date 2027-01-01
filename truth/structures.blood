@@ -58,10 +58,28 @@ fn rare(path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.Io
     missing + more
 }
 
-/// structures FILE: compares where structures start with Mojang's own code. `structures rare FILE` does it for `Structures.java rare`. Exit code 1 if anything differs.
+/// Prints `n` starts of each kind, each in another world, some near the origin and some far away.
+fn find(n: u64, seed: u64) needs { std.sys.Stdio } fails { std.sys.IoError, bloodseed.version.UnknownLayer } {
+    let r = bloodseed.java_random.Random.new(seed)
+    for kind in bloodseed.places.KINDS { for k in 0..n {
+        let p = bloodseed.places.Places.new(r.long())?
+        let far: i32 = [300i32, 4000, 1800000][k % 3]
+        let tries: u64 = 0
+        loop {
+            // Some worlds have no snow or jungle near the origin.
+            tries += 1
+            if tries % 20000 == 0 { p = bloodseed.places.Places.new(r.long())? }
+            let (x, z) = kind.candidate(p.seed, r.below(2 * far).to_i64() - far.to_i64(), r.below(2 * far).to_i64() - far.to_i64())
+            if kind == .Stronghold { let s = p.all_strongholds()[r.below(128).to_u64()]; x = s.0; z = s.1 }
+            if p.starts(kind, x, z) { std.sys.Stdio.write_out("${p.seed.to_i64()} $x $z ${kind.name()}\n")?; break }
+        }
+    } }
+}
+
+/// structures FILE: compares where structures start with Mojang's own code. `structures rare FILE` does it for `Structures.java rare`. `structures find COUNT SEED` lists starts of every kind. Exit code 1 if anything differs.
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let a = std.os.args()
-        try { if (if a[0] == "rare" { rare(a[1])? } else { compare(a[0])? }) > 0 { 1 } else { 0 } } catch { _ => { std.sys.Stdio.eprintln("cannot read ${a[0]}"); 2 } }
+        try { if a[0] == "find" { find(std.num.parse_u64(a[1])?, std.num.parse_u64(a[2])?)?; 0 } else if (if a[0] == "rare" { rare(a[1])? } else { compare(a[0])? }) > 0 { 1 } else { 0 } } catch { _ => { std.sys.Stdio.eprintln("cannot read ${a[0]}"); 2 } }
     }
 }

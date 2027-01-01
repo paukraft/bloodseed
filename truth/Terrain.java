@@ -127,6 +127,9 @@ public class Terrain {
         unsafe.putObject(o, unsafe.objectFieldOffset(field(owner, name)), value);
     }
 
+    /** Tells the game which structures are near. None if this is not set. */
+    Object starts;
+
     /** The blocks of a chunk after each stage, 256 layers from the bottom, each row by row from north to south. */
     String[][] chunk(int cx, int cz) throws Exception { return chunk(cx, cz, null); }
 
@@ -145,7 +148,7 @@ public class Terrain {
             if (type(C + "ChunkAccess").isAssignableFrom(m.getReturnType())) return chunk;
             throw new UnsupportedOperationException(m.toString());
         });
-        Object structures = make(L + "StructureFeatureManager", new Class<?>[] { type(L + "LevelAccessor"), type(G + "WorldGenSettings") }, level, null);
+        Object structures = starts != null ? starts : make(L + "StructureFeatureManager", new Class<?>[] { type(L + "LevelAccessor"), type(G + "WorldGenSettings") }, level, null);
         String[][] out = new String[STAGES.length][];
         long t2 = System.nanoTime();
         fill.invoke(generator, level, structures, chunk);

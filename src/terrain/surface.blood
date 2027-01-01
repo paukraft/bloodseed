@@ -21,11 +21,15 @@ const GX256: [f64; 256] = make_gx256()
 const GY256: [f64; 256] = make_gy256()
 
 /// Per-biome property flags:
-/// bit 0 = extra RNG, bit 1 = needs full `Chunk.top`, bit 2 = non-Default,
+/// bit 0 = extra RNG, bit 2 = non-Default,
 /// bit 3 = noise-dependent plain variant, bit 4 = Swamp, bit 5 = FrozenOcean/Badlands.
 const BIOME_FLAGS: [u8; 256] = make_biome_flags()
+const BIOME_TOP: [u8; 256] = make_biome_top()
+const BIOME_UNDER: [u8; 256] = make_biome_under()
+const BIOME_UW: [u8; 256] = make_biome_uw()
+const BIOME_IW: [u8; 256] = make_biome_iw()
+const BIOME_PACK: [u32; 256] = make_biome_pack()
 const FLAG_EXTRA_RNG: u8 = 1
-const FLAG_NEED_TOP: u8 = 2
 const FLAG_NON_DEFAULT: u8 = 4
 const FLAG_PLAIN_VAR: u8 = 8
 const FLAG_SWAMP: u8 = 16
@@ -35,11 +39,17 @@ const FLAG_SPECIAL: u8 = 32
 const EXPAND_BIT_MASK: simd<u8, 64> = make_expand_bit_mask()
 const EXPAND_BYTE_IDX: simd<u8, 64> = make_expand_byte_idx()
 
-/// Precomputed LCG jump multipliers and addends for 8-lane `r.double()` generation (steps 0, 2, ..., 14).
+/// Precomputed LCG jump constants for 2-step, 3-step and 8-lane SIMD generation.
+const STEP2: (u64, u64) = lcg_jump(2)
+const STEP3: (u64, u64) = lcg_jump(3)
 const DBL_MUL: [u64; 8] = make_jump_muls(2)
 const DBL_ADD: [u64; 8] = make_jump_adds(2)
 const DBL_STEP16: (u64, u64) = lcg_jump(16)
 const DBL_STEP512: (u64, u64) = lcg_jump(512)
+const SAND3_MUL: [u64; 8] = make_jump_muls(3)
+const SAND3_ADD: [u64; 8] = make_jump_adds(3)
+const SAND3_STEP24: (u64, u64) = lcg_jump(24)
+const SAND3_STEP768: (u64, u64) = lcg_jump(768)
 
 /// Precomputed LCG jump multipliers and addends for 8-lane bedrock generation (steps 0, 5, ..., 35).
 const BED_MUL: [u64; 8] = make_jump_muls(5)
@@ -64,12 +74,47 @@ fn make_biome_flags() -> [u8; 256] {
         let c = bloodseed.climate.OF[i]
         let f: u8 = 0
         if c.builder == .FrozenOcean || c.under == bloodseed.blocks.SAND || c.under == bloodseed.blocks.RED_SAND { f |= FLAG_EXTRA_RNG }
-        if c.builder is .FrozenOcean | .ErodedBadlands { f |= FLAG_NEED_TOP }
         if c.builder != .Default { f |= FLAG_NON_DEFAULT }
         if c.builder is .Mountain | .GravellyMountain | .ShatteredSavanna | .GiantTreeTaiga { f |= FLAG_PLAIN_VAR }
         if c.builder == .Swamp { f |= FLAG_SWAMP }
         if c.builder is .FrozenOcean | .Badlands | .WoodedBadlands | .ErodedBadlands { f |= FLAG_SPECIAL }
         out[i] = f
+    }
+    out
+}
+
+fn make_biome_top() -> [u8; 256] {
+    let out: [u8; 256] = [0; 256]
+    for i in 0..256u64 { out[i] = bloodseed.climate.OF[i].top }
+    out
+}
+
+fn make_biome_under() -> [u8; 256] {
+    let out: [u8; 256] = [0; 256]
+    for i in 0..256u64 { out[i] = bloodseed.climate.OF[i].under }
+    out
+}
+
+fn make_biome_uw() -> [u8; 256] {
+    let out: [u8; 256] = [0; 256]
+    for i in 0..256u64 { out[i] = bloodseed.climate.OF[i].underwater }
+    out
+}
+
+fn make_biome_iw() -> [u8; 256] {
+    let out: [u8; 256] = [0; 256]
+    for i in 0..256u64 {
+        out[i] = if bloodseed.climate.OF[i].temperature < 0.15 { bloodseed.blocks.ICE } else { bloodseed.blocks.WATER }
+    }
+    out
+}
+
+fn make_biome_pack() -> [u32; 256] {
+    let out: [u32; 256] = [0; 256]
+    for i in 0..256u64 {
+        let c = bloodseed.climate.OF[i]
+        let iw: u32 = if c.temperature < 0.15 { bloodseed.blocks.ICE.to_u32() } else { bloodseed.blocks.WATER.to_u32() }
+        out[i] = c.top.to_u32() | (c.under.to_u32() << 8) | (c.underwater.to_u32() << 16) | (iw << 24)
     }
     out
 }
@@ -578,38 +623,40 @@ pub fn fill_surface_noise(noise: bloodseed.noise.Octaves, cx: i64, cz: i64, mut 
     }
 }
 
-/// Cold fallback to find which columns have AIR below `first_stone` when non-stone blocks exist below stone.
+/// Cold fallback to find which columns have AIR below `first_stone` and the lowest air `y`.
 @cold @overflow(wrap)
 fn scan_air_below(
     blocks: [u8],
     fs0: simd<u8, 64>, fs1: simd<u8, 64>, fs2: simd<u8, 64>, fs3: simd<u8, 64>,
     seen0: simd<u8, 64>, seen1: simd<u8, 64>, seen2: simd<u8, 64>, seen3: simd<u8, 64>,
     top_y: u64
-) -> [u64; 4] requires blocks.len() >= 65536 {
+) -> ([u64; 4], u64) requires blocks.len() >= 65536 {
     let zero = std.simd.u8x64.splat(0)
     let ff = std.simd.u8x64.splat(255)
     let (a0, a1, a2, a3) = (zero, zero, zero, zero)
+    let min_air_y: u64 = 256
     let y = if top_y > 0 { top_y - 1 } else { 0 }
     while y > 0 {
         y -= 1
         let base = y << 8
         let vy = std.simd.u8x64.splat(y.to_u8())
-        let v0 = std.simd.u8x64.load_slice(blocks, base)
-        a0 = std.simd.u8x64.select((vy < fs0) & (v0 == zero), ff, a0)
-        let v1 = std.simd.u8x64.load_slice(blocks, base + 64)
-        a1 = std.simd.u8x64.select((vy < fs1) & (v1 == zero), ff, a1)
-        let v2 = std.simd.u8x64.load_slice(blocks, base + 128)
-        a2 = std.simd.u8x64.select((vy < fs2) & (v2 == zero), ff, a2)
-        let v3 = std.simd.u8x64.load_slice(blocks, base + 192)
-        a3 = std.simd.u8x64.select((vy < fs3) & (v3 == zero), ff, a3)
+        let h0 = (vy < fs0) & (std.simd.u8x64.load_slice(blocks, base) == zero)
+        a0 = std.simd.u8x64.select(h0, ff, a0)
+        let h1 = (vy < fs1) & (std.simd.u8x64.load_slice(blocks, base + 64) == zero)
+        a1 = std.simd.u8x64.select(h1, ff, a1)
+        let h2 = (vy < fs2) & (std.simd.u8x64.load_slice(blocks, base + 128) == zero)
+        a2 = std.simd.u8x64.select(h2, ff, a2)
+        let h3 = (vy < fs3) & (std.simd.u8x64.load_slice(blocks, base + 192) == zero)
+        a3 = std.simd.u8x64.select(h3, ff, a3)
+        if ((h0 | h1) | (h2 | h3)).bitmask() != 0 { min_air_y = y }
     }
-    [((a0 & seen0) != zero).bitmask(), ((a1 & seen1) != zero).bitmask(),
-     ((a2 & seen2) != zero).bitmask(), ((a3 & seen3) != zero).bitmask()]
+    ([((a0 & seen0) != zero).bitmask(), ((a1 & seen1) != zero).bitmask(),
+      ((a2 & seen2) != zero).bitmask(), ((a3 & seen3) != zero).bitmask()], min_air_y)
 }
 
-/// Core single-pass AVX-512 scan returning `(no_stone, overhang, non_stone_below, top_y)`.
+/// Core single-pass AVX-512 scan returning `(no_stone, overhang, non_stone_below, top_y, min_air_y)`.
 @overflow(wrap)
-fn scan_chunk_stone_core(blocks: [u8], mut first_stone: [u8; 256]) -> ([u64; 4], [u64; 4], [u64; 4], u64) requires blocks.len() >= 65536 {
+fn scan_chunk_stone_core(blocks: [u8], mut first_stone: [u8; 256]) -> ([u64; 4], [u64; 4], [u64; 4], u64, u64) requires blocks.len() >= 65536 {
     let zero = std.simd.u8x64.splat(0)
     let ff = std.simd.u8x64.splat(255)
     let stone_v = std.simd.u8x64.splat(bloodseed.blocks.STONE)
@@ -627,7 +674,7 @@ fn scan_chunk_stone_core(blocks: [u8], mut first_stone: [u8; 256]) -> ([u64; 4],
             break
         }
     }
-    if top_y == 0 { return ([std.u64.MAX; 4], [0; 4], [0; 4], 0) }
+    if top_y == 0 { return ([std.u64.MAX; 4], [0; 4], [0; 4], 0, 256) }
     let (fs0, fs1, fs2, fs3) = (zero, zero, zero, zero)
     let (seen0, seen1, seen2, seen3) = (zero, zero, zero, zero)
     let (d0, d1, d2, d3) = (zero, zero, zero, zero)
@@ -676,102 +723,87 @@ fn scan_chunk_stone_core(blocks: [u8], mut first_stone: [u8; 256]) -> ([u64; 4],
     let no_stone = [(seen0 == zero).bitmask(), (seen1 == zero).bitmask(),
                     (seen2 == zero).bitmask(), (seen3 == zero).bitmask()]
     if (((d0 | d1) | (d2 | d3)) != zero).bitmask() == 0 {
-        return (no_stone, [0; 4], [0; 4], top_y)
+        return (no_stone, [0; 4], [0; 4], top_y, 256)
     }
     let nst = [(d0 != zero).bitmask(), (d1 != zero).bitmask(),
                (d2 != zero).bitmask(), (d3 != zero).bitmask()]
-    let ov = scan_air_below(blocks, fs0, fs1, fs2, fs3, seen0, seen1, seen2, seen3, top_y)
-    (no_stone, ov, nst, top_y)
+    let (ov, min_air_y) = scan_air_below(blocks, fs0, fs1, fs2, fs3, seen0, seen1, seen2, seen3, top_y)
+    (no_stone, ov, nst, top_y, min_air_y)
 }
 
 /// Finds `first_stone`, `no_stone`, `overhang` (air below stone) and `non_stone` (any non-stone below stone).
 @overflow(wrap)
 pub fn scan_chunk_stone(blocks: [u8], mut first_stone: [u8; 256]) -> ([u64; 4], [u64; 4], [u64; 4]) requires blocks.len() >= 65536 {
-    let (ns, ov, nst, _) = scan_chunk_stone_core(blocks, mut first_stone)
+    let (ns, ov, nst, _, _) = scan_chunk_stone_core(blocks, mut first_stone)
     (ns, ov, nst)
 }
 
-/// Finds `tops`, `first_stone`, `no_stone` and `overhang` when Swamp, FrozenOcean or ErodedBadlands is present.
-@cold @overflow(wrap)
-fn scan_chunk_full(blocks: [u8], mut tops: [u16; 256], mut first_stone: [u8; 256]) -> ([u64; 4], [u64; 4]) requires blocks.len() >= 65536 {
-    let need_top: [u64; 4] = [std.u64.MAX; 4]
-    let need_stone: [u64; 4] = [std.u64.MAX; 4]
-    let ov: [u64; 4] = [0; 4]
-    let zero = std.simd.u8x64.splat(0)
-    let stone_v = std.simd.u8x64.splat(bloodseed.blocks.STONE)
-    let y: u64 = 256
-    let top_y: u64 = 0
+/// Finds the height of the highest non-air block in column `at`, searching down from `top_y`.
+@inline(always) @overflow(wrap)
+fn col_top_from(blocks: [u8], at: u64, top_y: u64) -> u64 requires at < 256 && blocks.len() >= 65536 {
+    let y = top_y
     while y > 0 {
         y -= 1
-        let base = y << 8
-        let v0 = std.simd.u8x64.load_slice(blocks, base)
-        let v1 = std.simd.u8x64.load_slice(blocks, base + 64)
-        let v2 = std.simd.u8x64.load_slice(blocks, base + 128)
-        let v3 = std.simd.u8x64.load_slice(blocks, base + 192)
-        if (((v0 | v1) | (v2 | v3)) != zero).bitmask() != 0 {
-            top_y = y + 1
-            break
+        if blocks[(y << 8) | at] != bloodseed.blocks.AIR { return y + 1 }
+    }
+    0
+}
+
+/// Computes all 256 `thickness` and sandstone lengths in 8-lane AVX-512 when every column is
+/// guaranteed to draw `r.double()` + `r.below(4)` (3 LCG steps per column). Advances `r` by 768 steps.
+@inline(never) @overflow(wrap)
+fn fill_256_sand3(
+    base_t: [f64; 256], first_stone: [u8; 256],
+    mut r: bloodseed.java_random.Random,
+    mut thick_at: [u8; 256], mut ss_len_at: [u8; 256]
+) {
+    let va = std.simd.u64x8.splat(LCG_A)
+    let vc = std.simd.u64x8.splat(LCG_C)
+    let vmask = std.simd.u64x8.splat(LCG_MASK)
+    let vm24 = std.simd.u64x8.splat(SAND3_STEP24.0)
+    let va24 = std.simd.u64x8.splat(SAND3_STEP24.1)
+    let v22 = std.simd.u64x8.splat(22)
+    let v21 = std.simd.u64x8.splat(21)
+    let v27 = std.simd.u64x8.splat(27)
+    let v46 = std.simd.u64x8.splat(46)
+    let v_magic = f4(FLOOR_MAGIC)
+    let st = (std.simd.u64x8.splat(r.state) * std.simd.u64x8.from_array(SAND3_MUL) + std.simd.u64x8.from_array(SAND3_ADD)) & vmask
+    let tmp: [u8; 64] = [0; 64]
+    for g in 0..32u64 {
+        let s1 = (st * va + vc) & vmask
+        let s2 = (s1 * va + vc) & vmask
+        let s3 = (s2 * va + vc) & vmask
+        let mant = ((s1 >> v22) << v27) + (s2 >> v21)
+        let b4 = (s3 >> v46).to_array()
+        st = (st * vm24 + va24) & vmask
+        mant.store(mut tmp, 0)
+        let idx = g * 8
+        let v_lo = std.simd.f64x4.load_slice(base_t, idx) + mants4_to_d025(std.simd.u64x4.load(tmp, 0))
+        let v_hi = std.simd.f64x4.load_slice(base_t, idx + 4) + mants4_to_d025(std.simd.u64x4.load(tmp, 32))
+        let a_lo = v_lo.to_array()
+        let a_hi = v_hi.to_array()
+        let t_lo = std.simd.f64x4.from_array([
+            std.f64.trunc(a_lo[0]), std.f64.trunc(a_lo[1]),
+            std.f64.trunc(a_lo[2]), std.f64.trunc(a_lo[3]),
+        ]) + v_magic
+        let t_hi = std.simd.f64x4.from_array([
+            std.f64.trunc(a_hi[0]), std.f64.trunc(a_hi[1]),
+            std.f64.trunc(a_hi[2]), std.f64.trunc(a_hi[3]),
+        ]) + v_magic
+        t_lo.store(mut tmp, 0)
+        t_hi.store(mut tmp, 32)
+        let u = std.simd.u64x8.load(tmp, 0).to_array()
+        let x = g >> 1
+        let base = ((g & 1) << 7) | x
+        for k in 0..8u64 {
+            let at = base + (k << 4)
+            let tk = u[k].to_u8()
+            thick_at[at] = tk
+            let y_ss = first_stone[at].to_i32() - tk.to_i32()
+            ss_len_at[at] = (b4[k].to_i32() + std.num.max(0, y_ss - 63)).to_u8()
         }
     }
-    if top_y == 0 { return (need_stone, ov) }
-    let rem_stone = std.u64.MAX
-    y = top_y
-    while y > 0 && rem_stone != 0 {
-        y -= 1
-        let base = y << 8
-        let yu = y.to_u8()
-        let yp1 = (y + 1).to_u16()
-        for q in 0..4u64 {
-            let v = std.simd.u8x64.load_slice(blocks, base + (q << 6))
-            let non_air = (v != zero).bitmask()
-            let nt = need_top[q]
-            let hit_top = non_air & nt
-            if hit_top != 0 {
-                need_top[q] = nt ^ hit_top
-                let qbase = q << 6
-                let m = hit_top
-                while m != 0 {
-                    let b = m.trailing_zeros()
-                    tops[qbase + b] = yp1
-                    m &= m - 1
-                }
-            }
-            let ns = need_stone[q]
-            if ns != 0 {
-                let is_stone = (v == stone_v).bitmask()
-                let hit_stone = is_stone & ns
-                if hit_stone != 0 {
-                    need_stone[q] = ns ^ hit_stone
-                    let qbase = q << 6
-                    let m = hit_stone
-                    while m != 0 {
-                        let b = m.trailing_zeros()
-                        first_stone[qbase + b] = yu
-                        m &= m - 1
-                    }
-                }
-            }
-            ov[q] |= (~non_air) & (~need_stone[q])
-        }
-        rem_stone = need_stone[0] | need_stone[1] | need_stone[2] | need_stone[3]
-    }
-    if y > 0 {
-        let m0 = std.simd.u8x64.splat(255)
-        let m1 = m0; let m2 = m0; let m3 = m0
-        while y > 0 {
-            y -= 1
-            let base = y << 8
-            m0 = std.simd.u8x64.min(m0, std.simd.u8x64.load_slice(blocks, base))
-            m1 = std.simd.u8x64.min(m1, std.simd.u8x64.load_slice(blocks, base + 64))
-            m2 = std.simd.u8x64.min(m2, std.simd.u8x64.load_slice(blocks, base + 128))
-            m3 = std.simd.u8x64.min(m3, std.simd.u8x64.load_slice(blocks, base + 192))
-        }
-        ov[0] |= (m0 == zero).bitmask()
-        ov[1] |= (m1 == zero).bitmask()
-        ov[2] |= (m2 == zero).bitmask()
-        ov[3] |= (m3 == zero).bitmask()
-    }
-    (need_stone, ov)
+    r.state = (r.state * SAND3_STEP768.0 + SAND3_STEP768.1) & LCG_MASK
 }
 
 /// Converts four 53-bit `Random.double()` mantissas into `d * 0.25 = mant * 2^-55` in pure SIMD, bit-exact.
@@ -900,10 +932,140 @@ fn apply_solid_quarter(
     }
 }
 
-/// Applies Swamp's sea-level water overlay on solid chunks and updates `first_stone` cleanly.
+/// Applies plain surface blocks across solid columns (`good_mask`) of one 64-column quarter in AVX-512.
+@inline(never) @overflow(wrap)
+fn apply_solid_quarter_masked(
+    fs: simd<u8, 64>, th: simd<u8, 64>,
+    v_top: simd<u8, 64>, v_und: simd<u8, 64>, v_uw: simd<u8, 64>, v_iw: simd<u8, 64>,
+    good_mask: u64, mut blocks: [u8], q_off: u64
+) requires q_off <= 192 && blocks.len() >= 65536 {
+    let v0 = std.simd.u8x64.splat(0)
+    let v56 = std.simd.u8x64.splat(56)
+    let v62 = std.simd.u8x64.splat(62)
+    let v63 = std.simd.u8x64.splat(63)
+    let v_stone = std.simd.u8x64.splat(bloodseed.blocks.STONE)
+    let tmp: [u8; 64] = [0; 64]
+    std.simd.u64x8.splat(good_mask).store(mut tmp, 0)
+    let bytes = std.simd.u8x64.swizzle(std.simd.u8x64.load(tmp, 0), EXPAND_BYTE_IDX)
+    let is_good = (bytes & EXPAND_BIT_MASK) != v0
+    let is_zero = th == v0
+    let is_uw = std.simd.u8x64.sat_add(fs, th) < v56
+    let ge_62 = fs >= v62
+    let top_eff = std.simd.u8x64.select(is_zero, v0, v_top)
+    let top_eff2 = std.simd.u8x64.select((fs < v63) & (top_eff == v0), v_iw, top_eff)
+    let und_eff = std.simd.u8x64.select(is_zero, v_stone, v_und)
+    let below_62 = std.simd.u8x64.select(is_uw, v_uw, und_eff)
+    let top_val = std.simd.u8x64.select(ge_62, top_eff2, below_62)
+    let lo = std.simd.u8x64.select((is_zero | is_uw) | (v_und == v_stone), fs, std.simd.u8x64.sat_sub(fs, th))
+    let lo_m = std.simd.u8x64.select(is_good, lo, std.simd.u8x64.splat(255))
+    let fs_m = std.simd.u8x64.select(is_good, fs, v0)
+    let y_lo = reduce_min_u8x64(lo_m)
+    let y_hi = reduce_max_u8x64(fs_m)
+    let qm = q_off & 192
+    let y = y_lo
+    while y <= y_hi {
+        let off = ((y & 255) << 8) | qm
+        let vy = std.simd.u8x64.splat(y.to_u8())
+        let is_top = is_good & (vy == fs)
+        let is_und = (vy < fs_m) & (vy >= lo_m)
+        let old = std.simd.u8x64.load_slice(blocks, off)
+        let cur = std.simd.u8x64.select(is_und, v_und, old)
+        std.simd.u8x64.select(is_top, top_val, cur).store_slice(mut blocks, off)
+        y += 1
+    }
+}
+
+/// Evaluates `SHARED.info.simplex((bx0 + k) * 0.25, bz * 0.25) > 0.0` for `k in 0..4`,
+/// returning a 4-bit mask. Exact to the last bit (same operation order as `Octave.simplex`, no FMA).
+@inline(always) @overflow(wrap)
+fn simplex_info_4(bx0: i64, bz: i64) -> u64 {
+    let vx = std.simd.f64x4.from_array([
+        bx0.to_f64() * 0.25,
+        (bx0 + 1).to_f64() * 0.25,
+        (bx0 + 2).to_f64() * 0.25,
+        (bx0 + 3).to_f64() * 0.25,
+    ])
+    let vy = f4(bz.to_f64() * 0.25)
+    let s = (vx + vy) * f4(SKEW)
+    let xs = (vx + s).to_array()
+    let ys = (vy + s).to_array()
+    let fi0 = std.f64.floor(xs[0]); let fi1 = std.f64.floor(xs[1])
+    let fi2 = std.f64.floor(xs[2]); let fi3 = std.f64.floor(xs[3])
+    let fj0 = std.f64.floor(ys[0]); let fj1 = std.f64.floor(ys[1])
+    let fj2 = std.f64.floor(ys[2]); let fj3 = std.f64.floor(ys[3])
+    let vi = std.simd.f64x4.from_array([fi0, fi1, fi2, fi3])
+    let vj = std.simd.f64x4.from_array([fj0, fj1, fj2, fj3])
+    let vt = (vi + vj) * f4(UNSKEW)
+    let dx = vx - (vi - vt)
+    let dy = vy - (vj - vt)
+    let gt = dx > dy
+    let zero = f4(0.0)
+    let one = f4(1.0)
+    let va = std.simd.f64x4.select(gt, one, zero)
+    let vb = std.simd.f64x4.select(gt, zero, one)
+    let u1 = (dx - va) + f4(UNSKEW)
+    let v1 = (dy - vb) + f4(UNSKEW)
+    let u2 = (dx - one) + f4(TWO_UNSKEW)
+    let v2 = (dy - one) + f4(TWO_UNSKEW)
+    let gm = gt.bitmask().to_u64()
+    let p0 = (fi0.to_i64() & 255).to_u64()
+    let q0 = (fj0.to_i64() & 255).to_u64()
+    let p1 = (p0 + (if fi1 > fi0 { 1u64 } else { 0 })) & 255
+    let p2 = (p0 + (if fi2 > fi0 { 1u64 } else { 0 })) & 255
+    let p3 = (p0 + (if fi3 > fi0 { if fi3 > fi0 + 1.0 { 2u64 } else { 1 } } else { 0 })) & 255
+    let q1 = (q0 + (if fj1 > fj0 { 1u64 } else { 0 })) & 255
+    let q2 = (q0 + (if fj2 > fj0 { 1u64 } else { 0 })) & 255
+    let q3 = (q0 + (if fj3 > fj0 { 1u64 } else { 0 })) & 255
+    let a0 = gm & 1; let b0 = a0 ^ 1
+    let a1 = (gm >> 1) & 1; let b1 = a1 ^ 1
+    let a2 = (gm >> 2) & 1; let b2 = a2 ^ 1
+    let a3 = (gm >> 3) & 1; let b3 = a3 ^ 1
+    let pq0 = SHARED.info.p[q0].to_u64()
+    let pq0b = SHARED.info.p[(q0 + b0) & 255].to_u64()
+    let pq01 = SHARED.info.p[(q0 + 1) & 255].to_u64()
+    let pq1 = SHARED.info.p[q1].to_u64()
+    let pq1b = SHARED.info.p[(q1 + b1) & 255].to_u64()
+    let pq11 = SHARED.info.p[(q1 + 1) & 255].to_u64()
+    let pq2 = SHARED.info.p[q2].to_u64()
+    let pq2b = SHARED.info.p[(q2 + b2) & 255].to_u64()
+    let pq21 = SHARED.info.p[(q2 + 1) & 255].to_u64()
+    let pq3 = SHARED.info.p[q3].to_u64()
+    let pq3b = SHARED.info.p[(q3 + b3) & 255].to_u64()
+    let pq31 = SHARED.info.p[(q3 + 1) & 255].to_u64()
+    let h00 = SHARED.info.p[(p0 + pq0) & 255].to_u64()
+    let h01 = SHARED.info.p[(p1 + pq1) & 255].to_u64()
+    let h02 = SHARED.info.p[(p2 + pq2) & 255].to_u64()
+    let h03 = SHARED.info.p[(p3 + pq3) & 255].to_u64()
+    let h10 = SHARED.info.p[(p0 + a0 + pq0b) & 255].to_u64()
+    let h11 = SHARED.info.p[(p1 + a1 + pq1b) & 255].to_u64()
+    let h12 = SHARED.info.p[(p2 + a2 + pq2b) & 255].to_u64()
+    let h13 = SHARED.info.p[(p3 + a3 + pq3b) & 255].to_u64()
+    let h20 = SHARED.info.p[(p0 + 1 + pq01) & 255].to_u64()
+    let h21 = SHARED.info.p[(p1 + 1 + pq11) & 255].to_u64()
+    let h22 = SHARED.info.p[(p2 + 1 + pq21) & 255].to_u64()
+    let h23 = SHARED.info.p[(p3 + 1 + pq31) & 255].to_u64()
+    let c0 = corner4(
+        std.simd.f64x4.from_array([GX256[h00], GX256[h01], GX256[h02], GX256[h03]]),
+        std.simd.f64x4.from_array([GY256[h00], GY256[h01], GY256[h02], GY256[h03]]),
+        dx, dy
+    )
+    let c1 = corner4(
+        std.simd.f64x4.from_array([GX256[h10], GX256[h11], GX256[h12], GX256[h13]]),
+        std.simd.f64x4.from_array([GY256[h10], GY256[h11], GY256[h12], GY256[h13]]),
+        u1, v1
+    )
+    let c2 = corner4(
+        std.simd.f64x4.from_array([GX256[h20], GX256[h21], GX256[h22], GX256[h23]]),
+        std.simd.f64x4.from_array([GY256[h20], GY256[h21], GY256[h22], GY256[h23]]),
+        u2, v2
+    )
+    (((c0 + c1) + c2) > zero).bitmask().to_u64()
+}
+
+/// Applies Swamp's sea-level water overlay in 4-lane SIMD and updates `first_stone` for solid columns.
 @inline(never) @overflow(wrap)
 fn apply_swamp_water_solid(
-    cx: i64, cz: i64, biomes: [u8], top_y: u64,
+    cx: i64, cz: i64, biomes: [u8], uniform: bool, top_y: u64, non_stone: [u64; 4],
     mut first_stone: [u8; 256], mut blocks: [u8]
 ) requires biomes.len() >= 256 && blocks.len() >= 65536 {
     if top_y < SEA.to_u64() { return }
@@ -930,20 +1092,45 @@ fn apply_swamp_water_solid(
         ((a2 == zero) & (v2 != zero) & (v2 != water_v)).bitmask(),
         ((a3 == zero) & (v3 != zero) & (v3 != water_v)).bitmask(),
     ]
+    let bx_base = cx * 16
+    let bz_base = cz * 16
     for q in 0..4u64 {
-        let m = masks[q]
+        let mq = masks[q]
+        if mq == 0 { continue }
         let qbase = q << 6
-        while m != 0 {
-            let b = m.trailing_zeros()
-            m &= m - 1
-            let at = qbase + b
-            if bloodseed.climate.OF[biomes[at].to_u64()].builder != .Swamp { continue }
-            let bx = cx * 16 + (at & 15).to_i64()
-            let bz = cz * 16 + (at >> 4).to_i64()
-            if SHARED.info.simplex(bx.to_f64() * 0.25, bz.to_f64() * 0.25) > 0.0 {
-                let sea_at = sea_base | at
-                if blocks[sea_at] == bloodseed.blocks.STONE { first_stone[at] = (SEA - 2).to_u8() }
-                blocks[sea_at] = bloodseed.blocks.WATER
+        let ns_q = non_stone[q]
+        for r in 0..4u64 {
+            let row_m = (mq >> (r << 4)) & 65535
+            if row_m == 0 { continue }
+            let z = (q << 2) | r
+            let bz = bz_base + z.to_i64()
+            let rbase = qbase | (r << 4)
+            for g in 0..4u64 {
+                let nib = (row_m >> (g << 2)) & 15
+                if nib == 0 { continue }
+                let x0 = g << 2
+                let at0 = rbase | x0
+                if !uniform {
+                    let sw: u64 = 0
+                    if (BIOME_FLAGS[biomes[at0].to_u64()] & FLAG_SWAMP) != 0 { sw |= 1 }
+                    if (BIOME_FLAGS[biomes[at0 + 1].to_u64()] & FLAG_SWAMP) != 0 { sw |= 2 }
+                    if (BIOME_FLAGS[biomes[at0 + 2].to_u64()] & FLAG_SWAMP) != 0 { sw |= 4 }
+                    if (BIOME_FLAGS[biomes[at0 + 3].to_u64()] & FLAG_SWAMP) != 0 { sw |= 8 }
+                    nib &= sw
+                    if nib == 0 { continue }
+                }
+                let hit = nib & simplex_info_4(bx_base + x0.to_i64(), bz)
+                while hit != 0 {
+                    let k = hit.trailing_zeros()
+                    hit &= hit - 1
+                    let at = at0 + k
+                    let sea_at = sea_base | at
+                    let b_idx = (r << 4) | (x0 + k)
+                    if blocks[sea_at] == bloodseed.blocks.STONE && ((ns_q >> b_idx) & 1) == 0 {
+                        first_stone[at] = (SEA - 2).to_u8()
+                    }
+                    blocks[sea_at] = bloodseed.blocks.WATER
+                }
             }
         }
     }
@@ -989,8 +1176,81 @@ fn apply_solid_sand_quarter(
     }
 }
 
+/// Populates `top_a` and `und_a` for one 64-column quarter of a uniform noise-dependent plain biome using `f64x4`.
+@inline(never) @overflow(wrap)
+fn fill_plain_var_uniform_quarter(
+    builder: bloodseed.climate.Builder, noises: [f64; 256], q: u64,
+    mut top_a: [u8; 64], mut und_a: [u8; 64]
+) {
+    let qz = (q & 3) << 2
+    match builder {
+        .Mountain => {
+            let t_lut = [bloodseed.blocks.GRASS_BLOCK, bloodseed.blocks.STONE]
+            let u_lut = [bloodseed.blocks.DIRT, bloodseed.blocks.STONE]
+            let c1 = f4(1.0)
+            for x in 0..16u64 {
+                let m = (std.simd.f64x4.load_slice(noises, (x << 4) | qz) > c1).bitmask()
+                top_a[x] = t_lut[m & 1]; und_a[x] = u_lut[m & 1]
+                top_a[16 + x] = t_lut[(m >> 1) & 1]; und_a[16 + x] = u_lut[(m >> 1) & 1]
+                top_a[32 + x] = t_lut[(m >> 2) & 1]; und_a[32 + x] = u_lut[(m >> 2) & 1]
+                top_a[48 + x] = t_lut[(m >> 3) & 1]; und_a[48 + x] = u_lut[(m >> 3) & 1]
+            }
+        }
+        .GravellyMountain => {
+            let t_lut = [bloodseed.blocks.GRASS_BLOCK, bloodseed.blocks.STONE, bloodseed.blocks.GRAVEL, bloodseed.blocks.GRAVEL]
+            let u_lut = [bloodseed.blocks.DIRT, bloodseed.blocks.STONE, bloodseed.blocks.GRAVEL, bloodseed.blocks.GRAVEL]
+            let cm1 = f4(-1.0); let c1 = f4(1.0); let c2 = f4(2.0)
+            for x in 0..16u64 {
+                let vn = std.simd.f64x4.load_slice(noises, (x << 4) | qz)
+                let mg = ((vn < cm1) | (vn > c2)).bitmask()
+                let ms = (vn > c1).bitmask()
+                let i0 = ((mg & 1) << 1) | (ms & 1)
+                let i1 = (((mg >> 1) & 1) << 1) | ((ms >> 1) & 1)
+                let i2 = (((mg >> 2) & 1) << 1) | ((ms >> 2) & 1)
+                let i3 = (((mg >> 3) & 1) << 1) | ((ms >> 3) & 1)
+                top_a[x] = t_lut[i0]; und_a[x] = u_lut[i0]
+                top_a[16 + x] = t_lut[i1]; und_a[16 + x] = u_lut[i1]
+                top_a[32 + x] = t_lut[i2]; und_a[32 + x] = u_lut[i2]
+                top_a[48 + x] = t_lut[i3]; und_a[48 + x] = u_lut[i3]
+            }
+        }
+        .ShatteredSavanna => {
+            let t_lut = [bloodseed.blocks.GRASS_BLOCK, bloodseed.blocks.COARSE_DIRT, bloodseed.blocks.STONE, bloodseed.blocks.STONE]
+            let u_lut = [bloodseed.blocks.DIRT, bloodseed.blocks.DIRT, bloodseed.blocks.STONE, bloodseed.blocks.STONE]
+            let c1 = f4(1.75); let c2 = f4(-0.5)
+            for x in 0..16u64 {
+                let vn = std.simd.f64x4.load_slice(noises, (x << 4) | qz)
+                let m1 = (vn > c1).bitmask()
+                let m2 = (vn > c2).bitmask()
+                let i0 = ((m1 & 1) << 1) | (m2 & 1)
+                let i1 = (((m1 >> 1) & 1) << 1) | ((m2 >> 1) & 1)
+                let i2 = (((m1 >> 2) & 1) << 1) | ((m2 >> 2) & 1)
+                let i3 = (((m1 >> 3) & 1) << 1) | ((m2 >> 3) & 1)
+                top_a[x] = t_lut[i0]; und_a[x] = u_lut[i0]
+                top_a[16 + x] = t_lut[i1]; und_a[16 + x] = u_lut[i1]
+                top_a[32 + x] = t_lut[i2]; und_a[32 + x] = u_lut[i2]
+                top_a[48 + x] = t_lut[i3]; und_a[48 + x] = u_lut[i3]
+            }
+        }
+        _ => {
+            let t_lut = [bloodseed.blocks.GRASS_BLOCK, bloodseed.blocks.PODZOL, bloodseed.blocks.COARSE_DIRT, bloodseed.blocks.COARSE_DIRT]
+            let c1 = f4(1.75); let c2 = f4(-0.95)
+            for x in 0..16u64 {
+                let vn = std.simd.f64x4.load_slice(noises, (x << 4) | qz)
+                let m1 = (vn > c1).bitmask()
+                let m2 = (vn > c2).bitmask()
+                top_a[x] = t_lut[((m1 & 1) << 1) | (m2 & 1)]
+                top_a[16 + x] = t_lut[(((m1 >> 1) & 1) << 1) | ((m2 >> 1) & 1)]
+                top_a[32 + x] = t_lut[(((m1 >> 2) & 1) << 1) | ((m2 >> 2) & 1)]
+                top_a[48 + x] = t_lut[(((m1 >> 3) & 1) << 1) | ((m2 >> 3) & 1)]
+            }
+            for i in 0..64u64 { und_a[i] = bloodseed.blocks.DIRT }
+        }
+    }
+}
+
 /// Populates per-column layer arrays for one 64-column quarter of plain/mountain/swamp biomes.
-@inline(always) @overflow(wrap)
+@inline(never) @overflow(wrap)
 fn fill_quarter_layers(
     biomes: [u8], noises: [f64; 256], q_off: u64, has_plain_var: bool,
     mut top_a: [u8; 64], mut und_a: [u8; 64], mut uw_a: [u8; 64], mut iw_a: [u8; 64]
@@ -998,36 +1258,29 @@ fn fill_quarter_layers(
     let qm = q_off & 192
     if !has_plain_var {
         for i in 0..64u64 {
-            let b = bloodseed.climate.OF[biomes[qm + i].to_u64()]
-            top_a[i] = b.top; und_a[i] = b.under; uw_a[i] = b.underwater
-            iw_a[i] = if b.temperature < 0.15 { bloodseed.blocks.ICE } else { bloodseed.blocks.WATER }
+            let bi = biomes[qm + i].to_u64()
+            top_a[i] = BIOME_TOP[bi]; und_a[i] = BIOME_UNDER[bi]
+            uw_a[i] = BIOME_UW[bi]; iw_a[i] = BIOME_IW[bi]
         }
         return
     }
     for i in 0..64u64 {
         let at = qm + i
-        let b = bloodseed.climate.OF[biomes[at].to_u64()]
-        let l = match b.builder {
-            .Mountain => {
-                let n = noises[((at & 15) << 4) | (at >> 4)]
-                if n > 1.0 { STONE } else { GRASS }
+        let bi = biomes[at].to_u64()
+        if (BIOME_FLAGS[bi] & FLAG_PLAIN_VAR) == 0 {
+            top_a[i] = BIOME_TOP[bi]; und_a[i] = BIOME_UNDER[bi]
+            uw_a[i] = BIOME_UW[bi]; iw_a[i] = BIOME_IW[bi]
+        } else {
+            let n = noises[((at & 15) << 4) | (at >> 4)]
+            let l = match bloodseed.climate.OF[bi].builder {
+                .Mountain => if n > 1.0 { STONE } else { GRASS }
+                .GravellyMountain => if n < -1.0 || n > 2.0 { GRAVEL } else if n > 1.0 { STONE } else { GRASS }
+                .ShatteredSavanna => if n > 1.75 { STONE } else if n > -0.5 { COARSE } else { GRASS }
+                _ => if n > 1.75 { COARSE } else if n > -0.95 { PODZOL } else { GRASS }
             }
-            .GravellyMountain => {
-                let n = noises[((at & 15) << 4) | (at >> 4)]
-                if n < -1.0 || n > 2.0 { GRAVEL } else if n > 1.0 { STONE } else { GRASS }
-            }
-            .ShatteredSavanna => {
-                let n = noises[((at & 15) << 4) | (at >> 4)]
-                if n > 1.75 { STONE } else if n > -0.5 { COARSE } else { GRASS }
-            }
-            .GiantTreeTaiga => {
-                let n = noises[((at & 15) << 4) | (at >> 4)]
-                if n > 1.75 { COARSE } else if n > -0.95 { PODZOL } else { GRASS }
-            }
-            _ => Layers { top: b.top, under: b.under, underwater: b.underwater }
+            top_a[i] = l.top; und_a[i] = l.under
+            uw_a[i] = bloodseed.blocks.GRAVEL; iw_a[i] = bloodseed.blocks.WATER
         }
-        top_a[i] = l.top; und_a[i] = l.under; uw_a[i] = l.underwater
-        iw_a[i] = if b.temperature < 0.15 { bloodseed.blocks.ICE } else { bloodseed.blocks.WATER }
     }
 }
 
@@ -1347,8 +1600,9 @@ fn plain_fast_sand(y_u8: u8, at: u64, thick: i32, freezes: bool, l: Layers, mut 
 }
 
 /// Fallback plain surface walk starting at `start_y` (`first_stone`) when there is an overhang or `thick == -1`.
-@cold @overflow(wrap)
-fn Surface.plain_overhang(s: Surface, bx: i64, bz: i64, at: u64, start_y: u8, thick: i32, b: bloodseed.climate.Climate, l: Layers, mut r: bloodseed.java_random.Random, mut blocks: [u8]) requires at < 256 && blocks.len() >= 65536 {
+/// Stops once `y <= min_air_y` (no AIR below `y`) and no more non-stone layers remain to write.
+@overflow(wrap)
+fn Surface.plain_overhang(s: Surface, bx: i64, bz: i64, at: u64, start_y: u8, min_air_y: i32, thick: i32, b: bloodseed.climate.Climate, l: Layers, mut r: bloodseed.java_random.Random, mut blocks: [u8]) requires at < 256 && blocks.len() >= 65536 {
     let (top, under, left): (u8, u8, i32) = (l.top, l.under, -1)
     let y = start_y.to_i32()
     while y >= 0 {
@@ -1373,6 +1627,7 @@ fn Surface.plain_overhang(s: Surface, bx: i64, bz: i64, at: u64, start_y: u8, th
                 under = if under == bloodseed.blocks.SAND { bloodseed.blocks.SANDSTONE } else { bloodseed.blocks.RED_SANDSTONE }
             }
         }
+        if y <= min_air_y && left != -1 && (left <= 0 || under == bloodseed.blocks.STONE) { break }
         y -= 1
     }
 }
@@ -1388,76 +1643,136 @@ fn fill_base_thick(noises: [f64; 256], mut base: [f64; 256]) {
     }
 }
 
-/// Inspects a non-uniform biome array: returns combined `BIOME_FLAGS`.
+/// Inspects a non-uniform biome array: returns `(combined BIOME_FLAGS, all share the same layer tuple)`.
 @inline(always)
-fn classify_biomes(biomes: [u8]) -> u8 requires biomes.len() >= 256 {
+fn classify_biomes(biomes: [u8]) -> (u8, bool) requires biomes.len() >= 256 {
+    let p0 = BIOME_PACK[biomes[0].to_u64()]
     let acc: u8 = 0
+    let diff: u32 = 0
     let i: u64 = 0
     while i < 256 {
-        acc |= BIOME_FLAGS[biomes[i].to_u64()] | BIOME_FLAGS[biomes[i + 1].to_u64()]
-            | BIOME_FLAGS[biomes[i + 2].to_u64()] | BIOME_FLAGS[biomes[i + 3].to_u64()]
-            | BIOME_FLAGS[biomes[i + 4].to_u64()] | BIOME_FLAGS[biomes[i + 5].to_u64()]
-            | BIOME_FLAGS[biomes[i + 6].to_u64()] | BIOME_FLAGS[biomes[i + 7].to_u64()]
+        let b0 = biomes[i].to_u64(); let b1 = biomes[i + 1].to_u64()
+        let b2 = biomes[i + 2].to_u64(); let b3 = biomes[i + 3].to_u64()
+        let b4 = biomes[i + 4].to_u64(); let b5 = biomes[i + 5].to_u64()
+        let b6 = biomes[i + 6].to_u64(); let b7 = biomes[i + 7].to_u64()
+        acc |= BIOME_FLAGS[b0] | BIOME_FLAGS[b1] | BIOME_FLAGS[b2] | BIOME_FLAGS[b3]
+            | BIOME_FLAGS[b4] | BIOME_FLAGS[b5] | BIOME_FLAGS[b6] | BIOME_FLAGS[b7]
+        diff |= (BIOME_PACK[b0] ^ p0) | (BIOME_PACK[b1] ^ p0) | (BIOME_PACK[b2] ^ p0) | (BIOME_PACK[b3] ^ p0)
+            | (BIOME_PACK[b4] ^ p0) | (BIOME_PACK[b5] ^ p0) | (BIOME_PACK[b6] ^ p0) | (BIOME_PACK[b7] ^ p0)
         i += 8
     }
-    acc
+    (acc, diff == 0)
 }
 
-/// Cold fallback for Fast Path 1 when the chunk is non-solid or has `thick` outside `0..=63`.
-@cold @overflow(wrap)
-fn Surface.cover_nonsolid_plain(
+/// Fast hybrid path for non-solid plain/mountain/swamp chunks: paints all solid columns horizontally
+/// in AVX-512 and runs `plain_overhang` with `min_air_y` early exit only on the non-solid columns.
+@inline(never) @overflow(wrap)
+fn Surface.cover_nonsolid_fast(
     s: Surface, noises: [f64; 256], biomes: [u8],
-    uniform: bool, b0: u8,
-    no_stone: [u64; 4], overhang: [u64; 4], first_stone: [u8; 256],
+    uniform: bool, same_layer: bool, has_plain_var: bool, has_swamp: bool, b0: u8,
+    no_stone: [u64; 4], non_stone: [u64; 4], top_y: u64, min_air_y: u64,
+    mut first_stone: [u8; 256],
     mut r: bloodseed.java_random.Random, mut c: bloodseed.chunk.Chunk
-) requires biomes.len() >= 256 && c.blocks.len() >= 65536 {
-    let thicks: [i32; 256] = [0; 256]
-    fill_256_thicks(noises, mut r, mut thicks)
+) -> bool requires biomes.len() >= 256 && c.blocks.len() >= 65536 {
+    let r_saved = r
+    let thick_at: [u8; 256] = [0; 256]
+    if !fill_256_thicks_u8(noises, mut r, mut thick_at) {
+        r = r_saved
+        return false
+    }
+    if has_swamp {
+        apply_swamp_water_solid(c.x, c.z, biomes, uniform, top_y, non_stone, mut first_stone, mut c.blocks)
+    }
     let dummy = r
-    if uniform {
+    let min_air_i = min_air_y.to_i32()
+    if same_layer && !has_plain_var {
         let b = bloodseed.climate.OF[b0.to_u64()]
         let own = Layers { top: b.top, under: b.under, underwater: b.underwater }
-        let freezes = b.temperature < 0.15
-        for z in 0..16u64 { for x in 0..16u64 {
-            let at = z << 4 | x
-            let q = at >> 6
-            let bit = at & 63
-            if ((no_stone[q] >> bit) & 1) != 0 { continue }
-            let idx = x << 4 | z
-            let n = noises[idx]
-            let thick = thicks[idx]
-            let l = match b.builder {
-                .Default => own
-                .Mountain => if n > 1.0 { STONE } else { GRASS }
-                .GravellyMountain => if n < -1.0 || n > 2.0 { GRAVEL } else if n > 1.0 { STONE } else { GRASS }
-                .ShatteredSavanna => if n > 1.75 { STONE } else if n > -0.5 { COARSE } else { GRASS }
-                _ => if n > 1.75 { COARSE } else if n > -0.95 { PODZOL } else { GRASS }
-            }
-            let y = first_stone[at]
-            if ((overhang[q] >> bit) & 1) == 0 && thick != -1 {
-                plain_fast_nonsand(y, at, thick, freezes, l, mut c.blocks)
+        let v_top = std.simd.u8x64.splat(b.top)
+        let v_und = std.simd.u8x64.splat(b.under)
+        let v_uw = std.simd.u8x64.splat(b.underwater)
+        let v_iw = std.simd.u8x64.splat(BIOME_IW[b0.to_u64()])
+        for q in 0..4u64 {
+            let off = q << 6
+            let bad = no_stone[q] | non_stone[q]
+            if bad == 0 {
+                apply_solid_quarter(
+                    std.simd.u8x64.load_slice(first_stone, off),
+                    std.simd.u8x64.load_slice(thick_at, off),
+                    v_top, v_und, v_uw, v_iw, mut c.blocks, off
+                )
             } else {
-                s.plain_overhang(c.x * 16 + x.to_i64(), c.z * 16 + z.to_i64(), at, y, thick, b, l, mut dummy, mut c.blocks)
+                if bad != std.u64.MAX {
+                    apply_solid_quarter_masked(
+                        std.simd.u8x64.load_slice(first_stone, off),
+                        std.simd.u8x64.load_slice(thick_at, off),
+                        v_top, v_und, v_uw, v_iw, ~bad, mut c.blocks, off
+                    )
+                }
+                let m = non_stone[q] & (~no_stone[q])
+                while m != 0 {
+                    let bit = m.trailing_zeros()
+                    m &= m - 1
+                    let at = off | bit
+                    s.plain_overhang(c.x * 16 + (at & 15).to_i64(), c.z * 16 + (at >> 4).to_i64(), at, first_stone[at], min_air_i, thick_at[at].to_i32(), b, own, mut dummy, mut c.blocks)
+                }
             }
-        } }
+        }
     } else {
-        for z in 0..16u64 { for x in 0..16u64 {
-            let at = z << 4 | x
-            let q = at >> 6
-            let bit = at & 63
-            if ((no_stone[q] >> bit) & 1) != 0 { continue }
-            let b = bloodseed.climate.OF[biomes[at].to_u64()]
-            let own = Layers { top: b.top, under: b.under, underwater: b.underwater }
-            let thick = thicks[x << 4 | z]
-            let y = first_stone[at]
-            if ((overhang[q] >> bit) & 1) == 0 && thick != -1 {
-                plain_fast_nonsand(y, at, thick, b.temperature < 0.15, own, mut c.blocks)
+        let top_a: [u8; 64] = [0; 64]
+        let und_a: [u8; 64] = [0; 64]
+        let uw_a: [u8; 64] = [0; 64]
+        let iw_a: [u8; 64] = [0; 64]
+        let v_gravel = std.simd.u8x64.splat(bloodseed.blocks.GRAVEL)
+        let v_water = std.simd.u8x64.splat(bloodseed.blocks.WATER)
+        let b0_c = bloodseed.climate.OF[b0.to_u64()]
+        for q in 0..4u64 {
+            let off = q << 6
+            let v_top = v_gravel; let v_und = v_gravel; let v_uw = v_gravel; let v_iw = v_water
+            if uniform && has_plain_var {
+                fill_plain_var_uniform_quarter(b0_c.builder, noises, q, mut top_a, mut und_a)
+                v_top = std.simd.u8x64.from_array(top_a)
+                v_und = std.simd.u8x64.from_array(und_a)
             } else {
-                s.plain_overhang(c.x * 16 + x.to_i64(), c.z * 16 + z.to_i64(), at, y, thick, b, own, mut dummy, mut c.blocks)
+                fill_quarter_layers(biomes, noises, off, has_plain_var, mut top_a, mut und_a, mut uw_a, mut iw_a)
+                v_top = std.simd.u8x64.from_array(top_a)
+                v_und = std.simd.u8x64.from_array(und_a)
+                v_uw = std.simd.u8x64.from_array(uw_a)
+                v_iw = std.simd.u8x64.from_array(iw_a)
             }
-        } }
+            let bad = no_stone[q] | non_stone[q]
+            if bad == 0 {
+                apply_solid_quarter(
+                    std.simd.u8x64.load_slice(first_stone, off),
+                    std.simd.u8x64.load_slice(thick_at, off),
+                    v_top, v_und, v_uw, v_iw, mut c.blocks, off
+                )
+            } else {
+                if bad != std.u64.MAX {
+                    apply_solid_quarter_masked(
+                        std.simd.u8x64.load_slice(first_stone, off),
+                        std.simd.u8x64.load_slice(thick_at, off),
+                        v_top, v_und, v_uw, v_iw, ~bad, mut c.blocks, off
+                    )
+                }
+                let m = non_stone[q] & (~no_stone[q])
+                while m != 0 {
+                    let bit = m.trailing_zeros()
+                    m &= m - 1
+                    let at = off | bit
+                    let b = if uniform { b0_c } else { bloodseed.climate.OF[biomes[at].to_u64()] }
+                    let l = Layers {
+                        top: top_a[bit],
+                        under: und_a[bit],
+                        underwater: if uniform && has_plain_var { bloodseed.blocks.GRAVEL } else { uw_a[bit] }
+                    }
+                    s.plain_overhang(c.x * 16 + (at & 15).to_i64(), c.z * 16 + (at >> 4).to_i64(), at, first_stone[at], min_air_i, thick_at[at].to_i32(), b, l, mut dummy, mut c.blocks)
+                }
+            }
+        }
     }
     place_bedrock(r, mut c.blocks)
+    true
 }
 
 /// Fast path for Sand/RedSand chunks (Desert, Beach, WarmOcean, mixed plain+sand).
@@ -1465,11 +1780,11 @@ fn Surface.cover_nonsolid_plain(
 @inline(never) @overflow(wrap)
 fn Surface.cover_sand_path(
     s: Surface, noises: [f64; 256], biomes: [u8],
-    uniform: bool, b0: u8, non_default: bool, has_plain_var: bool,
+    uniform: bool, same_layer: bool, b0: u8, non_default: bool, has_plain_var: bool,
     mut first_stone: [u8; 256],
     mut r: bloodseed.java_random.Random, mut c: bloodseed.chunk.Chunk
 ) -> bool requires biomes.len() >= 256 && c.blocks.len() >= 65536 {
-    let (no_stone, overhang, non_stone, _) = scan_chunk_stone_core(c.blocks, mut first_stone)
+    let (no_stone, overhang, non_stone, _, min_air_y) = scan_chunk_stone_core(c.blocks, mut first_stone)
     let solid = ((no_stone[0] | no_stone[1] | no_stone[2] | no_stone[3])
         | (non_stone[0] | non_stone[1] | non_stone[2] | non_stone[3])) == 0
     if solid {
@@ -1493,12 +1808,12 @@ fn Surface.cover_sand_path(
                     | ((th2 > v1) & (std.simd.u8x64.sat_add(fs2, th2) >= v56)).bitmask()
                     | ((th3 > v1) & (std.simd.u8x64.sat_add(fs3, th3) >= v56)).bitmask()
                 if trig == 0 {
-                    if uniform && !has_plain_var {
+                    if same_layer && !has_plain_var {
                         let b = bloodseed.climate.OF[b0.to_u64()]
                         let v_top = std.simd.u8x64.splat(b.top)
                         let v_und = std.simd.u8x64.splat(b.under)
                         let v_uw = std.simd.u8x64.splat(b.underwater)
-                        let v_iw = std.simd.u8x64.splat(if b.temperature < 0.15 { bloodseed.blocks.ICE } else { bloodseed.blocks.WATER })
+                        let v_iw = std.simd.u8x64.splat(BIOME_IW[b0.to_u64()])
                         apply_solid_quarter(fs0, th0, v_top, v_und, v_uw, v_iw, mut c.blocks, 0)
                         apply_solid_quarter(fs1, th1, v_top, v_und, v_uw, v_iw, mut c.blocks, 64)
                         apply_solid_quarter(fs2, th2, v_top, v_und, v_uw, v_iw, mut c.blocks, 128)
@@ -1531,32 +1846,70 @@ fn Surface.cover_sand_path(
         let thick_at: [u8; 256] = [0; 256]
         let ss_len_at: [u8; 256] = [0; 256]
         let ok = true
-        for x in 0..16u64 {
-            for z in 0..16u64 {
-                let idx = (x << 4) | z
-                let at = (z << 4) | x
-                let t_f = std.f64.trunc(base_t[idx] + r.double() * 0.25)
-                let thick = (t_f + FLOOR_MAGIC).to_bits().to_u32().to_i32()
-                if thick < 0 || thick > 63 { ok = false; break }
-                thick_at[at] = thick.to_u8()
-                let fs = first_stone[at].to_i32()
-                if thick > 1 && fs >= thick && (fs + thick) >= 56 {
-                    if uniform || (BIOME_FLAGS[biomes[at].to_u64()] & FLAG_EXTRA_RNG) != 0 {
-                        let y_ss = fs - thick
-                        let ss = r.below(4) + std.num.max(0, y_ss - 63)
-                        ss_len_at[at] = ss.to_u8()
-                    }
+        let all3 = false
+        if same_layer && !has_plain_var {
+            let min_fs = reduce_min_u8x64(std.simd.u8x64.min(std.simd.u8x64.min(fs0, fs1), std.simd.u8x64.min(fs2, fs3)))
+            if min_fs >= 54 {
+                let v2 = f4(2.0)
+                let v53 = f4(53.75)
+                let bad_b: u32 = 0
+                let i: u64 = 0
+                while i < 256 {
+                    let v = std.simd.f64x4.load_slice(base_t, i)
+                    bad_b |= ((v < v2) | (v >= v53)).bitmask()
+                    i += 4
+                }
+                if bad_b == 0 {
+                    fill_256_sand3(base_t, first_stone, mut r, mut thick_at, mut ss_len_at)
+                    all3 = true
                 }
             }
-            if !ok { break }
+        }
+        if !all3 {
+            let state = r.state
+            for x in 0..16u64 {
+                for z in 0..16u64 {
+                    let idx = (x << 4) | z
+                    let at = (z << 4) | x
+                    let b_val = base_t[idx]
+                    let t_lo_f = std.f64.trunc(b_val)
+                    let t_hi_f = std.f64.trunc(b_val + 0.25)
+                    let fs = first_stone[at].to_i32()
+                    if t_lo_f == t_hi_f {
+                        if t_lo_f < 0.0 || t_lo_f > 63.0 { ok = false; break }
+                        let thick = (t_lo_f + FLOOR_MAGIC).to_bits().to_u32().to_i32()
+                        thick_at[at] = thick.to_u8()
+                        if thick > 1 && fs >= thick && (fs + thick) >= 56 && (same_layer || (BIOME_FLAGS[biomes[at].to_u64()] & FLAG_EXTRA_RNG) != 0) {
+                            state = (state * STEP3.0 + STEP3.1) & LCG_MASK
+                            ss_len_at[at] = ((state >> 46).to_i32() + std.num.max(0, fs - thick - 63)).to_u8()
+                        } else {
+                            state = (state * STEP2.0 + STEP2.1) & LCG_MASK
+                        }
+                    } else {
+                        let s1 = (state * LCG_A + LCG_C) & LCG_MASK
+                        state = (s1 * LCG_A + LCG_C) & LCG_MASK
+                        let mant = (((s1 >> 22) << 27) + (state >> 21)).to_f64()
+                        let t_f = std.f64.trunc(b_val + (mant * 1.1102230246251565e-16) * 0.25)
+                        if t_f < 0.0 || t_f > 63.0 { ok = false; break }
+                        let thick = (t_f + FLOOR_MAGIC).to_bits().to_u32().to_i32()
+                        thick_at[at] = thick.to_u8()
+                        if thick > 1 && fs >= thick && (fs + thick) >= 56 && (same_layer || (BIOME_FLAGS[biomes[at].to_u64()] & FLAG_EXTRA_RNG) != 0) {
+                            state = (state * LCG_A + LCG_C) & LCG_MASK
+                            ss_len_at[at] = ((state >> 46).to_i32() + std.num.max(0, fs - thick - 63)).to_u8()
+                        }
+                    }
+                }
+                if !ok { break }
+            }
+            if ok { r.state = state }
         }
         if ok {
-            if uniform && !has_plain_var {
+            if same_layer && !has_plain_var {
                 let b = bloodseed.climate.OF[b0.to_u64()]
                 let v_top = std.simd.u8x64.splat(b.top)
                 let v_und = std.simd.u8x64.splat(b.under)
                 let v_uw = std.simd.u8x64.splat(b.underwater)
-                let v_iw = std.simd.u8x64.splat(if b.temperature < 0.15 { bloodseed.blocks.ICE } else { bloodseed.blocks.WATER })
+                let v_iw = std.simd.u8x64.splat(BIOME_IW[b0.to_u64()])
                 let v_ss = std.simd.u8x64.splat(if b.under == bloodseed.blocks.SAND { bloodseed.blocks.SANDSTONE } else { bloodseed.blocks.RED_SANDSTONE })
                 for q in 0..4u64 {
                     let off = q << 6
@@ -1598,6 +1951,7 @@ fn Surface.cover_sand_path(
     if !non_default {
         let base_t: [f64; 256] = [0.0; 256]
         fill_base_thick(noises, mut base_t)
+        let min_air_i = min_air_y.to_i32()
         for x in 0..16u64 { for z in 0..16u64 {
             let idx = x << 4 | z
             let at = z << 4 | x
@@ -1616,7 +1970,7 @@ fn Surface.cover_sand_path(
                     plain_fast_nonsand(fs, at, thick, freezes, own, mut c.blocks)
                 }
             } else {
-                s.plain_overhang(c.x * 16 + x.to_i64(), c.z * 16 + z.to_i64(), at, fs, thick, b, own, mut r, mut c.blocks)
+                s.plain_overhang(c.x * 16 + x.to_i64(), c.z * 16 + z.to_i64(), at, fs, min_air_i, thick, b, own, mut r, mut c.blocks)
             }
         } }
         place_bedrock(r, mut c.blocks)
@@ -1625,21 +1979,16 @@ fn Surface.cover_sand_path(
     false
 }
 
-/// General fallback for FrozenOcean, Badlands, ErodedBadlands, or non-solid Swamp/mixed non-Default chunks.
+/// General fallback for FrozenOcean, Badlands, ErodedBadlands, or rare fallback chunks.
 @cold @overflow(wrap)
 fn Surface.cover_general(
     mut s: Surface, noises: [f64; 256], biomes: [u8],
-    extra_rng: bool, need_tops: bool, has_swamp: bool,
+    extra_rng: bool,
     mut first_stone: [u8; 256],
     mut r: bloodseed.java_random.Random, mut c: bloodseed.chunk.Chunk
 ) requires biomes.len() >= 256 && c.blocks.len() >= 65536 {
-    let tops: [u16; 256] = [0; 256]
-    let (no_stone, overhang) = if need_tops || has_swamp {
-        scan_chunk_full(c.blocks, mut tops, mut first_stone)
-    } else {
-        let (ns, ov, _) = scan_chunk_stone(c.blocks, mut first_stone)
-        (ns, ov)
-    }
+    let (no_stone, overhang, _, top_y, min_air_y) = scan_chunk_stone_core(c.blocks, mut first_stone)
+    let min_air_i = min_air_y.to_i32()
     let fixed_rng = !extra_rng
     let thicks: [i32; 256] = [0; 256]
     let base_t: [f64; 256] = [0.0; 256]
@@ -1675,13 +2024,12 @@ fn Surface.cover_general(
                         plain_fast_nonsand(fs, at, thick, freezes, l, mut c.blocks)
                     }
                 } else {
-                    s.plain_overhang(bx, bz, at, fs, thick, b, l, mut r, mut c.blocks)
+                    s.plain_overhang(bx, bz, at, fs, min_air_i, thick, b, l, mut r, mut c.blocks)
                 }
             }
             .Swamp => {
-                let top_y = tops[at].to_u64()
                 let sea_at = (SEA - 1).to_u64() << 8 | at
-                if top_y == SEA.to_u64() && SHARED.info.simplex(bx.to_f64() * 0.25, bz.to_f64() * 0.25) > 0.0 {
+                if top_y >= SEA.to_u64() && c.blocks[sea_at] != bloodseed.blocks.AIR && c.blocks[sea_at] != bloodseed.blocks.WATER && col_top_from(c.blocks, at, top_y) == SEA.to_u64() && SHARED.info.simplex(bx.to_f64() * 0.25, bz.to_f64() * 0.25) > 0.0 {
                     c.blocks[sea_at] = bloodseed.blocks.WATER
                 }
                 let thick = if fixed_rng { thicks[idx] } else { std.f64.trunc(base_t[idx] + r.double() * 0.25).to_i32() }
@@ -1691,35 +2039,36 @@ fn Surface.cover_general(
                     while y >= 0 && c.blocks[(y.to_u64() & 255) << 8 | at] != bloodseed.blocks.STONE { y -= 1 }
                     if y >= 0 { plain_fast_nonsand(y.to_u8(), at, thick, b.temperature < 0.15, own, mut c.blocks) }
                 } else {
-                    s.plain_overhang(bx, bz, at, fs, thick, b, own, mut r, mut c.blocks)
+                    s.plain_overhang(bx, bz, at, fs, min_air_i, thick, b, own, mut r, mut c.blocks)
                 }
             }
             .FrozenOcean => {
                 if s.lumps is .None { s.init_lumps() }
-                let col = Column { x: bx, z: bz, at, top: tops[at].to_u64(), noise: n }
+                let col = Column { x: bx, z: bz, at, top: top_y, noise: n }
                 s.icebergs(col, b, own, base_t[idx], fs, no_st, has_ov, mut r, mut c)
             }
             .Badlands => {
                 if s.clay is .None { s.init_clay() }
                 let thick = if fixed_rng { thicks[idx] } else { std.f64.trunc(base_t[idx] + r.double() * 0.25).to_i32() }
                 if no_st { continue }
-                let col = Column { x: bx, z: bz, at, top: tops[at].to_u64(), noise: n }
+                let col = Column { x: bx, z: bz, at, top: 0, noise: n }
                 s.badlands(col, own, false, 0.0, 15, thick, fs.to_i32(), has_ov, mut c.blocks)
             }
             .WoodedBadlands => {
                 if s.clay is .None { s.init_clay() }
                 let thick = if fixed_rng { thicks[idx] } else { std.f64.trunc(base_t[idx] + r.double() * 0.25).to_i32() }
                 if no_st { continue }
-                let col = Column { x: bx, z: bz, at, top: tops[at].to_u64(), noise: n }
+                let col = Column { x: bx, z: bz, at, top: 0, noise: n }
                 s.badlands(col, own, true, 0.0, 15, thick, fs.to_i32(), has_ov, mut c.blocks)
             }
             .ErodedBadlands => {
                 if s.lumps is .None { s.init_lumps() }
                 if s.clay is .None { s.init_clay() }
                 let thick = if fixed_rng { thicks[idx] } else { std.f64.trunc(base_t[idx] + r.double() * 0.25).to_i32() }
-                let col = Column { x: bx, z: bz, at, top: tops[at].to_u64(), noise: n }
-                let p = s.pillar(col)
+                let col0 = Column { x: bx, z: bz, at, top: 0, noise: n }
+                let p = s.pillar(col0)
                 if p <= 0.0 && no_st { continue }
+                let col = Column { x: bx, z: bz, at, top: if p > 0.0 { col_top_from(c.blocks, at, top_y) } else { 0 }, noise: n }
                 s.badlands(col, own, false, p, 256, thick, fs.to_i32(), has_ov, mut c.blocks)
             }
         }
@@ -1741,9 +2090,8 @@ pub fn Surface.cover(mut s: Surface, noise: bloodseed.noise.Octaves, biomes: [u8
         | (std.simd.u8x64.load_slice(biomes, 64) ^ vb)
         | (std.simd.u8x64.load_slice(biomes, 128) ^ vb)
         | (std.simd.u8x64.load_slice(biomes, 192) ^ vb)) != zero).bitmask() == 0
-    let flags = if uniform { BIOME_FLAGS[b0.to_u64()] } else { classify_biomes(biomes) }
+    let (flags, same_layer) = if uniform { (BIOME_FLAGS[b0.to_u64()], true) } else { classify_biomes(biomes) }
     let extra_rng = (flags & FLAG_EXTRA_RNG) != 0
-    let need_tops = (flags & FLAG_NEED_TOP) != 0
     let non_default = (flags & FLAG_NON_DEFAULT) != 0
     let has_plain_var = (flags & FLAG_PLAIN_VAR) != 0
     let has_swamp = (flags & FLAG_SWAMP) != 0
@@ -1753,7 +2101,7 @@ pub fn Surface.cover(mut s: Surface, noise: bloodseed.noise.Octaves, biomes: [u8
 
     // Fast path 1: fixed RNG, no FrozenOcean/Badlands (covers Default, Mountain/Taiga/Savanna, and Swamp).
     if !extra_rng && !has_special {
-        let (no_stone, overhang, non_stone, top_y) = scan_chunk_stone_core(c.blocks, mut first_stone)
+        let (no_stone, _, non_stone, top_y, min_air_y) = scan_chunk_stone_core(c.blocks, mut first_stone)
         let solid = ((no_stone[0] | no_stone[1] | no_stone[2] | no_stone[3])
             | (non_stone[0] | non_stone[1] | non_stone[2] | non_stone[3])) == 0
         if solid {
@@ -1761,20 +2109,36 @@ pub fn Surface.cover(mut s: Surface, noise: bloodseed.noise.Octaves, biomes: [u8
             let thick_at: [u8; 256] = [0; 256]
             if fill_256_thicks_u8(noises, mut r, mut thick_at) {
                 if has_swamp {
-                    apply_swamp_water_solid(c.x, c.z, biomes, top_y, mut first_stone, mut c.blocks)
+                    apply_swamp_water_solid(c.x, c.z, biomes, uniform, top_y, non_stone, mut first_stone, mut c.blocks)
                 }
-                if uniform && !has_plain_var {
+                if same_layer && !has_plain_var {
                     let b = bloodseed.climate.OF[b0.to_u64()]
                     let v_top = std.simd.u8x64.splat(b.top)
                     let v_und = std.simd.u8x64.splat(b.under)
                     let v_uw = std.simd.u8x64.splat(b.underwater)
-                    let v_iw = std.simd.u8x64.splat(if b.temperature < 0.15 { bloodseed.blocks.ICE } else { bloodseed.blocks.WATER })
+                    let v_iw = std.simd.u8x64.splat(BIOME_IW[b0.to_u64()])
                     for q in 0..4u64 {
                         let off = q << 6
                         apply_solid_quarter(
                             std.simd.u8x64.load_slice(first_stone, off),
                             std.simd.u8x64.load_slice(thick_at, off),
                             v_top, v_und, v_uw, v_iw, mut c.blocks, off
+                        )
+                    }
+                } else if uniform && has_plain_var {
+                    let top_a: [u8; 64] = [0; 64]
+                    let und_a: [u8; 64] = [0; 64]
+                    let v_uw = std.simd.u8x64.splat(bloodseed.blocks.GRAVEL)
+                    let v_iw = std.simd.u8x64.splat(bloodseed.blocks.WATER)
+                    let builder = bloodseed.climate.OF[b0.to_u64()].builder
+                    for q in 0..4u64 {
+                        let off = q << 6
+                        fill_plain_var_uniform_quarter(builder, noises, q, mut top_a, mut und_a)
+                        apply_solid_quarter(
+                            std.simd.u8x64.load_slice(first_stone, off),
+                            std.simd.u8x64.load_slice(thick_at, off),
+                            std.simd.u8x64.from_array(top_a), std.simd.u8x64.from_array(und_a),
+                            v_uw, v_iw, mut c.blocks, off
                         )
                     }
                 } else {
@@ -1798,21 +2162,21 @@ pub fn Surface.cover(mut s: Surface, noise: bloodseed.noise.Octaves, biomes: [u8
                 return
             }
             r = r_saved
-        }
-        if !has_swamp && (uniform || !non_default) {
-            s.cover_nonsolid_plain(noises, biomes, uniform, b0, no_stone, overhang, first_stone, mut r, mut c)
-            return
+        } else {
+            if s.cover_nonsolid_fast(noises, biomes, uniform, same_layer, has_plain_var, has_swamp, b0, no_stone, non_stone, top_y, min_air_y, mut first_stone, mut r, mut c) {
+                return
+            }
         }
     }
 
     // Fast path 2: Sand/RedSand chunks without FrozenOcean/Badlands/Swamp.
     if extra_rng && !has_special && !has_swamp {
-        if s.cover_sand_path(noises, biomes, uniform, b0, non_default, has_plain_var, mut first_stone, mut r, mut c) {
+        if s.cover_sand_path(noises, biomes, uniform, same_layer, b0, non_default, has_plain_var, mut first_stone, mut r, mut c) {
             return
         }
     }
 
-    s.cover_general(noises, biomes, extra_rng, need_tops, has_swamp, mut first_stone, mut r, mut c)
+    s.cover_general(noises, biomes, extra_rng, mut first_stone, mut r, mut c)
 }
 
 @overflow(wrap)
@@ -1845,13 +2209,16 @@ fn Surface.icebergs(s: Surface, col: Column, b: bloodseed.climate.Climate, l: La
     let ln = ln_box.view()
     let has_temp = false
     let temp: f32 = b.temperature
-    let lump = std.num.min(std.f64.abs(col.noise), simplex_unshifted(ln.lumps, fx * 0.1, fz * 0.1) * 15.0)
-    if lump > 1.8 {
-        high = std.num.min(lump * lump * 1.2, std.f64.ceil(std.f64.abs(ln.roof.simplex(fx * 0.09765625, fz * 0.09765625)) * 40.0) + 14.0)
-        temp = s.temperature(b, col.x, col.z)
-        has_temp = true
-        if temp > 0.1 { high -= 2.0 }
-        if high > 2.0 { low = SEA.to_f64() - high - 7.0; high += SEA.to_f64() } else { high = 0.0 }
+    let abs_n = std.f64.abs(col.noise)
+    if abs_n > 1.8 {
+        let lump = std.num.min(abs_n, simplex_unshifted(ln.lumps, fx * 0.1, fz * 0.1) * 15.0)
+        if lump > 1.8 {
+            high = std.num.min(lump * lump * 1.2, std.f64.ceil(std.f64.abs(ln.roof.simplex(fx * 0.09765625, fz * 0.09765625)) * 40.0) + 14.0)
+            temp = s.temperature(b, col.x, col.z)
+            has_temp = true
+            if temp > 0.1 { high -= 2.0 }
+            if high > 2.0 { low = SEA.to_f64() - high - 7.0; high += SEA.to_f64() } else { high = 0.0 }
+        }
     }
     let thick = std.f64.trunc(base_t + r.double() * 0.25).to_i32()
     let most = 2 + r.below(4)
@@ -1872,7 +2239,8 @@ fn Surface.icebergs(s: Surface, col: Column, b: bloodseed.climate.Climate, l: La
     }
     let (top, under, left, snow): (u8, u8, i32, i32) = (l.top, l.under, -1, 0)
     let (ice_to, ice_from) = (std.f64.trunc(high).to_i32(), std.f64.trunc(low).to_i32())
-    let highest = std.num.max(col.top, (ice_to + 1).to_u64())
+    let col_top = if c.blocks.len() >= 65536 && col.at < 256 { col_top_from(c.blocks, col.at, col.top) } else { 0 }
+    let highest = std.num.max(col_top, (ice_to + 1).to_u64())
     for down in 0..=highest {
         let y = (highest - down).to_i32()
         let at = y.to_u64() << 8 | col.at
