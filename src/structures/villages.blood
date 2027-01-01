@@ -1,0 +1,1077 @@
+/// Villages (plains, desert, savanna, snowy, taiga) and pillager outposts, assembled from building plans at jigsaw blocks.
+namespace bloodseed.villages
+
+const JIGSAW_FIRST: u16 = bloodseed.states.of("jigsaw[orientation=down_east]")
+const JIGSAW_LAST: u16 = JIGSAW_FIRST + 11
+const STRUCTURE_BLOCK: u16 = bloodseed.states.of("structure_block[mode=save]")
+const EMPTY_BOX: bloodseed.pieces.Box = bloodseed.pieces.Box { x0: 1, y0: 1, z0: 1, x1: 0, y1: 0, z1: 0 }
+const NO_POOL: u8 = 255
+const ID_EMPTY: u8 = 0
+const ID_BOTTOM: u8 = 1
+
+const AIR: u16 = bloodseed.states.of("air")
+const WATER: u16 = bloodseed.states.of("water[level=0]")
+const GRASS_PATH: u16 = bloodseed.states.of("grass_path")
+const GRASS_BLOCK: u16 = bloodseed.states.of("grass_block[snowy=false]")
+const DIRT: u16 = bloodseed.states.of("dirt")
+const COBBLESTONE: u16 = bloodseed.states.of("cobblestone")
+const MOSSY_COBBLESTONE: u16 = bloodseed.states.of("mossy_cobblestone")
+const COBWEB: u16 = bloodseed.states.of("cobweb")
+const TORCH: u16 = bloodseed.states.of("torch")
+const WALL_TORCH: u16 = bloodseed.states.of("wall_torch[facing=north]")
+const LANTERN: u16 = bloodseed.states.of("lantern[hanging=false,waterlogged=false]")
+const CAMPFIRE_UNLIT: u16 = bloodseed.states.of("campfire[facing=north,lit=false,signal_fire=false,waterlogged=false]")
+const WHEAT: u16 = bloodseed.states.of("wheat[age=0]")
+const CARROTS: u16 = bloodseed.states.of("carrots[age=0]")
+const POTATOES: u16 = bloodseed.states.of("potatoes[age=0]")
+const BEETROOTS: u16 = bloodseed.states.of("beetroots[age=0]")
+const MELON_STEM: u16 = bloodseed.states.of("melon_stem[age=0]")
+const PUMPKIN_STEM: u16 = bloodseed.states.of("pumpkin_stem[age=0]")
+const OAK_PLANKS: u16 = bloodseed.states.of("oak_planks")
+const OAK_LOG: u16 = bloodseed.states.of("oak_log[axis=x]")
+const OAK_STAIRS: u16 = bloodseed.states.of("oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]")
+const STRIPPED_OAK_LOG: u16 = bloodseed.states.of("stripped_oak_log[axis=x]")
+const ACACIA_PLANKS: u16 = bloodseed.states.of("acacia_planks")
+const ACACIA_LOG: u16 = bloodseed.states.of("acacia_log[axis=x]")
+const ACACIA_WOOD: u16 = bloodseed.states.of("acacia_wood[axis=x]")
+const ACACIA_STAIRS: u16 = bloodseed.states.of("acacia_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]")
+const SPRUCE_PLANKS: u16 = bloodseed.states.of("spruce_planks")
+const SPRUCE_LOG: u16 = bloodseed.states.of("spruce_log[axis=x]")
+const SPRUCE_SLAB: u16 = bloodseed.states.of("spruce_slab[type=bottom,waterlogged=false]")
+const STRIPPED_SPRUCE_LOG: u16 = bloodseed.states.of("stripped_spruce_log[axis=x]")
+const STRIPPED_SPRUCE_WOOD: u16 = bloodseed.states.of("stripped_spruce_wood[axis=x]")
+const SMOOTH_SANDSTONE: u16 = bloodseed.states.of("smooth_sandstone")
+const CUT_SANDSTONE: u16 = bloodseed.states.of("cut_sandstone")
+const SMOOTH_SANDSTONE_STAIRS: u16 = bloodseed.states.of("smooth_sandstone_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]")
+const SMOOTH_SANDSTONE_SLAB: u16 = bloodseed.states.of("smooth_sandstone_slab[type=bottom,waterlogged=false]")
+const TERRACOTTA: u16 = bloodseed.states.of("terracotta")
+const WHITE_TERRACOTTA: u16 = bloodseed.states.of("white_terracotta")
+const ORANGE_TERRACOTTA: u16 = bloodseed.states.of("orange_terracotta")
+const YELLOW_TERRACOTTA: u16 = bloodseed.states.of("yellow_terracotta")
+const RED_TERRACOTTA: u16 = bloodseed.states.of("red_terracotta")
+const GLASS_PANE_NS: u16 = bloodseed.states.of("glass_pane[east=false,north=true,south=true,waterlogged=false,west=false]")
+const GLASS_PANE_EW: u16 = bloodseed.states.of("glass_pane[east=true,north=false,south=false,waterlogged=false,west=true]")
+const BROWN_PANE_NS: u16 = bloodseed.states.of("brown_stained_glass_pane[east=false,north=true,south=true,waterlogged=false,west=false]")
+const BROWN_PANE_EW: u16 = bloodseed.states.of("brown_stained_glass_pane[east=true,north=false,south=false,waterlogged=false,west=true]")
+const HAY_AXES: [u16; 3] = [
+    bloodseed.states.of("hay_block[axis=x]")
+    bloodseed.states.of("hay_block[axis=y]")
+    bloodseed.states.of("hay_block[axis=z]")
+]
+const MELON: u16 = bloodseed.states.of("melon")
+const SNOW_1: u16 = bloodseed.states.of("snow[layers=1]")
+const BLUE_ICE: u16 = bloodseed.states.of("blue_ice")
+const PACKED_ICE: u16 = bloodseed.states.of("packed_ice")
+const PUMPKIN: u16 = bloodseed.states.of("pumpkin")
+const JACK_O_LANTERN: u16 = bloodseed.states.of("jack_o_lantern[facing=north]")
+
+/// Known jigsaw connector names in 1.16.5 village and outpost templates, pre-interned to avoid allocations.
+const KNOWN_NAMES: [str; 8] = [
+    "minecraft:empty", "minecraft:bottom", "minecraft:street", "minecraft:building_entrance"
+    "minecraft:buidling_entrance", "minecraft:entrance", "minecraft:feature", "minecraft:plate_entry"
+]
+
+/// Front facing of each jigsaw orientation (`0..12`), matching `FrontAndTop`.
+const JIGSAW_FRONT: [bloodseed.pieces.Side; 12] = [
+    .Down, .Down, .Down, .Down, .Up, .Up, .Up, .Up, .West, .East, .North, .South
+]
+
+/// Top facing of each jigsaw orientation (`0..12`), matching `FrontAndTop`.
+const JIGSAW_TOP: [bloodseed.pieces.Side; 12] = [
+    .East, .North, .South, .West, .East, .North, .South, .West, .Up, .Up, .Up, .Up
+]
+
+const TURNS: [bloodseed.turns.Turn; 4] = [.None, .Right, .Half, .Left]
+
+/// Compact 48-byte table mapping `turn * 12 + orient` to the rotated jigsaw orientation (`0..12`).
+const TURN_ORIENT: [u8; 48] = make_turn_orient()
+
+fn make_turn_orient() -> [u8; 48] {
+    let out: [u8; 48] = [0; 48]
+    for t in 0..4u64 {
+        for o in 0..12u64 {
+            out[t * 12 + o] = (bloodseed.turns.turn(JIGSAW_FIRST + o.to_u16(), TURNS[t]) - JIGSAW_FIRST).to_u8()
+        }
+    }
+    out
+}
+
+/// One jigsaw block inside a building plan, packed tightly for fast scanning.
+@derive(Copy)
+priv struct Jigsaw {
+    x: i16, y: i16, z: i16
+    orient: u8
+    pool: u8
+    name: u8
+    target: u8
+    rollable: bool
+}
+
+/// Cached plan size, slice into `Cache.jigsaws`, bitmask of jigsaw `name` ids, expansion height (`-1` until needed), and whether any block is placed.
+@derive(Copy)
+priv struct PlanInfo {
+    sx: i16, sy: i16, sz: i16
+    jstart: u32
+    jlen: u16
+    name_mask: u16
+    expand_h: i16
+    has_blocks: bool
+}
+
+/// Compact 32-bit bounding box for fast collision scans in free space.
+@derive(Copy)
+priv struct Box32 { x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32 }
+
+@inline(always)
+priv fn to_box32(b: bloodseed.pieces.Box) -> Box32 {
+    Box32 { x0: b.x0.to_i32(), y0: b.y0.to_i32(), z0: b.z0.to_i32(), x1: b.x1.to_i32(), y1: b.y1.to_i32(), z1: b.z1.to_i32() }
+}
+
+/// Outer free space (`mid +- 80`) stored as parallel coordinate arrays for 8-wide SIMD collision checks.
+/// Because all placed boxes are integer-aligned and candidate checks deflate by 0.25 on every face,
+/// fitting inside `outer \ union(used)` is identical to containment in `outer` and disjointness from `used`.
+priv struct OuterSpace {
+    outer: Box32
+    x0: Vec<i32>, x1: Vec<i32>
+    z0: Vec<i32>, z1: Vec<i32>
+    y0: Vec<i32>, y1: Vec<i32>
+}
+
+fn OuterSpace.new(outer: Box32, first: Box32) -> OuterSpace {
+    let s = OuterSpace {
+        outer
+        x0: Vec.with_capacity(96), x1: Vec.with_capacity(96)
+        z0: Vec.with_capacity(96), z1: Vec.with_capacity(96)
+        y0: Vec.with_capacity(96), y1: Vec.with_capacity(96)
+    }
+    s.add(first)
+    s
+}
+
+@inline(always)
+fn OuterSpace.add(mut s: OuterSpace, b: Box32) {
+    s.x0.push(b.x0); s.x1.push(b.x1)
+    s.z0.push(b.z0); s.z1.push(b.z1)
+    s.y0.push(b.y0); s.y1.push(b.y1)
+}
+
+@inline @overflow(wrap)
+fn OuterSpace.fits(s: OuterSpace, b: Box32) -> bool {
+    if b.x0 < s.outer.x0 || b.x1 > s.outer.x1 || b.y0 < s.outer.y0 || b.y1 > s.outer.y1 || b.z0 < s.outer.z0 || b.z1 > s.outer.z1 { return false }
+    let (bx0, bx1) = (std.simd.i32x8.splat(b.x0), std.simd.i32x8.splat(b.x1))
+    let (bz0, bz1) = (std.simd.i32x8.splat(b.z0), std.simd.i32x8.splat(b.z1))
+    let (by0, by1) = (std.simd.i32x8.splat(b.y0), std.simd.i32x8.splat(b.y1))
+    let k = s.x0.len()
+    while k >= 8 {
+        k -= 8
+        let mx = std.simd.boolx8.bitmask((bx1 >= std.simd.i32x8.load_slice(s.x0, k)) & (bx0 <= std.simd.i32x8.load_slice(s.x1, k)))
+        if mx == 0 { continue }
+        let mz = mx & std.simd.boolx8.bitmask((bz1 >= std.simd.i32x8.load_slice(s.z0, k)) & (bz0 <= std.simd.i32x8.load_slice(s.z1, k)))
+        if mz == 0 { continue }
+        if (mz & std.simd.boolx8.bitmask((by1 >= std.simd.i32x8.load_slice(s.y0, k)) & (by0 <= std.simd.i32x8.load_slice(s.y1, k)))) != 0 { return false }
+    }
+    while k > 0 {
+        k -= 1
+        if b.x1 >= s.x0[k] && b.x0 <= s.x1[k] && b.z1 >= s.z0[k] && b.z0 <= s.z1[k] && b.y1 >= s.y0[k] && b.y0 <= s.y1[k] { return false }
+    }
+    true
+}
+
+/// Inner free space for pieces attached inside a parent piece's bounding box.
+priv struct InnerSpace {
+    outer: Box32
+    used: Vec<Box32>
+}
+
+@inline @overflow(wrap)
+priv fn InnerSpace.fits(s: InnerSpace, b: Box32) -> bool {
+    if b.x0 < s.outer.x0 || b.x1 > s.outer.x1 || b.y0 < s.outer.y0 || b.y1 > s.outer.y1 || b.z0 < s.outer.z0 || b.z1 > s.outer.z1 { return false }
+    let k = s.used.len()
+    while k > 0 {
+        k -= 1
+        let u = s.used[k]
+        if b.x1 >= u.x0 && b.x0 <= u.x1 && b.z1 >= u.z0 && b.z0 <= u.z1 && b.y1 >= u.y0 && b.y0 <= u.y1 { return false }
+    }
+    true
+}
+
+/// One placed piece of a village or pillager outpost.
+@derive(Copy)
+pub struct Piece {
+    pub element: bloodseed.pools.Element
+    pub rigid: bool
+    pub has_blocks: bool
+    pub x: i64, pub y: i64, pub z: i64
+    pub ground: i64
+    pub turn: bloodseed.turns.Turn
+    pub box: bloodseed.pieces.Box
+}
+
+/// One junction between two pieces, kept for ground levelling.
+@derive(Copy)
+pub struct Junction { pub x: i64, pub y: i64, pub z: i64, pub delta: i64 }
+
+/// A laid out village or pillager outpost.
+pub struct Village {
+    pub outpost: bool
+    pub bounds: bloodseed.pieces.Box
+    pub items: Vec<Piece>
+    pub juncs: Vec<Junction>
+}
+
+/// Lays out a village starting in chunk (`x`, `z`).
+pub fn make(mut b: bloodseed.structures.Builder, x: i64, z: i64) -> Village fails { bloodseed.templates.NotTheGame } {
+    let .Some(pool) = bloodseed.pools.village_start(b.places.biome(x, z)) else {
+        return Village { outpost: false, bounds: EMPTY_BOX, items: [], juncs: [] }
+    }
+    layout(mut b, false, pool, 6, x, z)?
+}
+
+/// Lays out a pillager outpost starting in chunk (`x`, `z`).
+pub fn outpost(mut b: bloodseed.structures.Builder, x: i64, z: i64) -> Village fails { bloodseed.templates.NotTheGame } {
+    layout(mut b, true, bloodseed.pools.OUTPOST_START, 7, x, z)?
+}
+
+/// The game's name of every piece and its box, in placement order.
+pub fn Village.pieces(v: Village) -> Vec<(str, bloodseed.pieces.Box)> {
+    [("jigsaw", p.box) for p in v.items]
+}
+
+/// For every piece, its box, whether it is rigid, and its ground level delta.
+pub fn Village.levels(v: Village) -> Vec<(bloodseed.pieces.Box, bool, i64)> {
+    [(p.box, p.rigid, p.ground) for p in v.items]
+}
+
+/// All junctions `(x, ground y, z, delta y)` recorded across the structure, grouped in piece order.
+pub fn Village.junctions(v: Village) -> Vec<(i64, i64, i64, i64)> {
+    [(j.x, j.y, j.z, j.delta) for j in v.juncs]
+}
+
+/// What this village or outpost wants from ground levelling.
+pub fn Village.footing(v: Village) -> bloodseed.footing.Footing {
+    let houses = [(p.box, p.box.y0 + p.ground) for p in v.items if p.rigid]
+    let joints = [(j.x, j.y, j.z) for j in v.juncs]
+    bloodseed.footing.Footing { houses, joints }
+}
+
+/// Helper constructors for processor rules.
+priv fn rule_block(block: u16, output: u16) -> bloodseed.stamp.Rule {
+    bloodseed.stamp.Rule { input: .Block(block), location: .Always, output }
+}
+
+priv fn rule_rand(block: u16, chance: f32, output: u16) -> bloodseed.stamp.Rule {
+    bloodseed.stamp.Rule { input: .RandomBlock { block, chance }, location: .Always, output }
+}
+
+priv fn rule_state(state: u16, output: u16) -> bloodseed.stamp.Rule {
+    bloodseed.stamp.Rule { input: .State(state), location: .Always, output }
+}
+
+priv fn rule_loc(block: u16, loc: u16, output: u16) -> bloodseed.stamp.Rule {
+    bloodseed.stamp.Rule { input: .Block(block), location: .Block(loc), output }
+}
+
+priv fn street_rules(planks: u16, grass_chance: f32) -> bloodseed.stamp.Processor {
+    .Rules([
+        rule_loc(GRASS_PATH, WATER, planks)
+        rule_rand(GRASS_PATH, grass_chance, GRASS_BLOCK)
+        rule_loc(GRASS_BLOCK, WATER, WATER)
+        rule_loc(DIRT, WATER, WATER)
+    ])
+}
+
+/// Converts a pool processor list into its `bloodseed.stamp.Processor`, if any.
+priv fn proc_of(p: bloodseed.pools.Proc) -> Option<bloodseed.stamp.Processor> {
+    let doors = bloodseed.stamp.Rule { input: .Tag(.Doors), location: .Always, output: AIR }
+    match p {
+        .None => .None
+        .OutpostRot => .Some(.Rot(0.05))
+        .Moss10 => .Some(.Rules([rule_rand(COBBLESTONE, 0.1, MOSSY_COBBLESTONE)]))
+        .Moss20 => .Some(.Rules([rule_rand(COBBLESTONE, 0.2, MOSSY_COBBLESTONE)]))
+        .Moss70 => .Some(.Rules([rule_rand(COBBLESTONE, 0.7, MOSSY_COBBLESTONE)]))
+        .FarmDesert => .Some(.Rules([rule_rand(WHEAT, 0.2, BEETROOTS), rule_rand(WHEAT, 0.1, MELON_STEM)]))
+        .FarmPlains => .Some(.Rules([rule_rand(WHEAT, 0.3, CARROTS), rule_rand(WHEAT, 0.2, POTATOES), rule_rand(WHEAT, 0.1, BEETROOTS)]))
+        .FarmSavanna => .Some(.Rules([rule_rand(WHEAT, 0.1, MELON_STEM)]))
+        .FarmSnowy => .Some(.Rules([rule_rand(WHEAT, 0.1, CARROTS), rule_rand(WHEAT, 0.8, POTATOES)]))
+        .FarmTaiga => .Some(.Rules([rule_rand(WHEAT, 0.3, PUMPKIN_STEM), rule_rand(WHEAT, 0.2, POTATOES)]))
+        .StreetPlains => .Some(street_rules(OAK_PLANKS, 0.1))
+        .StreetSavanna => .Some(street_rules(ACACIA_PLANKS, 0.2))
+        .StreetSnowyTaiga => .Some(street_rules(SPRUCE_PLANKS, 0.2))
+        .ZombieDesert => .Some(.Rules([
+            doors, rule_block(TORCH, AIR), rule_block(WALL_TORCH, AIR)
+            rule_rand(SMOOTH_SANDSTONE, 0.08, COBWEB), rule_rand(CUT_SANDSTONE, 0.1, COBWEB)
+            rule_rand(TERRACOTTA, 0.08, COBWEB), rule_rand(SMOOTH_SANDSTONE_STAIRS, 0.08, COBWEB)
+            rule_rand(SMOOTH_SANDSTONE_SLAB, 0.08, COBWEB)
+            rule_rand(WHEAT, 0.2, BEETROOTS), rule_rand(WHEAT, 0.1, MELON_STEM)
+        ]))
+        .ZombiePlains => .Some(.Rules([
+            rule_rand(COBBLESTONE, 0.8, MOSSY_COBBLESTONE), doors, rule_block(TORCH, AIR), rule_block(WALL_TORCH, AIR)
+            rule_rand(COBBLESTONE, 0.07, COBWEB), rule_rand(MOSSY_COBBLESTONE, 0.07, COBWEB)
+            rule_rand(WHITE_TERRACOTTA, 0.07, COBWEB), rule_rand(OAK_LOG, 0.05, COBWEB)
+            rule_rand(OAK_PLANKS, 0.1, COBWEB), rule_rand(OAK_STAIRS, 0.1, COBWEB), rule_rand(STRIPPED_OAK_LOG, 0.02, COBWEB)
+            rule_rand(GLASS_PANE_NS, 0.5, COBWEB), rule_state(GLASS_PANE_NS, BROWN_PANE_NS), rule_state(GLASS_PANE_EW, BROWN_PANE_EW)
+            rule_rand(WHEAT, 0.3, CARROTS), rule_rand(WHEAT, 0.2, POTATOES), rule_rand(WHEAT, 0.1, BEETROOTS)
+        ]))
+        .ZombieSavanna => .Some(.Rules([
+            doors, rule_block(TORCH, AIR), rule_block(WALL_TORCH, AIR)
+            rule_rand(ACACIA_PLANKS, 0.2, COBWEB), rule_rand(ACACIA_STAIRS, 0.2, COBWEB)
+            rule_rand(ACACIA_LOG, 0.05, COBWEB), rule_rand(ACACIA_WOOD, 0.05, COBWEB)
+            rule_rand(ORANGE_TERRACOTTA, 0.05, COBWEB), rule_rand(YELLOW_TERRACOTTA, 0.05, COBWEB), rule_rand(RED_TERRACOTTA, 0.05, COBWEB)
+            rule_rand(GLASS_PANE_NS, 0.5, COBWEB), rule_state(GLASS_PANE_NS, BROWN_PANE_NS), rule_state(GLASS_PANE_EW, BROWN_PANE_EW)
+            rule_rand(WHEAT, 0.1, MELON_STEM)
+        ]))
+        .ZombieSnowy => .Some(.Rules([
+            doors, rule_block(TORCH, AIR), rule_block(WALL_TORCH, AIR), rule_block(LANTERN, AIR)
+            rule_rand(SPRUCE_PLANKS, 0.2, COBWEB), rule_rand(SPRUCE_SLAB, 0.4, COBWEB)
+            rule_rand(STRIPPED_SPRUCE_LOG, 0.05, COBWEB), rule_rand(STRIPPED_SPRUCE_WOOD, 0.05, COBWEB)
+            rule_rand(GLASS_PANE_NS, 0.5, COBWEB), rule_state(GLASS_PANE_NS, BROWN_PANE_NS), rule_state(GLASS_PANE_EW, BROWN_PANE_EW)
+            rule_rand(WHEAT, 0.1, CARROTS), rule_rand(WHEAT, 0.8, POTATOES)
+        ]))
+        .ZombieTaiga => .Some(.Rules([
+            rule_rand(COBBLESTONE, 0.8, MOSSY_COBBLESTONE), doors, rule_block(TORCH, AIR), rule_block(WALL_TORCH, AIR)
+            rule_block(CAMPFIRE_UNLIT, CAMPFIRE_UNLIT)
+            rule_rand(COBBLESTONE, 0.08, COBWEB), rule_rand(SPRUCE_LOG, 0.08, COBWEB)
+            rule_rand(GLASS_PANE_NS, 0.5, COBWEB), rule_state(GLASS_PANE_NS, BROWN_PANE_NS), rule_state(GLASS_PANE_EW, BROWN_PANE_EW)
+            rule_rand(WHEAT, 0.3, PUMPKIN_STEM), rule_rand(WHEAT, 0.2, POTATOES)
+        ]))
+    }
+}
+
+/// Stamps one `LegacySinglePoolElement` plan into the scene, matching `LegacySinglePoolElement.place`.
+priv fn stamp_plan(
+    mut jar: bloodseed.templates.Jar, plan: u16, proc: bloodseed.pools.Proc, rigid: bool,
+    pos: (i64, i64, i64), origin: (i64, i64, i64), turn: bloodseed.turns.Turn, clip: bloodseed.pieces.Box,
+    mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random
+) -> bool fails { bloodseed.templates.NotTheGame } {
+    let procs: Vec<bloodseed.stamp.Processor> = Vec.with_capacity(4)
+    procs.push(.JigsawReplace)
+    if proc != .None { if proc_of(proc) is .Some(pr) { procs.push(pr) } }
+    if !rigid { procs.push(.Gravity { top: .OldSurface, offset: -1 }) }
+    procs.push(bloodseed.stamp.Processor.ignore_structure_and_air())
+    let set = bloodseed.stamp.Settings {
+        turn, clip: .Some(clip), keep_liquids: true, known_shape: true, ignore_entities: false, processors: procs
+    }
+    bloodseed.stamp.place(jar.plan(bloodseed.pools.PLANS[plan.to_u64()])?, mut s, pos, origin, mut set, mut r)
+}
+
+/// Builds the part of the village or outpost that lies in the middle chunk of the scene.
+pub fn Village.build(v: Village, mut b: bloodseed.structures.Builder, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random) fails { bloodseed.templates.NotTheGame } {
+    if v.items.len() == 0 { return }
+    let clip = bloodseed.pieces.chunk_box(s.cx, s.cz)
+    if !v.bounds.meets(clip) { return }
+    let first = v.items[0].box
+    let mid = first.centre()
+    let origin = (mid.0, first.y0, mid.2)
+    s.turned = false
+    let (ice_t, pump_t) = (false, false)
+    let info: Option<bloodseed.noise.Octaves> = .None
+    let .Some(jar) = b.jar.take() else { return }
+    let err: Option<bloodseed.templates.NotTheGame> = .None
+    for piece in v.items {
+        if !piece.has_blocks || !piece.box.meets(clip) { continue }
+        match piece.element {
+            .Empty => ()
+            .Feature { feature } => {
+                place_feature(feature, mut s, mut r, mut ice_t, mut pump_t, mut info, piece.x - s.cx * 16, piece.y, piece.z - s.cz * 16)
+            }
+            .Plan { plan, proc } => {
+                let _ = stamp_plan(mut jar, plan, proc, piece.rigid, (piece.x, piece.y, piece.z), origin, piece.turn, clip, mut s, mut r) catch {
+                    e => { err = .Some(e); break }
+                }
+            }
+            .Tower => {
+                let ok = stamp_plan(mut jar, bloodseed.pools.WATCHTOWER, .None, true, (piece.x, piece.y, piece.z), origin, piece.turn, clip, mut s, mut r) catch {
+                    e => { err = .Some(e); break }
+                }
+                if ok {
+                    let _ = stamp_plan(mut jar, bloodseed.pools.WATCHTOWER_OVERGROWN, .OutpostRot, true, (piece.x, piece.y, piece.z), origin, piece.turn, clip, mut s, mut r) catch {
+                        e => { err = .Some(e); break }
+                    }
+                }
+            }
+        }
+    }
+    b.jar = .Some(jar)
+    if err is .Some(e) { fail e }
+}
+
+/// Draws from a 2-entry `WeightedStateProvider`, updating its sorted order in `turned`.
+priv fn pick_weighted(first: u16, w1: i32, second: u16, w2: i32, mut turned: bool, mut r: bloodseed.java_random.Random) -> u16 {
+    let ((s0, a), (s1, b)) = if turned { ((second, w2), (first, w1)) } else { ((first, w1), (second, w2)) }
+    let f0 = r.float().to_f64()
+    let f1 = r.float().to_f64()
+    let k0 = -std.f64.pow(f0, (1.0f32 / a.to_f32()).to_f64())
+    let k1 = -std.f64.pow(f1, (1.0f32 / b.to_f32()).to_f64())
+    if k1 < k0 { turned = !turned; s1 } else { s0 }
+}
+
+/// Places a village block pile (`hay`, `melon`, `snow`, `ice` or `pumpkin`) in `betweenClosed` (`z`, `y`, `x`) order.
+priv fn block_pile(kind: u8, mut turned: bool, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) {
+    if y < 5 { return }
+    let rx = 2 + r.below(2).to_i64()
+    let rz = 2 + r.below(2).to_i64()
+    for oz in -rz..=rz {
+        for oy in 0..=1i64 {
+            for ox in -rx..=rx {
+                let a = r.float() * 10.0f32
+                let b = r.float() * 6.0f32
+                let ok_dist = (ox * ox + oz * oz).to_f32() <= a - b
+                if !ok_dist && r.float().to_f64() >= 0.031 { continue }
+                let (px, py, pz) = (x + ox, y + oy, z + oz)
+                if !bloodseed.scene.inside(px, py, pz) || !s.is(px, py, pz, bloodseed.states.AIR) { continue }
+                let below = s.get(px, py - 1, pz)
+                let ok_ground = if below == GRASS_PATH { r.next(1) != 0 } else { bloodseed.states.is(below, bloodseed.states.STURDY_UP) }
+                if !ok_ground { continue }
+                let state = match kind {
+                    0 => HAY_AXES[r.below(3).to_u64()]
+                    1 => MELON
+                    2 => SNOW_1
+                    3 => pick_weighted(BLUE_ICE, 1, PACKED_ICE, 5, mut turned, mut r)
+                    _ => pick_weighted(PUMPKIN, 19, JACK_O_LANTERN, 1, mut turned, mut r)
+                }
+                s.set(px, py, pz, state)
+            }
+        }
+    }
+}
+
+priv fn patch_noise(mut info: Option<bloodseed.noise.Octaves>) -> bloodseed.noise.Octaves {
+    if info is .Some(n) { return n.clone() }
+    let r = bloodseed.java_random.Random.new(2345)
+    let n = bloodseed.noise.Octaves.new(mut r, 1)
+    info = .Some(n.clone())
+    n
+}
+
+/// Applies one boundary face update using `bloodseed.shapes.after`, matching `StructureTemplate.updateShapeAtEdge`.
+priv fn tree_edge_step(mut s: bloodseed.scene.Scene, x1: i64, y1: i64, z1: i64, d: bloodseed.pieces.Side) {
+    let (dx, dy, dz) = d.step()
+    let (x2, y2, z2) = (x1 + dx, y1 + dy, z1 + dz)
+    let s1 = if bloodseed.scene.inside(x1, y1, z1) { s.get(x1, y1, z1) } else { AIR }
+    let s2 = if bloodseed.scene.inside(x2, y2, z2) { s.get(x2, y2, z2) } else { AIR }
+    let n1 = bloodseed.shapes.after(s, x1, y1, z1, s1, d, s2)
+    if n1 != s1 && bloodseed.scene.inside(x1, y1, z1) { s.set(x1, y1, z1, n1) }
+    let n2 = bloodseed.shapes.after(s, x2, y2, z2, s2, d.opposite(), n1)
+    if n2 != s2 && bloodseed.scene.inside(x2, y2, z2) { s.set(x2, y2, z2, n2) }
+}
+
+/// Places a village tree and runs full `bloodseed.shapes.after` updates on its exposed boundary faces
+/// (updating adjacent fences, walls, snow layers, and other structure blocks `trees.blood` does not cover).
+priv fn place_village_tree(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) {
+    let sy = if bloodseed.scene.inside(x, 0, z) { s.height(.Floor, x, z) } else { y }
+    let (x0, x1) = (std.num.max(-16i64, x - 6), std.num.min(31i64, x + 6))
+    let (z0, z1) = (std.num.max(-16i64, z - 6), std.num.min(31i64, z + 6))
+    let (y0, y1) = (std.num.max(0i64, sy), std.num.min(255i64, sy + 13))
+    if x0 > x1 || y0 > y1 || z0 > z1 {
+        let _ = bloodseed.trees.tree(t, mut s, mut r, x, y, z)
+        return
+    }
+    let (nx, ny, nz) = ((x1 - x0 + 1).to_u64(), (y1 - y0 + 1).to_u64(), (z1 - z0 + 1).to_u64())
+    let snap: Vec<u16> = Vec.with_capacity(nx * ny * nz)
+    for px in x0..=x1 { for py in y0..=y1 { for pz in z0..=z1 { snap.push(s.get(px, py, pz)) } } }
+    if !bloodseed.trees.tree(t, mut s, mut r, x, y, z) { return }
+    let (bx0, by0, bz0, bx1, by1, bz1) = (std.i64.MAX, std.i64.MAX, std.i64.MAX, std.i64.MIN, std.i64.MIN, std.i64.MIN)
+    let tree_cells: Vec<(i64, i64, i64)> = []
+    let k: u64 = 0
+    for px in x0..=x1 { for py in y0..=y1 { for pz in z0..=z1 {
+        let now = s.get(px, py, pz)
+        if now != snap[k] && bloodseed.states.is(now, bloodseed.states.LOGS | bloodseed.states.LEAVES) {
+            if px < bx0 { bx0 = px }; if px > bx1 { bx1 = px }
+            if py < by0 { by0 = py }; if py > by1 { by1 = py }
+            if pz < bz0 { bz0 = pz }; if pz > bz1 { bz1 = pz }
+            tree_cells.push((px, py, pz))
+        }
+        k += 1
+    } } }
+    if bx0 > bx1 { return }
+    let (sx, sy2, sz) = ((bx1 - bx0 + 1).to_u64(), (by1 - by0 + 1).to_u64(), (bz1 - bz0 + 1).to_u64())
+    let bits: Vec<u64> = Vec.filled((sx * sy2 * sz + 63) / 64, 0)
+    for (px, py, pz) in tree_cells {
+        let i = ((px - bx0).to_u64() * sy2 + (py - by0).to_u64()) * sz + (pz - bz0).to_u64()
+        bits[i >> 6] |= 1u64 << (i & 63)
+    }
+    for ix in 0..sx { for iy in 0..sy2 {
+        let (prev, base) = (false, (ix * sy2 + iy) * sz)
+        for iz in 0..=sz {
+            let cur = iz < sz && ((bits[(base + iz) >> 6] >> ((base + iz) & 63)) & 1 == 1)
+            if !prev && cur { tree_edge_step(mut s, bx0 + ix.to_i64(), by0 + iy.to_i64(), bz0 + iz.to_i64(), .North) }
+            if prev && !cur { tree_edge_step(mut s, bx0 + ix.to_i64(), by0 + iy.to_i64(), bz0 + iz.to_i64() - 1, .South) }
+            prev = cur
+        }
+    } }
+    for iz in 0..sz { for ix in 0..sx {
+        let prev = false
+        for iy in 0..=sy2 {
+            let i = (ix * sy2 + iy) * sz + iz
+            let cur = iy < sy2 && ((bits[i >> 6] >> (i & 63)) & 1 == 1)
+            if !prev && cur { tree_edge_step(mut s, bx0 + ix.to_i64(), by0 + iy.to_i64(), bz0 + iz.to_i64(), .Down) }
+            if prev && !cur { tree_edge_step(mut s, bx0 + ix.to_i64(), by0 + iy.to_i64() - 1, bz0 + iz.to_i64(), .Up) }
+            prev = cur
+        }
+    } }
+    for iy in 0..sy2 { for iz in 0..sz {
+        let prev = false
+        for ix in 0..=sx {
+            let i = (ix * sy2 + iy) * sz + iz
+            let cur = ix < sx && ((bits[i >> 6] >> (i & 63)) & 1 == 1)
+            if !prev && cur { tree_edge_step(mut s, bx0 + ix.to_i64(), by0 + iy.to_i64(), bz0 + iz.to_i64(), .West) }
+            if prev && !cur { tree_edge_step(mut s, bx0 + ix.to_i64() - 1, by0 + iy.to_i64(), bz0 + iz.to_i64(), .East) }
+            prev = cur
+        }
+    } }
+}
+
+priv fn place_feature(feat: bloodseed.pools.Feature, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, mut ice_t: bool, mut pump_t: bool, mut info: Option<bloodseed.noise.Octaves>, x: i64, y: i64, z: i64) {
+    let dummy = false
+    match feat {
+        .Cactus => { let _ = bloodseed.plants.patch(bloodseed.plans.PATCHES[9], patch_noise(mut info), mut s, mut r, x, y, z) }
+        .BerryBush => { let _ = bloodseed.plants.patch(bloodseed.plans.PATCHES[16], patch_noise(mut info), mut s, mut r, x, y, z) }
+        .TaigaGrass => { let _ = bloodseed.plants.patch(bloodseed.plans.PATCHES[15], patch_noise(mut info), mut s, mut r, x, y, z) }
+        .PlainsFlower => { let _ = bloodseed.plants.patch(bloodseed.plans.PATCHES[7], patch_noise(mut info), mut s, mut r, x, y, z) }
+        .OakTree => place_village_tree(bloodseed.plans.TREES[1], mut s, mut r, x, y, z)
+        .PineTree => place_village_tree(bloodseed.plans.TREES[8], mut s, mut r, x, y, z)
+        .AcaciaTree => place_village_tree(bloodseed.plans.TREES[17], mut s, mut r, x, y, z)
+        .SpruceTree => place_village_tree(bloodseed.plans.TREES[4], mut s, mut r, x, y, z)
+        .HayPile => block_pile(0, mut dummy, mut s, mut r, x, y, z)
+        .MelonPile => block_pile(1, mut dummy, mut s, mut r, x, y, z)
+        .SnowPile => block_pile(2, mut dummy, mut s, mut r, x, y, z)
+        .IcePile => block_pile(3, mut ice_t, mut s, mut r, x, y, z)
+        .PumpkinPile => block_pile(4, mut pump_t, mut s, mut r, x, y, z)
+    }
+}
+
+priv struct Cache {
+    index: [i16; 487]
+    infos: Vec<PlanInfo>
+    jigsaws: Vec<Jigsaw>
+    pool_max: [i16; 66]
+    extra_names: Vec<str>
+}
+
+priv fn Cache.new() -> Cache {
+    Cache {
+        index: [-1; 487], infos: Vec.with_capacity(48), jigsaws: Vec.with_capacity(128)
+        pool_max: [-1; 66], extra_names: []
+    }
+}
+
+priv fn known_name(text: str) -> Option<u8> {
+    for i in 0..8u64 { if KNOWN_NAMES[i] == text { return .Some(i.to_u8()) } }
+    .None
+}
+
+priv fn Cache.intern_extra(mut c: Cache, move text: str) -> u8 {
+    for i in 0..c.extra_names.len() { if c.extra_names[i] == text { return (8 + i).to_u8() } }
+    let id = (8 + c.extra_names.len()).to_u8()
+    c.extra_names.push(text)
+    id
+}
+
+@overflow(wrap)
+priv fn Cache.plan_slot(mut c: Cache, mut jar: bloodseed.templates.Jar, plan: u16) -> u64 fails { bloodseed.templates.NotTheGame } {
+    let got = c.index[plan.to_u64()]
+    if got >= 0 { return got.to_u64() }
+    let t = jar.plan(bloodseed.pools.PLANS[plan.to_u64()])?
+    let size = t.size
+    let jstart = c.jigsaws.len()
+    let mask: u16 = 0
+    let has_blocks = false
+    if t.looks.len() > 0 {
+        // All blocks with NBT (including every jigsaw block) sit at the end of `looks[0]`, sorted by (y, x, z).
+        let k = t.looks[0].len()
+        while k > 0 {
+            k -= 1
+            let blk = t.looks[0][k]
+            let .Some(tag) = blk.data else { k += 1; break }
+            if blk.state < JIGSAW_FIRST || blk.state > JIGSAW_LAST {
+                if blk.state != AIR && !bloodseed.stamp.same_block(blk.state, STRUCTURE_BLOCK) { has_blocks = true }
+                continue
+            }
+            let orient = (blk.state - JIGSAW_FIRST).to_u8()
+            let front = JIGSAW_FRONT[orient.to_u64()]
+            let (pool, name, target, rollable): (u8, u8, u8, bool) = (NO_POOL, ID_EMPTY, ID_EMPTY, front == .Up || front == .Down)
+            if tag is .Fields(all) {
+                for (field_name, field_val) in all {
+                    if field_val is .Text(s) {
+                        if field_name == "pool" { pool = if bloodseed.pools.find(s) is .Some(id) { id.to_u8() } else { NO_POOL } }
+                        else if field_name == "name" { name = known_name(s) ?? c.intern_extra(s.clone()) }
+                        else if field_name == "target" { target = known_name(s) ?? c.intern_extra(s.clone()) }
+                        else if field_name == "joint" {
+                            if s == "rollable" { rollable = true } else if s == "aligned" { rollable = false }
+                        } else if field_name == "final_state" {
+                            if s != "minecraft:air" && s != "air" && s != "minecraft:structure_void" && s != "structure_void" { has_blocks = true }
+                        }
+                    }
+                }
+            }
+            if name < 16 { mask |= 1u16 << name.to_u16() } else { mask |= 0x8000u16 }
+            c.jigsaws.push(Jigsaw { x: blk.x.to_i16(), y: blk.y.to_i16(), z: blk.z.to_i16(), orient, pool, name, target, rollable })
+        }
+        if !has_blocks {
+            for i in 0..k {
+                let st = t.looks[0][i].state
+                if st != AIR && !bloodseed.stamp.same_block(st, STRUCTURE_BLOCK) { has_blocks = true; break }
+            }
+        }
+        // Reverse the slice just pushed so jigsaws stay in forward (y, x, z) template order.
+        let (lo, hi) = (jstart, c.jigsaws.len())
+        while lo + 1 < hi {
+            hi -= 1
+            let tmp = c.jigsaws[lo]
+            c.jigsaws[lo] = c.jigsaws[hi]
+            c.jigsaws[hi] = tmp
+            lo += 1
+        }
+    }
+    let jlen = (c.jigsaws.len() - jstart).to_u16()
+    let slot = c.infos.len()
+    c.infos.push(PlanInfo { sx: size.0.to_i16(), sy: size.1.to_i16(), sz: size.2.to_i16(), jstart: jstart.to_u32(), jlen, name_mask: mask, expand_h: if size.1 > 16 { 0 } else { -1 }, has_blocks })
+    c.index[plan.to_u64()] = slot.to_i16()
+    slot
+}
+
+@inline(always)
+priv fn turn_idx(t: bloodseed.turns.Turn) -> u64 { match t { .None => 0, .Right => 1, .Half => 2, .Left => 3 } }
+
+@inline(always) @overflow(wrap)
+priv fn rotate_pos(x: i64, y: i64, z: i64, turn: bloodseed.turns.Turn) -> (i64, i64, i64) {
+    match turn { .None => (x, y, z), .Right => (-z, y, x), .Half => (-x, y, -z), .Left => (z, y, -x) }
+}
+
+@inline(always) @overflow(wrap)
+priv fn box_of_size(sx: i64, sy: i64, sz: i64, ox: i64, oy: i64, oz: i64, turn: bloodseed.turns.Turn) -> bloodseed.pieces.Box {
+    match turn {
+        .None => bloodseed.pieces.Box { x0: ox, y0: oy, z0: oz, x1: ox + sx - 1, y1: oy + sy - 1, z1: oz + sz - 1 }
+        .Right => bloodseed.pieces.Box { x0: ox - sz + 1, y0: oy, z0: oz, x1: ox, y1: oy + sy - 1, z1: oz + sx - 1 }
+        .Half => bloodseed.pieces.Box { x0: ox - sx + 1, y0: oy, z0: oz - sz + 1, x1: ox, y1: oy + sy - 1, z1: oz }
+        .Left => bloodseed.pieces.Box { x0: ox, y0: oy, z0: oz - sx + 1, x1: ox + sz - 1, y1: oy + sy - 1, z1: oz }
+    }
+}
+
+priv fn Cache.element_box(mut c: Cache, mut jar: bloodseed.templates.Jar, el: bloodseed.pools.Element, ox: i64, oy: i64, oz: i64, turn: bloodseed.turns.Turn) -> bloodseed.pieces.Box fails { bloodseed.templates.NotTheGame } {
+    match el {
+        .Plan { plan, .. } => {
+            let info = c.infos[c.plan_slot(mut jar, plan)?]
+            box_of_size(info.sx.to_i64(), info.sy.to_i64(), info.sz.to_i64(), ox, oy, oz, turn)
+        }
+        .Tower => {
+            let i0 = c.infos[c.plan_slot(mut jar, bloodseed.pools.WATCHTOWER)?]
+            let i1 = c.infos[c.plan_slot(mut jar, bloodseed.pools.WATCHTOWER_OVERGROWN)?]
+            box_of_size(i0.sx.to_i64(), i0.sy.to_i64(), i0.sz.to_i64(), ox, oy, oz, turn)
+                .with(box_of_size(i1.sx.to_i64(), i1.sy.to_i64(), i1.sz.to_i64(), ox, oy, oz, turn))
+        }
+        .Feature { .. } | .Empty => bloodseed.pieces.Box { x0: ox, y0: oy, z0: oz, x1: ox, y1: oy, z1: oz }
+    }
+}
+
+/// Maximum Y span of all entries in a pool (used for the expansion hack).
+/// Matches the game's `EmptyPoolElement` unknown-box Y span wraparound (`2`).
+priv fn Cache.pool_max_height(mut c: Cache, mut jar: bloodseed.templates.Jar, pool: u16) -> i64 fails { bloodseed.templates.NotTheGame } {
+    let cached = c.pool_max[pool.to_u64()]
+    if cached >= 0 { return cached.to_i64() }
+    let p = bloodseed.pools.POOLS[pool.to_u64()]
+    let best: i64 = 0
+    for i in 0..p.count.to_u64() {
+        let e = bloodseed.pools.ENTRIES[p.first.to_u64() + i]
+        if e.weight == 0 { continue }
+        let h: i64 = match e.element {
+            .Empty => 2
+            .Feature { .. } => 1
+            .Plan { plan, .. } => {
+                let got = c.index[plan.to_u64()]
+                if got >= 0 { c.infos[got.to_u64()].sy.to_i64() } else { jar.plan(bloodseed.pools.PLANS[plan.to_u64()])?.size.1 }
+            }
+            .Tower => std.num.max(
+                jar.plan(bloodseed.pools.PLANS[bloodseed.pools.WATCHTOWER.to_u64()])?.size.1
+                jar.plan(bloodseed.pools.PLANS[bloodseed.pools.WATCHTOWER_OVERGROWN.to_u64()])?.size.1
+            )
+        }
+        if h > best { best = h }
+    }
+    c.pool_max[pool.to_u64()] = best.to_i16()
+    best
+}
+
+/// Expansion height for a candidate element, rotation-invariant and cached per plan.
+@overflow(wrap)
+priv fn Cache.element_expand_h(mut c: Cache, mut jar: bloodseed.templates.Jar, el: bloodseed.pools.Element) -> i64 fails { bloodseed.templates.NotTheGame } {
+    let plan = match el {
+        .Plan { plan, .. } => plan
+        .Tower => bloodseed.pools.WATCHTOWER
+        .Feature { .. } | .Empty => return 0
+    }
+    let slot = c.plan_slot(mut jar, plan)?
+    let info = c.infos[slot]
+    if info.expand_h >= 0 { return info.expand_h.to_i64() }
+    let b0 = if el == .Tower {
+        let i1 = c.infos[c.plan_slot(mut jar, bloodseed.pools.WATCHTOWER_OVERGROWN)?]
+        box_of_size(info.sx.to_i64(), info.sy.to_i64(), info.sz.to_i64(), 0, 0, 0, .None)
+            .with(box_of_size(i1.sx.to_i64(), i1.sy.to_i64(), i1.sz.to_i64(), 0, 0, 0, .None))
+    } else {
+        box_of_size(info.sx.to_i64(), info.sy.to_i64(), info.sz.to_i64(), 0, 0, 0, .None)
+    }
+    let best: i64 = 0
+    if b0.y1 - b0.y0 + 1 <= 16 {
+        let j0 = info.jstart.to_u64()
+        let jn = info.jlen.to_u64()
+        for k in 0..jn {
+            let cj = c.jigsaws[j0 + k]
+            let (cdx, cdy, cdz) = JIGSAW_FRONT[cj.orient.to_u64()].step()
+            if !b0.has(cj.x.to_i64() + cdx, cj.y.to_i64() + cdy, cj.z.to_i64() + cdz) || cj.pool == NO_POOL { continue }
+            let h1 = c.pool_max_height(mut jar, cj.pool.to_u16())?
+            let h2 = c.pool_max_height(mut jar, bloodseed.pools.POOLS[cj.pool.to_u64()].fallback)?
+            best = std.num.max(best, std.num.max(h1, h2))
+        }
+    }
+    c.infos[slot].expand_h = best.to_i16()
+    best
+}
+
+/// Appends packed `(rigid << 15) | entry_idx` for `pool` into `out[base..]`, shuffled as fastutil `ObjectArrays.shuffle`.
+@overflow(wrap)
+priv fn append_shuffled_pool(pool: u16, mut r: bloodseed.java_random.Random, mut out: Vec<u16>, base: u64) -> u64 {
+    let n = bloodseed.pools.POOLS[pool.to_u64()].total.to_u64()
+    if n == 0 { return base }
+    let src = bloodseed.pools.POOL_OFFSETS[pool.to_u64()].to_u64()
+    for i in 0..n { out[base + i] = bloodseed.pools.POOL_ITEMS[src + i] }
+    let rng = r
+    let i = n
+    while i > 0 {
+        i -= 1
+        let k = rng.below((i + 1).to_i32()).to_u64()
+        let tmp = out[base + i]
+        out[base + i] = out[base + k]
+        out[base + k] = tmp
+    }
+    r = rng
+    base + n
+}
+
+priv fn pick_random(pool: u16, mut r: bloodseed.java_random.Random) -> (bloodseed.pools.Element, bool) {
+    let p = bloodseed.pools.POOLS[pool.to_u64()]
+    let pick = r.below(p.total.to_i32()).to_u64()
+    let seen: u64 = 0
+    for i in 0..p.count.to_u64() {
+        let e = bloodseed.pools.ENTRIES[p.first.to_u64() + i]
+        seen += e.weight.to_u64()
+        if pick < seen { return (e.element, p.rigid) }
+    }
+    (.Empty, p.rigid)
+}
+
+/// Consumes the `n - 1` RNG draws of `Collections.shuffle` without moving elements.
+@inline(always) @overflow(wrap)
+priv fn burn_shuffle(n: u64, mut r: bloodseed.java_random.Random) {
+    if n <= 1 { return }
+    let rng = r
+    let i = n
+    while i > 1 {
+        let _ = rng.below(i.to_i32())
+        i -= 1
+    }
+    r = rng
+}
+
+priv fn layout(mut b: bloodseed.structures.Builder, is_outpost: bool, start_pool: u16, max_depth: i64, cx: i64, cz: i64) -> Village fails { bloodseed.templates.NotTheGame } {
+    let .Some(jar) = b.jar.take() else { return Village { outpost: is_outpost, bounds: EMPTY_BOX, items: [], juncs: [] } }
+    let res = try { assemble(mut b.heights, mut jar, is_outpost, start_pool, max_depth, cx, cz)? } catch { e => { b.jar = .Some(jar); fail e } }
+    b.jar = .Some(jar)
+    res
+}
+
+@overflow(wrap)
+priv fn assemble(mut heights: bloodseed.heights.Heights, mut jar: bloodseed.templates.Jar, is_outpost: bool, start_pool: u16, max_depth: i64, cx: i64, cz: i64) -> Village fails { bloodseed.templates.NotTheGame } {
+    let r = bloodseed.pieces.shape_random(heights.world.seed(), cx, cz)
+    let cache = Cache.new()
+    let start_turn = TURNS[r.below(4).to_u64()]
+    let (start_el, start_rigid) = pick_random(start_pool, mut r)
+    let (sx, sz) = (cx * 16, cz * 16)
+    let start_box = cache.element_box(mut jar, start_el, sx, 0, sz, start_turn)?
+    let start_has = match start_el {
+        .Empty => false
+        .Plan { plan, .. } => cache.infos[cache.plan_slot(mut jar, plan)?].has_blocks
+        .Tower | .Feature { .. } => true
+    }
+    let mid_x = (start_box.x1 + start_box.x0) / 2
+    let mid_z = (start_box.z1 + start_box.z0) / 2
+    let start_y = heights.raw_height(mid_x, mid_z, .Surface)
+    let dy0 = start_y - (start_box.y0 + 1)
+    let moved_start = start_box.moved(0, dy0, 0)
+    let bounds = moved_start
+
+    let items: Vec<Piece> = Vec.with_capacity(96)
+    items.push(Piece { element: start_el, rigid: start_rigid, has_blocks: start_has, x: sx, y: dy0, z: sz, ground: 1, turn: start_turn, box: moved_start })
+    let raw_juncs: Vec<(u64, Junction)> = Vec.with_capacity(192)
+    if max_depth <= 0 { return Village { outpost: is_outpost, bounds, items, juncs: [] } }
+
+    let outer_box = Box32 { x0: (mid_x - 80).to_i32(), y0: (start_y - 80).to_i32(), z0: (mid_z - 80).to_i32(), x1: (mid_x + 80).to_i32(), y1: (start_y + 80).to_i32(), z1: (mid_z + 80).to_i32() }
+    let outer_space = OuterSpace.new(outer_box, to_box32(moved_start))
+    // Free space id 0 is `outer_space`; id `k > 0` is `inner_spaces[k - 1]`.
+    let inner_spaces: Vec<InnerSpace> = Vec.with_capacity(32)
+    let queue: Vec<(u64, u64, i64)> = Vec.with_capacity(96)
+    queue.push((0, 0, 0))
+    let head: u64 = 0
+
+    let parent_order: Vec<u16> = Vec.filled(32, 0u16)
+    let cand_order: Vec<u16> = Vec.filled(32, 0u16)
+    let cands: Vec<u16> = Vec.filled(512, 0u16)
+
+    while head < queue.len() {
+        let (pidx, free_idx, depth) = queue[head]
+        head += 1
+        let piece = items[pidx]
+        let inner_free: Option<u64> = .None
+
+        let p_j0: u64 = 0
+        let p_jn: u64 = 0
+        let p_is_feat = false
+        match piece.element {
+            .Empty => continue
+            .Feature { .. } => { p_jn = 1; p_is_feat = true }
+            .Plan { plan, .. } => {
+                let info = cache.infos[cache.plan_slot(mut jar, plan)?]
+                p_j0 = info.jstart.to_u64()
+                p_jn = info.jlen.to_u64()
+            }
+            .Tower => {
+                let info = cache.infos[cache.plan_slot(mut jar, bloodseed.pools.WATCHTOWER)?]
+                p_j0 = info.jstart.to_u64()
+                p_jn = info.jlen.to_u64()
+            }
+        }
+        if p_jn == 0 { continue }
+        if p_jn > parent_order.len() { parent_order = Vec.filled(p_jn, 0u16) }
+        for k in 0..p_jn { parent_order[k] = k.to_u16() }
+        if !p_is_feat {
+            let pi = p_jn
+            while pi > 1 {
+                let pk = r.below(pi.to_i32()).to_u64()
+                let tmp = parent_order[pi - 1]
+                parent_order[pi - 1] = parent_order[pk]
+                parent_order[pk] = tmp
+                pi -= 1
+            }
+        }
+        let p_tbase = turn_idx(piece.turn) * 12
+
+        for p_k in 0..p_jn {
+            let p_ord = parent_order[p_k]
+            let (pjx, pjy, pjz, p_orient, p_pool, p_target, p_rollable): (i64, i64, i64, u8, u8, u8, bool) = if p_is_feat {
+                (piece.x, piece.y, piece.z, 2u8, bloodseed.pools.EMPTY.to_u8(), ID_EMPTY, true)
+            } else {
+                let pj = cache.jigsaws[p_j0 + p_ord.to_u64()]
+                let (rx, ry, rz) = rotate_pos(pj.x.to_i64(), pj.y.to_i64(), pj.z.to_i64(), piece.turn)
+                (piece.x + rx, piece.y + ry, piece.z + rz, TURN_ORIENT[p_tbase + pj.orient.to_u64()], pj.pool, pj.target, pj.rollable)
+            }
+            if p_pool == NO_POOL { continue }
+            let pool = bloodseed.pools.POOLS[p_pool.to_u64()]
+            if pool.total == 0 && p_pool.to_u16() != bloodseed.pools.EMPTY { continue }
+            let fb_id = pool.fallback
+            let fb = bloodseed.pools.POOLS[fb_id.to_u64()]
+            if fb.total == 0 && fb_id != bloodseed.pools.EMPTY { continue }
+
+            let front = JIGSAW_FRONT[p_orient.to_u64()]
+            let want_front = front.opposite()
+            let want_top = JIGSAW_TOP[p_orient.to_u64()]
+            let (fx, fy, fz) = front.step()
+            let (tx, ty, tz) = (pjx + fx, pjy + fy, pjz + fz)
+            let rel_y = pjy - piece.box.y0
+            let ground_h: i64 = -1
+            let target_bit: u16 = if p_target < 16 { 1u16 << p_target.to_u16() } else { 0x8000u16 }
+
+            let use_free = if piece.box.has(tx, ty, tz) {
+                if inner_free is .Some(id) { id } else {
+                    let id = inner_spaces.len() + 1
+                    inner_spaces.push(InnerSpace { outer: to_box32(piece.box), used: [] })
+                    inner_free = .Some(id)
+                    id
+                }
+            } else { free_idx }
+
+            let cn: u64 = 0
+            if depth != max_depth { cn = append_shuffled_pool(p_pool.to_u16(), mut r, mut cands, cn) }
+            cn = append_shuffled_pool(fb_id, mut r, mut cands, cn)
+
+            let placed = false
+            for ci_idx in 0..cn {
+                let code = cands[ci_idx]
+                let cand_rigid = (code & 0x8000u16) != 0
+                let cand_el = bloodseed.pools.ENTRIES[(code & 0x7fffu16).to_u64()].element
+                if cand_el == .Empty { break }
+
+                let turns = TURNS
+                let ti: u64 = 4
+                while ti > 1 {
+                    let tk = r.below(ti.to_i32()).to_u64()
+                    let tmp = turns[ti - 1]
+                    turns[ti - 1] = turns[tk]
+                    turns[tk] = tmp
+                    ti -= 1
+                }
+
+                let (c_j0, c_jn, c_mask, c_is_feat, c_has): (u64, u64, u16, bool, bool) = match cand_el {
+                    .Empty => (0, 0, 0, false, false)
+                    .Feature { .. } => (0, 1, 1u16 << ID_BOTTOM.to_u16(), true, true)
+                    .Plan { plan, .. } => {
+                        let info = cache.infos[cache.plan_slot(mut jar, plan)?]
+                        (info.jstart.to_u64(), info.jlen.to_u64(), info.name_mask, false, info.has_blocks)
+                    }
+                    .Tower => {
+                        let info = cache.infos[cache.plan_slot(mut jar, bloodseed.pools.WATCHTOWER)?]
+                        (info.jstart.to_u64(), info.jlen.to_u64(), info.name_mask, false, true)
+                    }
+                }
+                if (c_mask & target_bit) == 0 {
+                    if !c_is_feat && c_jn > 1 {
+                        for _ in 0..4u64 { burn_shuffle(c_jn, mut r) }
+                    }
+                    continue
+                }
+
+                if c_is_feat {
+                    if p_target != ID_BOTTOM || want_front != .Down || (!p_rollable && want_top != .South) { continue }
+                    let cand_turn = turns[0]
+                    let y_diff = rel_y + fy
+                    let placed_y = if piece.rigid && cand_rigid {
+                        piece.box.y0 + y_diff
+                    } else {
+                        if ground_h == -1 { ground_h = heights.raw_height(pjx, pjz, .Surface) }
+                        ground_h
+                    }
+                    let moved_box = bloodseed.pieces.Box { x0: tx, y0: placed_y, z0: tz, x1: tx, y1: placed_y, z1: tz }
+                    let mb32 = to_box32(moved_box)
+                    let ok = if use_free == 0 { outer_space.fits(mb32) } else { inner_spaces[use_free - 1].fits(mb32) }
+                    if !ok { continue }
+                    if use_free == 0 { outer_space.add(mb32) } else { inner_spaces[use_free - 1].used.push(mb32) }
+                    let child_ground = if cand_rigid { piece.ground - y_diff } else { 1 }
+                    let junc_y = if piece.rigid {
+                        piece.box.y0 + rel_y
+                    } else if cand_rigid {
+                        placed_y
+                    } else {
+                        if ground_h == -1 { ground_h = heights.raw_height(pjx, pjz, .Surface) }
+                        ground_h + y_diff / 2
+                    }
+                    let child_idx = items.len()
+                    raw_juncs.push((pidx, Junction { x: tx, y: junc_y - rel_y + piece.ground, z: tz, delta: y_diff }))
+                    raw_juncs.push((child_idx, Junction { x: pjx, y: junc_y + child_ground, z: pjz, delta: -y_diff }))
+                    bounds = bounds.with(moved_box)
+                    items.push(Piece { element: cand_el, rigid: cand_rigid, has_blocks: true, x: tx, y: placed_y, z: tz, ground: child_ground, turn: cand_turn, box: moved_box })
+                    if depth + 1 <= max_depth { queue.push((child_idx, use_free, depth + 1)) }
+                    placed = true
+                    break
+                }
+
+                let expand_h: i64 = -1
+                for cand_turn in turns {
+                    let c_tbase = turn_idx(cand_turn) * 12
+                    if c_jn == 1 {
+                        let co = TURN_ORIENT[c_tbase + cache.jigsaws[c_j0].orient.to_u64()].to_u64()
+                        if JIGSAW_FRONT[co] != want_front || (!p_rollable && JIGSAW_TOP[co] != want_top) { continue }
+                        cand_order[0] = 0
+                    } else {
+                        let any_match = false
+                        for k in 0..c_jn {
+                            let cj = cache.jigsaws[c_j0 + k]
+                            if cj.name != p_target { continue }
+                            let co = TURN_ORIENT[c_tbase + cj.orient.to_u64()].to_u64()
+                            if JIGSAW_FRONT[co] == want_front && (p_rollable || JIGSAW_TOP[co] == want_top) {
+                                any_match = true
+                                break
+                            }
+                        }
+                        if !any_match {
+                            burn_shuffle(c_jn, mut r)
+                            continue
+                        }
+                        if c_jn > cand_order.len() { cand_order = Vec.filled(c_jn, 0u16) }
+                        for k in 0..c_jn { cand_order[k] = k.to_u16() }
+                        let ci = c_jn
+                        while ci > 1 {
+                            let ck = r.below(ci.to_i32()).to_u64()
+                            let tmp = cand_order[ci - 1]
+                            cand_order[ci - 1] = cand_order[ck]
+                            cand_order[ck] = tmp
+                            ci -= 1
+                        }
+                    }
+
+                    let cand_box0: Option<bloodseed.pieces.Box> = .None
+                    for c_k in 0..c_jn {
+                        let cj = cache.jigsaws[c_j0 + cand_order[c_k].to_u64()]
+                        if cj.name != p_target { continue }
+                        let co = TURN_ORIENT[c_tbase + cj.orient.to_u64()].to_u64()
+                        if JIGSAW_FRONT[co] != want_front { continue }
+                        if !p_rollable && JIGSAW_TOP[co] != want_top { continue }
+
+                        let b0 = match cand_box0 {
+                            .Some(v) => v
+                            .None => {
+                                let v = cache.element_box(mut jar, cand_el, 0, 0, 0, cand_turn)?
+                                cand_box0 = .Some(v)
+                                v
+                            }
+                        }
+                        if expand_h < 0 { expand_h = cache.element_expand_h(mut jar, cand_el)? }
+                        let (cjx, cjy, cjz) = rotate_pos(cj.x.to_i64(), cj.y.to_i64(), cj.z.to_i64(), cand_turn)
+                        let (cx0, cy0, cz0) = (tx - cjx, ty - cjy, tz - cjz)
+                        let cand_box = b0.moved(cx0, cy0, cz0)
+                        let y_diff = rel_y - cjy + fy
+                        let placed_y = if piece.rigid && cand_rigid {
+                            piece.box.y0 + y_diff
+                        } else {
+                            if ground_h == -1 { ground_h = heights.raw_height(pjx, pjz, .Surface) }
+                            ground_h - cjy
+                        }
+                        let dy = placed_y - cand_box.y0
+                        let moved_box = cand_box.moved(0, dy, 0)
+                        let moved_y = cy0 + dy
+                        if expand_h > 0 {
+                            let span = std.num.max(expand_h + 1, moved_box.y1 - moved_box.y0)
+                            moved_box.y1 = moved_box.y0 + span
+                        }
+                        let mb32 = to_box32(moved_box)
+                        let ok = if use_free == 0 { outer_space.fits(mb32) } else { inner_spaces[use_free - 1].fits(mb32) }
+                        if !ok { continue }
+                        if use_free == 0 { outer_space.add(mb32) } else { inner_spaces[use_free - 1].used.push(mb32) }
+                        let child_ground = if cand_rigid { piece.ground - y_diff } else { 1 }
+                        let junc_y = if piece.rigid {
+                            piece.box.y0 + rel_y
+                        } else if cand_rigid {
+                            placed_y + cjy
+                        } else {
+                            if ground_h == -1 { ground_h = heights.raw_height(pjx, pjz, .Surface) }
+                            ground_h + y_diff / 2
+                        }
+                        let child_idx = items.len()
+                        raw_juncs.push((pidx, Junction { x: tx, y: junc_y - rel_y + piece.ground, z: tz, delta: y_diff }))
+                        raw_juncs.push((child_idx, Junction { x: pjx, y: junc_y - cjy + child_ground, z: pjz, delta: -y_diff }))
+                        bounds = bounds.with(moved_box)
+                        items.push(Piece { element: cand_el, rigid: cand_rigid, has_blocks: c_has, x: cx0, y: moved_y, z: cz0, ground: child_ground, turn: cand_turn, box: moved_box })
+                        if depth + 1 <= max_depth { queue.push((child_idx, use_free, depth + 1)) }
+                        placed = true
+                        break
+                    }
+                    if placed { break }
+                }
+                if placed { break }
+            }
+        }
+    }
+    // Group junctions in piece order while preserving insertion order within each piece.
+    if raw_juncs.len() == 0 { return Village { outpost: is_outpost, bounds, items, juncs: [] } }
+    let pos = Vec.filled(items.len(), 0u64)
+    for (owner, _) in raw_juncs { pos[owner] += 1 }
+    let total: u64 = 0
+    for i in 0..items.len() {
+        let c = pos[i]
+        pos[i] = total
+        total += c
+    }
+    let juncs = Vec.filled(total, Junction { x: 0, y: 0, z: 0, delta: 0 })
+    for (owner, j) in raw_juncs {
+        juncs[pos[owner]] = j
+        pos[owner] += 1
+    }
+    Village { outpost: is_outpost, bounds, items, juncs }
+}

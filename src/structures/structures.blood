@@ -24,6 +24,7 @@ pub enum Structure {
     Temple(bloodseed.temples.Temple)
     Monument(bloodseed.monuments.Monument)
     Mansion(bloodseed.mansions.Mansion)
+    Village(bloodseed.villages.Village)
 }
 
 /// Lays out the structure that starts in chunk (`x`, `z`). `Nothing` for kinds that bloodseed cannot build yet.
@@ -34,6 +35,8 @@ pub fn Builder.make(mut b: Builder, kind: bloodseed.places.Kind, x: i64, z: i64)
         .DesertTemple | .JungleTemple | .SwampHut | .BuriedTreasure => .Temple(bloodseed.temples.make(b, kind, x, z))
         .Monument => .Monument(bloodseed.monuments.make(b, x, z))
         .Mansion => if b.jar.is_some() { .Mansion(bloodseed.mansions.make(mut b, x, z)?) } else { .Nothing }
+        .Village => if b.jar.is_some() { .Village(bloodseed.villages.make(mut b, x, z)?) } else { .Nothing }
+        .Outpost => if b.jar.is_some() { .Village(bloodseed.villages.outpost(mut b, x, z)?) } else { .Nothing }
         _ => .Nothing
     }
 }
@@ -47,12 +50,14 @@ pub fn Structure.pieces(s: Structure) -> Vec<(str, bloodseed.pieces.Box)> {
         .Temple(t) => t.pieces()
         .Monument(m) => m.pieces()
         .Mansion(m) => m.pieces()
+        .Village(v) => v.pieces()
     }
 }
 
 /// What it wants from the ground around it. Only villages and outposts level the land.
 pub fn Structure.footing(s: Structure) -> Option<bloodseed.footing.Footing> {
     match s {
+        .Village(v) => .Some(v.footing())
         _ => .None
     }
 }
@@ -80,5 +85,6 @@ pub fn Builder.build(mut b: Builder, mut s: Structure, mut scene: bloodseed.scen
         .Temple(t) => t.build(mut scene, mut r)
         .Monument(m) => m.build(mut scene, mut r)
         .Mansion(m) => m.build(mut scene, mut b, mut r)?
+        .Village(v) => v.build(mut b, mut scene, mut r)?
     }
 }

@@ -1,0 +1,102 @@
+namespace bloodseed.villages
+
+test "pool table lookup and weights" {
+    assert bloodseed.pools.find("empty") == .Some(bloodseed.pools.EMPTY)
+    assert bloodseed.pools.find("minecraft:village/plains/town_centers") == .Some(bloodseed.pools.PLAINS_START)
+    assert bloodseed.pools.find("pillager_outpost/base_plates") == .Some(bloodseed.pools.OUTPOST_START)
+    assert bloodseed.pools.find("no/such/pool") == .None
+    assert bloodseed.pools.village_start(1) == .Some(bloodseed.pools.PLAINS_START)
+    assert bloodseed.pools.village_start(2) == .Some(bloodseed.pools.DESERT_START)
+    assert bloodseed.pools.village_start(5) == .Some(bloodseed.pools.TAIGA_START)
+    assert bloodseed.pools.village_start(12) == .Some(bloodseed.pools.SNOWY_START)
+    assert bloodseed.pools.village_start(35) == .Some(bloodseed.pools.SAVANNA_START)
+    assert bloodseed.pools.village_start(0) == .None
+    for i in 0..bloodseed.pools.POOL_COUNT {
+        let p = bloodseed.pools.POOLS[i]
+        assert p.fallback.to_u64() < bloodseed.pools.POOL_COUNT
+        let sum: u64 = 0
+        for k in 0..p.count.to_u64() { sum += bloodseed.pools.ENTRIES[p.first.to_u64() + k].weight.to_u64() }
+        assert sum == p.total.to_u64()
+    }
+}
+
+test "jigsaw orientation turns and box bounds" {
+    for o in 0..12u64 {
+        let r1 = TURN_ORIENT[12 + o].to_u64()
+        let r2 = TURN_ORIENT[12 + r1].to_u64()
+        let r3 = TURN_ORIENT[12 + r2].to_u64()
+        let r4 = TURN_ORIENT[12 + r3].to_u64()
+        assert r4 == o
+        assert r2 == TURN_ORIENT[24 + o].to_u64()
+        assert r3 == TURN_ORIENT[36 + o].to_u64()
+    }
+    for t in TURNS {
+        let box = box_of_size(5, 4, 7, 10, 60, -20, t)
+        for x in 0..5i64 { for y in 0..4i64 { for z in 0..7i64 {
+            let (rx, ry, rz) = rotate_pos(x, y, z, t)
+            assert box.has(10 + rx, 60 + ry, -20 + rz)
+        } } }
+    }
+}
+
+test "free space touching vs overlap" {
+    let outer = Box32 { x0: -80, y0: 0, z0: -80, x1: 80, y1: 160, z1: 80 }
+    let s = OuterSpace.new(outer, Box32 { x0: 0, y0: 60, z0: 0, x1: 9, y1: 70, z1: 9 })
+    // Add 9 more disjoint boxes to exercise both SIMD 8-wide and scalar tail paths.
+    for i in 1..10i32 { OuterSpace.add(mut s, Box32 { x0: i * 10, y0: 60, z0: 20, x1: i * 10 + 5, y1: 70, z1: 25 }) }
+    assert OuterSpace.fits(s, Box32 { x0: 10, y0: 60, z0: 0, x1: 15, y1: 70, z1: 9 })
+    assert !OuterSpace.fits(s, Box32 { x0: 9, y0: 60, z0: 0, x1: 15, y1: 70, z1: 9 })
+    assert !OuterSpace.fits(s, Box32 { x0: 50, y0: 65, z0: 22, x1: 52, y1: 68, z1: 24 })
+    assert !OuterSpace.fits(s, Box32 { x0: 75, y0: 60, z0: 0, x1: 81, y1: 70, z1: 5 })
+}
+
+test "block pile respects height and sturdy ground" {
+    let s = bloodseed.scene.Scene.new()
+    s.enter(1, 1, 0, 0)
+    let grass = bloodseed.states.of("grass_block[snowy=false]")
+    for x in 0..16i64 { for z in 0..16i64 { s.set(x, 63, z, grass) } }
+    let r = bloodseed.java_random.Random.new(12345)
+    let t = false
+    block_pile(0, mut t, mut s, mut r, 8, 4, 8)
+    assert s.get(8, 4, 8) == bloodseed.scene.AIR
+    block_pile(0, mut t, mut s, mut r, 8, 64, 8)
+    let placed: u64 = 0
+    for x in 4..=12i64 { for y in 64..=65i64 { for z in 4..=12i64 {
+        let st = s.get(x, y, z)
+        if st == HAY_AXES[0] || st == HAY_AXES[1] || st == HAY_AXES[2] { placed += 1 }
+    } } }
+    assert placed > 0
+}
+
+test "processor rules and footing accessors" {
+    assert proc_of(.None) is .None
+    assert proc_of(.OutpostRot) is .Some(.Rot(_))
+    for p in [
+        bloodseed.pools.Proc.FarmDesert, .FarmPlains, .FarmSavanna, .FarmSnowy, .FarmTaiga
+        .Moss10, .Moss20, .Moss70, .StreetPlains, .StreetSavanna, .StreetSnowyTaiga
+        .ZombieDesert, .ZombiePlains, .ZombieSavanna, .ZombieSnowy, .ZombieTaiga
+    ] {
+        assert proc_of(p) is .Some(.Rules(_))
+    }
+    let b1 = bloodseed.pieces.Box { x0: 0, y0: 60, z0: 0, x1: 5, y1: 68, z1: 5 }
+    let b2 = bloodseed.pieces.Box { x0: 6, y0: 61, z0: 0, x1: 12, y1: 63, z1: 4 }
+    let v = Village {
+        outpost: false, bounds: b1.with(b2)
+        items: [
+            Piece { element: .Empty, rigid: true, has_blocks: false, x: 0, y: 60, z: 0, ground: 1, turn: .None, box: b1 }
+            Piece { element: .Empty, rigid: false, has_blocks: false, x: 6, y: 61, z: 0, ground: 1, turn: .None, box: b2 }
+        ]
+        juncs: [Junction { x: 6, y: 61, z: 2, delta: 0 }, Junction { x: 5, y: 62, z: 2, delta: 0 }]
+    }
+    let ft = v.footing()
+    assert ft.houses.len() == 1 && ft.houses[0].1 == 61
+    assert ft.joints.len() == 2 && v.levels().len() == 2 && v.junctions().len() == 2
+}
+
+test "empty village without jar" {
+    let b = bloodseed.structures.Builder.new(42, .None)?
+    let v = make(mut b, 0, 0)?
+    assert v.pieces().len() == 0
+    let o = outpost(mut b, 0, 0)?
+    assert o.pieces().len() == 0
+}
