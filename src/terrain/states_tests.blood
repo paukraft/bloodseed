@@ -1,0 +1,9 @@
+namespace bloodseed.states
+
+const OAK: u16 = of("oak_log[axis=y]")
+
+test "every state has a name of its own that leads back to it" {
+    for s in 0..COUNT { assert find(name(s.to_u16())) == .Some(s.to_u16()) }
+    assert name(OAK) == "oak_log[axis=y]" && is(OAK, LOGS) && !is(OAK, LEAVES) && is(0, AIR)
+    assert find("oak_log[axis=w]") == .None && find("oak_log") == .None && find("no_such_block") == .None
+}

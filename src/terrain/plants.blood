@@ -1,0 +1,14 @@
+/// Flowers, grass, mushrooms, and what grows in the sea.
+namespace bloodseed.plants
+
+pub fn patch(p: bloodseed.plans.Patch, info: bloodseed.noise.Octaves, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+pub fn huge_mushroom(red: bool, cap: u16, stem: u16, radius: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+pub fn seagrass(tall: f64, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+pub fn cave_seagrass(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> bool { false }
+pub fn kelp(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+pub fn bamboo(podzol: f32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+pub fn sea_pickles(base: i32, spread: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+pub fn vines(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+pub fn coral_tree(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+pub fn coral_claw(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+pub fn coral_mushroom(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }

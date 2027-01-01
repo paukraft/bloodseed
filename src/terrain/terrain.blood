@@ -36,10 +36,7 @@ pub fn World.new(seed: u64) -> World fails { bloodseed.version.UnknownLayer } {
 pub fn World.fill(mut w: World, x: i64, z: i64, stage: Stage, mut c: bloodseed.chunk.Chunk) {
     w.ground.fill(x, z, mut c)
     if stage == .Noise { return }
-    for j in 0..16u64 { for i in 0..16u64 {
-        let (a, b) = bloodseed.zoomer.cell(w.salt, x * 16 + i.to_i64(), z * 16 + j.to_i64())
-        w.biomes[j << 4 | i] = w.ground.grid.at((a - x * 4 + 2).to_u64(), (b - z * 4 + 2).to_u64()).to_u8()
-    } }
+    let _ = bloodseed.zoomer.chunk(w.salt, x, z, w.ground.grid, mut w.biomes)
     w.surface.cover(w.ground.noise.surface, w.biomes, mut c)
     if stage == .Surface { return }
     let corner = w.ground.grid.at(2, 2).to_u8()
@@ -50,3 +47,16 @@ pub fn World.fill(mut w: World, x: i64, z: i64, stage: Stage, mut c: bloodseed.c
 }
 
 pub fn World.seed(w: World) -> u64 { w.ground.seed }
+
+/// The biome of every column of the last chunk, row by row from north to south. Not known after `Noise`.
+pub fn World.column_biomes(w: World) -> [u8; 256] { w.biomes }
+
+/// Where the last chunk was cut below the sea, a bit for each block. Only known after `Flooded`.
+pub fn World.flooded_places(w: World) -> [u64; 1024] {
+    let out: [u64; 1024] = [0; 1024]
+    if bloodseed.climate.OF[w.ground.grid.at(2, 2).to_u64()].sea { for i in 0..1024u64 { out[i] = w.caves.done[i] } }
+    out
+}
+
+/// The biome in the middle of the last chunk, which decides what is placed there.
+pub fn World.chunk_biome(w: World) -> u8 { w.ground.grid.at(4, 4).to_u8() }

@@ -1,0 +1,125 @@
+namespace bloodseed.zoomer
+
+/// Plain reference implementation of `hidden` kept for differential testing.
+fn ref_hidden(seed: u64) -> u64 {
+    let (bytes, out): ([u8; 8], [u8; 32]) = ([0; 8], [0; 32])
+    for i in 0..8u64 { bytes[i] = (seed >> (8 * i)).to_u8() }
+    std.crypto.sha256_into(bytes, mut out)
+    let h: u64 = 0
+    for i in 0..8u64 { h |= out[i].to_u64() << (8 * i) }
+    h
+}
+
+@inline(always)
+fn ref_fiddle(s: u64) -> f64 { (((s.to_i64() >> 24) & 1023).to_f64() / 1024.0 - 0.5) * 0.9 }
+
+@overflow(wrap)
+fn ref_distance(salt: u64, x: i64, y: i64, z: i64, dx: f64, dy: f64, dz: f64) -> f64 {
+    let (a, b, c) = (x.to_u64(), y.to_u64(), z.to_u64())
+    let s = bloodseed.rng.step(bloodseed.rng.step(bloodseed.rng.step(salt, a), b), c)
+    s = bloodseed.rng.step(bloodseed.rng.step(bloodseed.rng.step(s, a), b), c)
+    let fx = dx + ref_fiddle(s)
+    s = bloodseed.rng.step(s, salt)
+    let fy = dy + ref_fiddle(s)
+    s = bloodseed.rng.step(s, salt)
+    let fz = dz + ref_fiddle(s)
+    fz * fz + fy * fy + fx * fx
+}
+
+fn ref_cell(salt: u64, x: i64, z: i64) -> (i64, i64) {
+    let (bx, bz) = (x - 2, z - 2)
+    let (cx, cz) = (bx >> 2, bz >> 2)
+    let (dx, dz) = ((bx & 3).to_f64() / 4.0, (bz & 3).to_f64() / 4.0)
+    let (best, least): (u64, f64) = (0, std.f64.INFINITY)
+    for k in 0..8u64 {
+        let (i, j, l) = ((k >> 2).to_i64(), (k >> 1 & 1).to_i64(), (k & 1).to_i64())
+        let d = ref_distance(salt, cx + i, j - 1, cz + l, dx - i.to_f64(), 0.5 - j.to_f64(), dz - l.to_f64())
+        if d < least { least = d; best = k }
+    }
+    (cx + (best >> 2).to_i64(), cz + (best & 1).to_i64())
+}
+
+@overflow(wrap)
+fn next_u64(mut s: u64) -> u64 {
+    s = s + 0x9e3779b97f4a7c15
+    let z = s
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z ^ (z >> 31)
+}
+
+test "hidden matches reference across edge and random seeds" {
+    let st: u64 = 0x123456789abcdef0
+    for seed in [0u64, 1, std.u64.MAX, 1 << 63, (1 << 63) - 1, 42, 0xdeadbeefcafebabe] {
+        assert hidden(seed) == ref_hidden(seed)
+    }
+    for _ in 0..64u64 {
+        let seed = next_u64(mut st)
+        assert hidden(seed) == ref_hidden(seed)
+    }
+}
+
+test "cell matches reference across random seeds and coordinates" {
+    let st: u64 = 0xfedcba9876543210
+    let coords: [i64; 10] = [0, 1, 2, -1, -2, -3, 15, -16, 29999984, -29999984]
+    for _ in 0..16u64 {
+        let salt = hidden(next_u64(mut st))
+        for cx in coords {
+            for cz in coords {
+                assert cell(salt, cx, cz) == ref_cell(salt, cx, cz)
+            }
+        }
+        for _ in 0..64u64 {
+            let x = (next_u64(mut st).to_i64() % 60000000) - 30000000
+            let z = (next_u64(mut st).to_i64() % 60000000) - 30000000
+            assert cell(salt, x, z) == ref_cell(salt, x, z)
+        }
+    }
+}
+
+fn check_chunk(salt: u64, cx: i64, cz: i64, grid: bloodseed.gen.Grid) needs { std.test.Asserts } {
+    let got: [u8; 256] = [0; 256]
+    let uni = chunk(salt, cx, cz, grid, mut got)
+    let want: [u8; 256] = [0; 256]
+    for j in 0..16u64 { for i in 0..16u64 {
+        let (a, b) = ref_cell(salt, cx * 16 + i.to_i64(), cz * 16 + j.to_i64())
+        want[j << 4 | i] = grid.at((a - cx * 4 + 2).to_u64(), (b - cz * 4 + 2).to_u64()).to_u8()
+    } }
+    for idx in 0..256u64 {
+        std.test.assert_eq("chunk ($cx,$cz) col $idx", got[idx], want[idx])
+    }
+    if uni {
+        for idx in 1..256u64 { assert got[idx] == got[0] }
+    }
+}
+
+test "chunk matches reference for uniform, perturbed, checkerboard and random grids" {
+    let st: u64 = 0x9988776655443322
+    let grid = bloodseed.gen.Grid { x: 0, z: 0, w: 9, h: 9, cells: Vec.filled(81, 1) }
+    let salt = hidden(0xabcdef1234567890)
+    // Uniform grid.
+    check_chunk(salt, 0, 0, grid)
+    check_chunk(salt, -1870000, 1870000, grid)
+    // Perturb every single cell of the 9x9 grid one at a time.
+    for p in 0..81u64 {
+        for k in 0..81u64 { grid.cells[k] = 4 }
+        grid.cells[p] = 165
+        check_chunk(salt, -13, 27, grid)
+    }
+    // Checkerboard grid (all 25 groups mixed).
+    for gz in 0..9u64 { for gx in 0..9u64 {
+        grid.cells[gz * 9 + gx] = ((gx + gz) & 1).to_u16() + 2
+    } }
+    check_chunk(salt, 100, -200, grid)
+    // Many random seeds, places and biome distributions.
+    for _ in 0..64u64 {
+        let s = hidden(next_u64(mut st))
+        let cx = (next_u64(mut st).to_i64() % 4000000) - 2000000
+        let cz = (next_u64(mut st).to_i64() % 4000000) - 2000000
+        let kinds = (next_u64(mut st) % 5) + 1
+        for k in 0..81u64 {
+            grid.cells[k] = (next_u64(mut st) % kinds + 10).to_u16()
+        }
+        check_chunk(s, cx, cz, grid)
+    }
+}

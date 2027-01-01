@@ -1,0 +1,369 @@
+namespace bloodseed.ground
+
+const REF_WIDE: u64 = 4
+const REF_HIGH: u64 = 8
+
+/// Plain scalar reference mixing (exact copy of the original `Ground.fill` loops).
+fn ref_mix_blocks(density: [f64], mut blocks: [u8]) {
+    for i in 0..4u64 { for j in 0..4u64 {
+        let (a, b) = ((i * SIDE + j) * LEVELS, ((i + 1) * SIDE + j) * LEVELS)
+        for k in 0..LEVELS - 1 {
+            let d: [f64; 8] = [
+                density[a + k], density[a + LEVELS + k], density[b + k], density[b + LEVELS + k],
+                density[a + k + 1], density[a + LEVELS + k + 1], density[b + k + 1], density[b + LEVELS + k + 1],
+            ]
+            for dy in 0..REF_HIGH {
+                let t = dy.to_f64() / 8.0
+                let (nw, sw, ne, se) = (
+                    bloodseed.noise.mix(t, d[0], d[4]),
+                    bloodseed.noise.mix(t, d[1], d[5]),
+                    bloodseed.noise.mix(t, d[2], d[6]),
+                    bloodseed.noise.mix(t, d[3], d[7]),
+                )
+                let y = k * REF_HIGH + dy
+                for dx in 0..REF_WIDE {
+                    let u = dx.to_f64() / 4.0
+                    let (north, south) = (bloodseed.noise.mix(u, nw, ne), bloodseed.noise.mix(u, sw, se))
+                    for dz in 0..REF_WIDE {
+                        let v = bloodseed.noise.mix(dz.to_f64() / 4.0, north, south)
+                        blocks[bloodseed.chunk.at(i * REF_WIDE + dx, y, j * REF_WIDE + dz)] = if v > 0.0 {
+                            bloodseed.blocks.STONE
+                        } else if y < 63 {
+                            bloodseed.blocks.WATER
+                        } else {
+                            bloodseed.blocks.AIR
+                        }
+                    }
+                }
+            }
+        }
+    } }
+}
+
+/// Reference stone heights from a full 65,536-block chunk.
+fn ref_heights(blocks: [u8], mut out: [u16]) {
+    for z in 0..16u64 { for x in 0..16u64 {
+        let y = bloodseed.chunk.HEIGHT
+        while y > 0 && blocks[bloodseed.chunk.at(x, y - 1, z)] != bloodseed.blocks.STONE { y -= 1 }
+        out[z * 16 + x] = y.to_u16()
+    } }
+}
+
+fn ref_coarse_heights(blocks: [u8], mut out: [u16]) {
+    for j in 0..4u64 { for i in 0..4u64 {
+        let y = bloodseed.chunk.HEIGHT
+        while y > 0 && blocks[bloodseed.chunk.at(i * 4, y - 1, j * 4)] != bloodseed.blocks.STONE { y -= 1 }
+        out[j * 4 + i] = y.to_u16()
+    } }
+}
+
+@overflow(wrap)
+fn next_u64(mut s: u64) -> u64 {
+    s += 0x9e3779b97f4a7c15u64
+    let z = s
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebu64
+    z ^ (z >> 31)
+}
+
+fn check_density_case(density: [f64], mut band: Band, mut got: [u8], mut want: [u8], mut got_h: [u16], mut want_h: [u16]) {
+    let col_pos: [u64; 25] = [0; 25]
+    for c in 0..25u64 {
+        let at = c * LEVELS
+        col_pos[c] = col_mask(density[at..at + LEVELS])
+    }
+    std.slice.fill(mut got, 99u8)
+    mix_blocks(density, col_pos, mut band, mut got)
+    ref_mix_blocks(density, mut want)
+    assert got == want
+
+    std.slice.fill(mut got_h, 999u16)
+    mix_heights(density, col_pos, mut got_h)
+    ref_heights(want, mut want_h)
+    assert got_h == want_h
+
+    let got_c: [u16; 16] = [999; 16]
+    let want_c: [u16; 16] = [0; 16]
+    for j in 0..4u64 { for i in 0..4u64 {
+        let slot = i * SIDE + j
+        let at = slot * LEVELS
+        got_c[j * 4 + i] = column_height(density[at..at + LEVELS], col_pos[slot])
+    } }
+    ref_coarse_heights(want, mut want_c)
+    assert got_c == want_c
+}
+
+test "fast mixing matches scalar loops on random densities, zeros and edge values" {
+    let dens = Vec.filled(SIDE * SIDE * LEVELS, 0.0f64)
+    let got = Vec.filled(65536, 0u8)
+    let want = Vec.filled(65536, 0u8)
+    let got_h: [u16; 256] = [0; 256]
+    let want_h: [u16; 256] = [0; 256]
+    let band = Band { data: [0; 128] }
+
+    let min_sub = std.f64.from_bits(1)
+    let neg_sub = std.f64.from_bits(std.f64.SIGN | 1)
+    let neg_zero = std.f64.from_bits(std.f64.SIGN)
+
+    // Uniform extremes: all 0, all -0, all +min_sub, all -min_sub, all +1, all -1.
+    for v in [0.0f64, neg_zero, min_sub, neg_sub, 1.0, -1.0, 1e-300, -1e-300, 1e100, -1e100] {
+        std.slice.fill(mut dens, v)
+        check_density_case(dens, mut band, mut got, mut want, mut got_h, mut want_h)
+    }
+
+    // Values at and right around zero, including subnormals and FMA-sensitive cancellations.
+    let edge_vals: [f64; 22] = [
+        0.0, neg_zero, min_sub, neg_sub,
+        std.f64.from_bits(2), std.f64.from_bits(std.f64.SIGN | 2),
+        std.f64.from_bits(3), std.f64.from_bits(std.f64.SIGN | 3),
+        1e-308, -1e-308, 1e-16, -1e-16, 1e-15, -1e-15,
+        std.f64.EPSILON, -std.f64.EPSILON,
+        1.0, -1.0, 3.0, -3.0, 100.0, -100.0,
+    ]
+    let rng: u64 = 0x1234_5678_9abc_def0u64
+    for trial in 0..80u64 {
+        for idx in 0..dens.len() {
+            let r = next_u64(mut rng)
+            if trial < 25 {
+                // Edge-value heavy mix (zeros, subnormals, huge magnitude contrasts).
+                dens[idx] = edge_vals[r % 22]
+            } else if trial < 50 {
+                // Small values tightly clustered around zero, with exact zeros mixed in.
+                let k = (r % 17).to_i64() - 8
+                let scale = match (r >> 8) & 3 {
+                    0 => min_sub
+                    1 => std.f64.EPSILON
+                    2 => 1e-9
+                    _ => 0.125
+                }
+                dens[idx] = k.to_f64() * scale
+            } else if trial < 65 {
+                // Overhang / cavern / sparse-positive cases: mostly negative with occasional tiny positives.
+                dens[idx] = if (r & 31) == 0 { edge_vals[(r >> 5) % 22] } else { -((r >> 10) & 255).to_f64() * 0.5 }
+            } else {
+                // FMA-sensitive cancellations where `a + t * (b - a)` sits within 1 ULP of zero.
+                // Example: a = 1 + eps, b = -3 - 3*eps -> b - a = -4 - 4*eps; or non-exact b - a near -3*a.
+                let m = ((r >> 16) & 1023).to_f64() * std.f64.EPSILON
+                dens[idx] = match r & 7 {
+                    0 => 1.0 + m
+                    1 => -3.0 - m * 3.0
+                    2 => 1.0 - m
+                    3 => -1.0 + m
+                    4 => -7.0 + m
+                    5 => 1.0 + 7.0 * m
+                    6 => 0.3 + m
+                    _ => -0.9 - m
+                }
+            }
+        }
+        check_density_case(dens, mut band, mut got, mut want, mut got_h, mut want_h)
+    }
+}
+
+test "long rows and squares of neighbouring chunks match fresh single chunks" {
+    let seed: u64 = 0x517cc1b727220a95u64
+    let g = Ground.new(seed)?
+    let fresh = Ground.new(seed)?
+    let c_got = bloodseed.chunk.Chunk.new()
+    let c_want = bloodseed.chunk.Chunk.new()
+
+    // 40 chunks east (+x), then 40 chunks west (-x).
+    for step in 0..40i64 {
+        let (x, z) = (100 + step, -25i64)
+        g.fill(x, z, mut c_got)
+        fresh = Ground.new(seed)?
+        fresh.fill(x, z, mut c_want)
+        assert c_got.blocks == c_want.blocks
+        assert g.grid.cells == fresh.grid.cells
+    }
+    for step in 0..40i64 {
+        let (x, z) = (139 - step, -25i64)
+        g.fill(x, z, mut c_got)
+        fresh = Ground.new(seed)?
+        fresh.fill(x, z, mut c_want)
+        assert c_got.blocks == c_want.blocks
+        assert g.grid.cells == fresh.grid.cells
+    }
+
+    // 16 chunks south (+z), then 16 chunks north (-z), plus same-chunk repeat and diagonal steps.
+    for step in 0..16i64 {
+        let (x, z) = (-10i64, 50 + step)
+        g.fill(x, z, mut c_got)
+        fresh = Ground.new(seed)?
+        fresh.fill(x, z, mut c_want)
+        assert c_got.blocks == c_want.blocks
+        assert g.grid.cells == fresh.grid.cells
+    }
+    for step in 0..16i64 {
+        let (x, z) = (-10i64, 65 - step)
+        g.fill(x, z, mut c_got)
+        fresh = Ground.new(seed)?
+        fresh.fill(x, z, mut c_want)
+        assert c_got.blocks == c_want.blocks
+        assert g.grid.cells == fresh.grid.cells
+    }
+
+    // 6 x 6 square walked row-by-row (exercises both east-edge and north-row caches + biome tile cache).
+    for dz in 0..6i64 { for dx in 0..6i64 {
+        let (x, z) = (-3 + dx, -2 + dz)
+        g.fill(x, z, mut c_got)
+        fresh = Ground.new(seed)?
+        fresh.fill(x, z, mut c_want)
+        assert c_got.blocks == c_want.blocks
+        assert g.grid.cells == fresh.grid.cells
+    } }
+
+    // Same chunk repeated, diagonals, and random jumps.
+    for (x, z) in [(2i64, 3i64), (2, 3), (3, 4), (2, 3), (1, 4), (2, 3), (-500, 900), (-499, 900), (12345, -6789)] {
+        g.fill(x, z, mut c_got)
+        fresh = Ground.new(seed)?
+        fresh.fill(x, z, mut c_want)
+        assert c_got.blocks == c_want.blocks
+        assert g.grid.cells == fresh.grid.cells
+    }
+}
+
+test "heights, coarse_heights and rectangle entry points match fresh single chunks" {
+    let seed: u64 = 42
+    let g = Ground.new(seed)?
+    let c_rect = bloodseed.chunk.Chunk.new()
+    let c_ref = bloodseed.chunk.Chunk.new()
+    let h_got: [u16; 256] = [0; 256]
+    let h_want: [u16; 256] = [0; 256]
+    let ch_got: [u16; 16] = [0; 16]
+    let ch_want: [u16; 16] = [0; 16]
+
+    // Single-chunk heights and coarse_heights (including same-chunk reuse after fill and far sequential coarse).
+    for (x, z) in [(0i64, 0i64), (1, 0), (1, 1), (-17, 43), (-16, 43), (200, -300)] {
+        let fresh = Ground.new(seed)?
+        fresh.fill(x, z, mut c_ref)
+        ref_heights(c_ref.blocks, mut h_want)
+        ref_coarse_heights(c_ref.blocks, mut ch_want)
+
+        g.heights(x, z, mut h_got)
+        assert h_got == h_want
+
+        g.coarse_heights(x, z, mut ch_got)
+        assert ch_got == ch_want
+    }
+    g.fill(0, 0, mut c_rect)
+    for (x, z) in [(1000i64, 0i64), (1001, 0), (1000, 0), (999, 0), (999, 1), (999, 0), (999, -1)] {
+        let fresh = Ground.new(seed)?
+        fresh.fill(x, z, mut c_ref)
+        ref_coarse_heights(c_ref.blocks, mut ch_want)
+        g.coarse_heights(x, z, mut ch_got)
+        assert ch_got == ch_want
+    }
+
+    // Rectangle entry points: 5 x 4 chunks at negative coordinates.
+    let (x0, z0, w, h): (i64, i64, u64, u64) = (-7, -5, 5, 4)
+    let seen: u64 = 0
+    let fresh_rect = Ground.new(seed)?
+    g.fill_rect(x0, z0, w, h, mut c_rect) { (cx: i64, cz: i64, c: bloodseed.chunk.Chunk) -> () =>
+        assert c.x == cx && c.z == cz
+        fresh_rect.has_last = false
+        fresh_rect.biome_cache.w = 0
+        fresh_rect.edge_pos.clear()
+        fresh_rect.fill(cx, cz, mut c_ref)
+        assert c.blocks == c_ref.blocks
+        seen += 1
+    }
+    assert seen == w * h
+
+    // Verify heights_rect and coarse_heights_rect against fill_rect results.
+    let all_h = Vec.filled(w * h * 256, 0u16)
+    let all_ch = Vec.filled(w * h * 16, 0u16)
+    let idx: u64 = 0
+    g.fill_rect(x0, z0, w, h, mut c_rect) { (_cx: i64, _cz: i64, c: bloodseed.chunk.Chunk) -> () =>
+        ref_heights(c.blocks, mut all_h[idx * 256..idx * 256 + 256])
+        ref_coarse_heights(c.blocks, mut all_ch[idx * 16..idx * 16 + 16])
+        idx += 1
+    }
+
+    let hi: u64 = 0
+    g.heights_rect(x0, z0, w, h) { (_cx: i64, _cz: i64, hs: [u16]) -> () =>
+        assert hs == all_h[hi * 256..hi * 256 + 256]
+        hi += 1
+    }
+    assert hi == w * h
+
+    let ci: u64 = 0
+    g.coarse_heights_rect(x0, z0, w, h) { (_cx: i64, _cz: i64, hs: [u16]) -> () =>
+        assert hs == all_ch[ci * 16..ci * 16 + 16]
+        ci += 1
+    }
+    assert ci == w * h
+
+    // Empty rectangles are safe no-ops.
+    let empty_calls: u64 = 0
+    g.fill_rect(0, 0, 0, 4, mut c_rect) { (_cx: i64, _cz: i64, _c: bloodseed.chunk.Chunk) -> () => empty_calls += 1 }
+    g.heights_rect(0, 0, 4, 0) { (_cx: i64, _cz: i64, _hs: [u16]) -> () => empty_calls += 1 }
+    g.coarse_heights_rect(0, 0, 0, 0) { (_cx: i64, _cz: i64, _hs: [u16]) -> () => empty_calls += 1 }
+    assert empty_calls == 0
+}
+
+test "no heap allocations per chunk in steady state" {
+    let g = Ground.new(99)?
+    let c = bloodseed.chunk.Chunk.new()
+    let hs: [u16; 256] = [0; 256]
+    let chs: [u16; 16] = [0; 16]
+
+    // Warm up single-chunk random, sequential, and rectangle paths.
+    g.fill(0, 0, mut c)
+    g.fill(1, 0, mut c)
+    g.fill_rect(0, 0, 4, 4, mut c) { (_cx: i64, _cz: i64, _ch: bloodseed.chunk.Chunk) -> () => () }
+    g.heights_rect(0, 0, 4, 4) { (_cx: i64, _cz: i64, _h: [u16]) -> () => () }
+    g.coarse_heights_rect(0, 0, 4, 4) { (_cx: i64, _cz: i64, _h: [u16]) -> () => () }
+
+    let before = std.perf.heap_allocs()
+    for k in 0..8i64 {
+        g.fill(10 + k, 20, mut c)
+        g.heights(10 + k, 21, mut hs)
+        g.coarse_heights(500 + k * 13, -400, mut chs)
+    }
+    g.fill_rect(100, 100, 4, 4, mut c) { (_cx: i64, _cz: i64, _ch: bloodseed.chunk.Chunk) -> () => () }
+    g.heights_rect(100, 100, 4, 4) { (_cx: i64, _cz: i64, _h: [u16]) -> () => () }
+    g.coarse_heights_rect(100, 100, 4, 4) { (_cx: i64, _cz: i64, _h: [u16]) -> () => () }
+    assert std.perf.heap_allocs() == before
+}
+
+@overflow(wrap)
+fn ref_java_below(mut state: u64, n: i32) -> i32 {
+    let mask: u64 = (1 << 48) - 1
+    let a: u64 = 0x5deece66d
+    state = (state * a + 11) & mask
+    let bits = (state >> 17).to_u32().to_i32()
+    if n & (n - 1) == 0 { return ((n.to_i64() * bits.to_i64()) >> 31).to_i32() }
+    let v = bits % n
+    while bits - v + (n - 1) < 0 {
+        state = (state * a + 11) & mask
+        bits = (state >> 17).to_u32().to_i32()
+        v = bits % n
+    }
+    v
+}
+
+test "java random below matches reference across all bounds and rejection boundary" {
+    let r = bloodseed.java_random.Random.new(0xdeadbeefcafebabe)
+    let ref_state = r.state
+    for n in 1i32..=300 {
+        for _k in 0..32u64 {
+            let got = r.below(n)
+            let want = ref_java_below(mut ref_state, n)
+            assert got == want && r.state == ref_state
+        }
+    }
+    // Force states whose next 31-bit draw lands right at 2^31 - 1 (triggering rejection).
+    let inv_a: u64 = 0xdfe05bcb1365u64
+    let mask: u64 = (1 << 48) - 1
+    for n in [3i32, 5, 7, 17, 127, 255, 257, 1000] {
+        for delta in 0u64..16 {
+            let target_next = (((0x7fff_ffffu64 - delta) << 17) | 12345) & mask
+            let pre_state = ((target_next.wrapping_sub(11)).wrapping_mul(inv_a)) & mask
+            let r2 = bloodseed.java_random.Random { state: pre_state }
+            let s2 = pre_state
+            assert r2.below(n) == ref_java_below(mut s2, n)
+            assert r2.state == s2
+        }
+    }
+}

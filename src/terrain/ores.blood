@@ -1,0 +1,123 @@
+/// Ores, and disks of sand, clay and ice.
+namespace bloodseed.ores
+
+/// Sine and cosine as the game knows them: from a table of 65,536 steps.
+@inline
+pub fn sin(a: f32) -> f32 { step((a * 10430.378).to_i32()) }
+
+@inline
+pub fn cos(a: f32) -> f32 { step((a * 10430.378 + 16384.0).to_i32()) }
+
+fn step(i: i32) -> f32 { std.f64.sin((i & 65535).to_f64() * 3.141592653589793 * 2.0 / 65536.0).to_f32() }
+
+/// Stones that ore can take the place of.
+const STONES: [u16; 4] = [bloodseed.states.of("stone"), bloodseed.states.of("granite"), bloodseed.states.of("diorite"), bloodseed.states.of("andesite")]
+
+const PI: f32 = 3.1415927
+
+/// A vein: balls along a line.
+pub fn ore(state: u16, size: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+    let angle = r.float() * PI
+    let long = size.to_f32() / 8.0
+    let wide = std.f64.ceil(((size.to_f32() / 16.0 * 2.0 + 1.0) / 2.0).to_f64()).to_i64()
+    let (wx, wz) = ((s.cx * 16 + x).to_f64(), (s.cz * 16 + z).to_f64())
+    let (dx, dz) = (std.f64.sin(angle.to_f64()) * long.to_f64(), std.f64.cos(angle.to_f64()) * long.to_f64())
+    let (x0, x1, z0, z1) = (wx + dx, wx - dx, wz + dz, wz - dz)
+    let y0 = (y + r.below(3).to_i64() - 2).to_f64()
+    let y1 = (y + r.below(3).to_i64() - 2).to_f64()
+    let reach = std.f64.ceil(long.to_f64()).to_i64() + wide
+    let (lx, ly, lz) = (x - reach, y - 2 - wide, z - reach)
+    for i in lx..=lx + 2 * reach { for j in lz..=lz + 2 * reach {
+        if ly <= s.height(.OldFloor, i, j) { return vein(state, size, mut s, mut r, (x0, y0, z0), (x1, y1, z1), (lx, ly, lz), (2 * reach, 2 * (2 + wide))) }
+    } }
+    false
+}
+
+@derive(Copy)
+struct Ball { x: f64, y: f64, z: f64, wide: f64 }
+
+fn vein(state: u16, size: i32, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, from: (f64, f64, f64), to: (f64, f64, f64), low: (i64, i64, i64), room: (i64, i64)) -> bool {
+    let n = size.to_u64()
+    let balls: [Ball; 64] = [Ball { x: 0.0, y: 0.0, z: 0.0, wide: 0.0 }; 64]
+    for i in 0..n {
+        let t = i.to_f32() / size.to_f32()
+        let w = r.double() * size.to_f64() / 16.0
+        let wide = ((sin(PI * t) + 1.0).to_f64() * w + 1.0) / 2.0
+        let d = t.to_f64()
+        balls[i] = Ball { x: bloodseed.noise.mix(d, from.0, to.0), y: bloodseed.noise.mix(d, from.1, to.1), z: bloodseed.noise.mix(d, from.2, to.2), wide }
+    }
+    // Balls inside of others are left out.
+    for i in 0..n - 1 {
+        if balls[i].wide <= 0.0 { continue }
+        for j in i + 1..n {
+            if balls[j].wide <= 0.0 { continue }
+            let (dx, dy, dz, dw) = (balls[i].x - balls[j].x, balls[i].y - balls[j].y, balls[i].z - balls[j].z, balls[i].wide - balls[j].wide)
+            if dw * dw <= dx * dx + dy * dy + dz * dz { continue }
+            if dw > 0.0 { balls[j].wide = -1.0 } else { balls[i].wide = -1.0 }
+        }
+    }
+    let (ox, oz) = (s.cx * 16, s.cz * 16)
+    let placed = false
+    let seen: [u64; 256] = [0; 256]
+    for k in 0..n {
+        let b = balls[k]
+        if b.wide < 0.0 { continue }
+        let x0 = std.num.max(floor(b.x - b.wide) - ox, low.0)
+        let y0 = std.num.max(floor(b.y - b.wide), low.1)
+        let z0 = std.num.max(floor(b.z - b.wide) - oz, low.2)
+        let (x1, y1, z1) = (std.num.max(floor(b.x + b.wide) - ox, x0), std.num.max(floor(b.y + b.wide), y0), std.num.max(floor(b.z + b.wide) - oz, z0))
+        for i in x0..=x1 {
+            let dx = ((i + ox).to_f64() + 0.5 - b.x) / b.wide
+            if dx * dx >= 1.0 { continue }
+            for h in y0..=y1 {
+                let dy = (h.to_f64() + 0.5 - b.y) / b.wide
+                if dx * dx + dy * dy >= 1.0 { continue }
+                for j in z0..=z1 {
+                    let dz = ((j + oz).to_f64() + 0.5 - b.z) / b.wide
+                    if dx * dx + dy * dy + dz * dz >= 1.0 { continue }
+                    let bit = (i - low.0 + (h - low.1) * room.0 + (j - low.2) * room.0 * room.1).to_u64()
+                    if seen[bit >> 6] >> (bit & 63) & 1 == 1 { continue }
+                    seen[bit >> 6] |= 1 << (bit & 63)
+                    if !STONES.any({ v => v == s.get(i, h, j) }) { continue }
+                    s.set(i, h, j, state)
+                    placed = true
+                }
+            }
+        }
+    }
+    placed
+}
+
+fn floor(v: f64) -> i64 { std.f64.floor(v).to_i64() }
+
+/// One block instead of another.
+pub fn swap(from: u16, to: u16, mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> bool {
+    if s.get(x, y, z) == from { s.set(x, y, z, to) }
+    true
+}
+
+/// A flat disk below water.
+pub fn disk(state: u16, base: i32, spread: i32, half: i32, instead: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+    s.is(x, y, z, bloodseed.states.WET) && round(state, base, spread, half, instead, mut s, mut r, x, y, z)
+}
+
+/// A flat disk of ice in the snow.
+pub fn ice_patch(state: u16, base: i32, spread: i32, half: i32, instead: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+    let h = y
+    while h > 2 && s.is(x, h, z, bloodseed.states.AIR) { h -= 1 }
+    s.get(x, h, z) == SNOW && round(state, base, spread, half, instead, mut s, mut r, x, h, z)
+}
+
+const SNOW: u16 = bloodseed.states.of("snow_block")
+
+fn round(state: u16, base: i32, spread: i32, half: i32, instead: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
+    let wide = bloodseed.place.between(base, spread, mut r).to_i64()
+    let placed = false
+    for i in x - wide..=x + wide { for j in z - wide..=z + wide {
+        if (i - x) * (i - x) + (j - z) * (j - z) > wide * wide { continue }
+        for h in y - half.to_i64()..=y + half.to_i64() {
+            if bloodseed.plans.INSTEAD[instead.to_u64()].any({ v => v == s.get(i, h, j) }) { s.set(i, h, j, state); placed = true }
+        }
+    } }
+    placed
+}

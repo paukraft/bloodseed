@@ -1,0 +1,864 @@
+/// Every state of every block in 1.16.5, under the number the game itself gives it, and what the game knows about it.
+/// `truth/Features.java blocks` prints this from the game.
+namespace bloodseed.states
+
+/// How many states there are.
+pub const COUNT: u64 = 17112
+
+/// What the game knows about a state, as bits.
+pub const AIR: u32 = 1
+pub const BLOCKS_MOTION: u32 = 2
+pub const SOLID: u32 = 4
+pub const REPLACEABLE: u32 = 8
+pub const LIQUID: u32 = 16
+/// Water in the block, also in plants that stand in water.
+pub const WET: u32 = 32
+pub const LAVA: u32 = 64
+/// A source, not flowing.
+pub const SOURCE: u32 = 128
+/// A full side that other blocks can stand on or hang from: down, up, north, south, west, east.
+pub const STURDY: [u32; 6] = [256, 512, 1024, 2048, 4096, 8192]
+pub const STURDY_DOWN: u32 = 256
+pub const STURDY_UP: u32 = 512
+pub const OCCLUDES: u32 = 16384
+pub const SOLID_RENDER: u32 = 32768
+pub const FULL_BLOCK: u32 = 65536
+pub const LEAVES: u32 = 131072
+pub const LOGS: u32 = 262144
+
+/// A block, its first state, and its properties with their values. The last property changes first.
+struct Row { first: u16, name: str, props: str }
+
+const ROWS: [Row; 763] = [
+    Row { first: 0, name: "air", props: "" }
+    Row { first: 1, name: "stone", props: "" }
+    Row { first: 2, name: "granite", props: "" }
+    Row { first: 3, name: "polished_granite", props: "" }
+    Row { first: 4, name: "diorite", props: "" }
+    Row { first: 5, name: "polished_diorite", props: "" }
+    Row { first: 6, name: "andesite", props: "" }
+    Row { first: 7, name: "polished_andesite", props: "" }
+    Row { first: 8, name: "grass_block", props: "snowy=true|false" }
+    Row { first: 10, name: "dirt", props: "" }
+    Row { first: 11, name: "coarse_dirt", props: "" }
+    Row { first: 12, name: "podzol", props: "snowy=true|false" }
+    Row { first: 14, name: "cobblestone", props: "" }
+    Row { first: 15, name: "oak_planks", props: "" }
+    Row { first: 16, name: "spruce_planks", props: "" }
+    Row { first: 17, name: "birch_planks", props: "" }
+    Row { first: 18, name: "jungle_planks", props: "" }
+    Row { first: 19, name: "acacia_planks", props: "" }
+    Row { first: 20, name: "dark_oak_planks", props: "" }
+    Row { first: 21, name: "oak_sapling", props: "stage=0|1" }
+    Row { first: 23, name: "spruce_sapling", props: "stage=0|1" }
+    Row { first: 25, name: "birch_sapling", props: "stage=0|1" }
+    Row { first: 27, name: "jungle_sapling", props: "stage=0|1" }
+    Row { first: 29, name: "acacia_sapling", props: "stage=0|1" }
+    Row { first: 31, name: "dark_oak_sapling", props: "stage=0|1" }
+    Row { first: 33, name: "bedrock", props: "" }
+    Row { first: 34, name: "water", props: "level=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 50, name: "lava", props: "level=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 66, name: "sand", props: "" }
+    Row { first: 67, name: "red_sand", props: "" }
+    Row { first: 68, name: "gravel", props: "" }
+    Row { first: 69, name: "gold_ore", props: "" }
+    Row { first: 70, name: "iron_ore", props: "" }
+    Row { first: 71, name: "coal_ore", props: "" }
+    Row { first: 72, name: "nether_gold_ore", props: "" }
+    Row { first: 73, name: "oak_log", props: "axis=x|y|z" }
+    Row { first: 76, name: "spruce_log", props: "axis=x|y|z" }
+    Row { first: 79, name: "birch_log", props: "axis=x|y|z" }
+    Row { first: 82, name: "jungle_log", props: "axis=x|y|z" }
+    Row { first: 85, name: "acacia_log", props: "axis=x|y|z" }
+    Row { first: 88, name: "dark_oak_log", props: "axis=x|y|z" }
+    Row { first: 91, name: "stripped_spruce_log", props: "axis=x|y|z" }
+    Row { first: 94, name: "stripped_birch_log", props: "axis=x|y|z" }
+    Row { first: 97, name: "stripped_jungle_log", props: "axis=x|y|z" }
+    Row { first: 100, name: "stripped_acacia_log", props: "axis=x|y|z" }
+    Row { first: 103, name: "stripped_dark_oak_log", props: "axis=x|y|z" }
+    Row { first: 106, name: "stripped_oak_log", props: "axis=x|y|z" }
+    Row { first: 109, name: "oak_wood", props: "axis=x|y|z" }
+    Row { first: 112, name: "spruce_wood", props: "axis=x|y|z" }
+    Row { first: 115, name: "birch_wood", props: "axis=x|y|z" }
+    Row { first: 118, name: "jungle_wood", props: "axis=x|y|z" }
+    Row { first: 121, name: "acacia_wood", props: "axis=x|y|z" }
+    Row { first: 124, name: "dark_oak_wood", props: "axis=x|y|z" }
+    Row { first: 127, name: "stripped_oak_wood", props: "axis=x|y|z" }
+    Row { first: 130, name: "stripped_spruce_wood", props: "axis=x|y|z" }
+    Row { first: 133, name: "stripped_birch_wood", props: "axis=x|y|z" }
+    Row { first: 136, name: "stripped_jungle_wood", props: "axis=x|y|z" }
+    Row { first: 139, name: "stripped_acacia_wood", props: "axis=x|y|z" }
+    Row { first: 142, name: "stripped_dark_oak_wood", props: "axis=x|y|z" }
+    Row { first: 145, name: "oak_leaves", props: "distance=1|2|3|4|5|6|7 persistent=true|false" }
+    Row { first: 159, name: "spruce_leaves", props: "distance=1|2|3|4|5|6|7 persistent=true|false" }
+    Row { first: 173, name: "birch_leaves", props: "distance=1|2|3|4|5|6|7 persistent=true|false" }
+    Row { first: 187, name: "jungle_leaves", props: "distance=1|2|3|4|5|6|7 persistent=true|false" }
+    Row { first: 201, name: "acacia_leaves", props: "distance=1|2|3|4|5|6|7 persistent=true|false" }
+    Row { first: 215, name: "dark_oak_leaves", props: "distance=1|2|3|4|5|6|7 persistent=true|false" }
+    Row { first: 229, name: "sponge", props: "" }
+    Row { first: 230, name: "wet_sponge", props: "" }
+    Row { first: 231, name: "glass", props: "" }
+    Row { first: 232, name: "lapis_ore", props: "" }
+    Row { first: 233, name: "lapis_block", props: "" }
+    Row { first: 234, name: "dispenser", props: "facing=north|east|south|west|up|down triggered=true|false" }
+    Row { first: 246, name: "sandstone", props: "" }
+    Row { first: 247, name: "chiseled_sandstone", props: "" }
+    Row { first: 248, name: "cut_sandstone", props: "" }
+    Row { first: 249, name: "note_block", props: "instrument=harp|basedrum|snare|hat|bass|flute|bell|guitar|chime|xylophone|iron_xylophone|cow_bell|didgeridoo|bit|banjo|pling note=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24 powered=true|false" }
+    Row { first: 1049, name: "white_bed", props: "facing=north|south|west|east occupied=true|false part=head|foot" }
+    Row { first: 1065, name: "orange_bed", props: "facing=north|south|west|east occupied=true|false part=head|foot" }
+    Row { first: 1081, name: "magenta_bed", props: "facing=north|south|west|east occupied=true|false part=head|foot" }
+    Row { first: 1097, name: "light_blue_bed", props: "facing=north|south|west|east occupied=true|false part=head|foot" }
+    Row { first: 1113, name: "yellow_bed", props: "facing=north|south|west|east occupied=true|false part=head|foot" }
+    Row { first: 1129, name: "lime_bed", props: "facing=north|south|west|east occupied=true|false part=head|foot" }
+    Row { first: 1145, name: "pink_bed", props: "facing=north|south|west|east occupied=true|false part=head|foot" }
+    Row { first: 1161, name: "gray_bed", props: "facing=north|south|west|east occupied=true|false part=head|foot" }
+    Row { first: 1177, name: "light_gray_bed", props: "facing=north|south|west|east occupied=true|false part=head|foot" }
+    Row { first: 1193, name: "cyan_bed", props: "facing=north|south|west|east occupied=true|false part=head|foot" }
+    Row { first: 1209, name: "purple_bed", props: "facing=north|south|west|east occupied=true|false part=head|foot" }
+    Row { first: 1225, name: "blue_bed", props: "facing=north|south|west|east occupied=true|false part=head|foot" }
+    Row { first: 1241, name: "brown_bed", props: "facing=north|south|west|east occupied=true|false part=head|foot" }
+    Row { first: 1257, name: "green_bed", props: "facing=north|south|west|east occupied=true|false part=head|foot" }
+    Row { first: 1273, name: "red_bed", props: "facing=north|south|west|east occupied=true|false part=head|foot" }
+    Row { first: 1289, name: "black_bed", props: "facing=north|south|west|east occupied=true|false part=head|foot" }
+    Row { first: 1305, name: "powered_rail", props: "powered=true|false shape=north_south|east_west|ascending_east|ascending_west|ascending_north|ascending_south" }
+    Row { first: 1317, name: "detector_rail", props: "powered=true|false shape=north_south|east_west|ascending_east|ascending_west|ascending_north|ascending_south" }
+    Row { first: 1329, name: "sticky_piston", props: "extended=true|false facing=north|east|south|west|up|down" }
+    Row { first: 1341, name: "cobweb", props: "" }
+    Row { first: 1342, name: "grass", props: "" }
+    Row { first: 1343, name: "fern", props: "" }
+    Row { first: 1344, name: "dead_bush", props: "" }
+    Row { first: 1345, name: "seagrass", props: "" }
+    Row { first: 1346, name: "tall_seagrass", props: "half=upper|lower" }
+    Row { first: 1348, name: "piston", props: "extended=true|false facing=north|east|south|west|up|down" }
+    Row { first: 1360, name: "piston_head", props: "facing=north|east|south|west|up|down short=true|false type=normal|sticky" }
+    Row { first: 1384, name: "white_wool", props: "" }
+    Row { first: 1385, name: "orange_wool", props: "" }
+    Row { first: 1386, name: "magenta_wool", props: "" }
+    Row { first: 1387, name: "light_blue_wool", props: "" }
+    Row { first: 1388, name: "yellow_wool", props: "" }
+    Row { first: 1389, name: "lime_wool", props: "" }
+    Row { first: 1390, name: "pink_wool", props: "" }
+    Row { first: 1391, name: "gray_wool", props: "" }
+    Row { first: 1392, name: "light_gray_wool", props: "" }
+    Row { first: 1393, name: "cyan_wool", props: "" }
+    Row { first: 1394, name: "purple_wool", props: "" }
+    Row { first: 1395, name: "blue_wool", props: "" }
+    Row { first: 1396, name: "brown_wool", props: "" }
+    Row { first: 1397, name: "green_wool", props: "" }
+    Row { first: 1398, name: "red_wool", props: "" }
+    Row { first: 1399, name: "black_wool", props: "" }
+    Row { first: 1400, name: "moving_piston", props: "facing=north|east|south|west|up|down type=normal|sticky" }
+    Row { first: 1412, name: "dandelion", props: "" }
+    Row { first: 1413, name: "poppy", props: "" }
+    Row { first: 1414, name: "blue_orchid", props: "" }
+    Row { first: 1415, name: "allium", props: "" }
+    Row { first: 1416, name: "azure_bluet", props: "" }
+    Row { first: 1417, name: "red_tulip", props: "" }
+    Row { first: 1418, name: "orange_tulip", props: "" }
+    Row { first: 1419, name: "white_tulip", props: "" }
+    Row { first: 1420, name: "pink_tulip", props: "" }
+    Row { first: 1421, name: "oxeye_daisy", props: "" }
+    Row { first: 1422, name: "cornflower", props: "" }
+    Row { first: 1423, name: "wither_rose", props: "" }
+    Row { first: 1424, name: "lily_of_the_valley", props: "" }
+    Row { first: 1425, name: "brown_mushroom", props: "" }
+    Row { first: 1426, name: "red_mushroom", props: "" }
+    Row { first: 1427, name: "gold_block", props: "" }
+    Row { first: 1428, name: "iron_block", props: "" }
+    Row { first: 1429, name: "bricks", props: "" }
+    Row { first: 1430, name: "tnt", props: "unstable=true|false" }
+    Row { first: 1432, name: "bookshelf", props: "" }
+    Row { first: 1433, name: "mossy_cobblestone", props: "" }
+    Row { first: 1434, name: "obsidian", props: "" }
+    Row { first: 1435, name: "torch", props: "" }
+    Row { first: 1436, name: "wall_torch", props: "facing=north|south|west|east" }
+    Row { first: 1440, name: "fire", props: "age=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15 east=true|false north=true|false south=true|false up=true|false west=true|false" }
+    Row { first: 1952, name: "soul_fire", props: "" }
+    Row { first: 1953, name: "spawner", props: "" }
+    Row { first: 1954, name: "oak_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 2034, name: "chest", props: "facing=north|south|west|east type=single|left|right waterlogged=true|false" }
+    Row { first: 2058, name: "redstone_wire", props: "east=up|side|none north=up|side|none power=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15 south=up|side|none west=up|side|none" }
+    Row { first: 3354, name: "diamond_ore", props: "" }
+    Row { first: 3355, name: "diamond_block", props: "" }
+    Row { first: 3356, name: "crafting_table", props: "" }
+    Row { first: 3357, name: "wheat", props: "age=0|1|2|3|4|5|6|7" }
+    Row { first: 3365, name: "farmland", props: "moisture=0|1|2|3|4|5|6|7" }
+    Row { first: 3373, name: "furnace", props: "facing=north|south|west|east lit=true|false" }
+    Row { first: 3381, name: "oak_sign", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15 waterlogged=true|false" }
+    Row { first: 3413, name: "spruce_sign", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15 waterlogged=true|false" }
+    Row { first: 3445, name: "birch_sign", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15 waterlogged=true|false" }
+    Row { first: 3477, name: "acacia_sign", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15 waterlogged=true|false" }
+    Row { first: 3509, name: "jungle_sign", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15 waterlogged=true|false" }
+    Row { first: 3541, name: "dark_oak_sign", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15 waterlogged=true|false" }
+    Row { first: 3573, name: "oak_door", props: "facing=north|south|west|east half=upper|lower hinge=left|right open=true|false powered=true|false" }
+    Row { first: 3637, name: "ladder", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 3645, name: "rail", props: "shape=north_south|east_west|ascending_east|ascending_west|ascending_north|ascending_south|south_east|south_west|north_west|north_east" }
+    Row { first: 3655, name: "cobblestone_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 3735, name: "oak_wall_sign", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 3743, name: "spruce_wall_sign", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 3751, name: "birch_wall_sign", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 3759, name: "acacia_wall_sign", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 3767, name: "jungle_wall_sign", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 3775, name: "dark_oak_wall_sign", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 3783, name: "lever", props: "face=floor|wall|ceiling facing=north|south|west|east powered=true|false" }
+    Row { first: 3807, name: "stone_pressure_plate", props: "powered=true|false" }
+    Row { first: 3809, name: "iron_door", props: "facing=north|south|west|east half=upper|lower hinge=left|right open=true|false powered=true|false" }
+    Row { first: 3873, name: "oak_pressure_plate", props: "powered=true|false" }
+    Row { first: 3875, name: "spruce_pressure_plate", props: "powered=true|false" }
+    Row { first: 3877, name: "birch_pressure_plate", props: "powered=true|false" }
+    Row { first: 3879, name: "jungle_pressure_plate", props: "powered=true|false" }
+    Row { first: 3881, name: "acacia_pressure_plate", props: "powered=true|false" }
+    Row { first: 3883, name: "dark_oak_pressure_plate", props: "powered=true|false" }
+    Row { first: 3885, name: "redstone_ore", props: "lit=true|false" }
+    Row { first: 3887, name: "redstone_torch", props: "lit=true|false" }
+    Row { first: 3889, name: "redstone_wall_torch", props: "facing=north|south|west|east lit=true|false" }
+    Row { first: 3897, name: "stone_button", props: "face=floor|wall|ceiling facing=north|south|west|east powered=true|false" }
+    Row { first: 3921, name: "snow", props: "layers=1|2|3|4|5|6|7|8" }
+    Row { first: 3929, name: "ice", props: "" }
+    Row { first: 3930, name: "snow_block", props: "" }
+    Row { first: 3931, name: "cactus", props: "age=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 3947, name: "clay", props: "" }
+    Row { first: 3948, name: "sugar_cane", props: "age=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 3964, name: "jukebox", props: "has_record=true|false" }
+    Row { first: 3966, name: "oak_fence", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 3998, name: "pumpkin", props: "" }
+    Row { first: 3999, name: "netherrack", props: "" }
+    Row { first: 4000, name: "soul_sand", props: "" }
+    Row { first: 4001, name: "soul_soil", props: "" }
+    Row { first: 4002, name: "basalt", props: "axis=x|y|z" }
+    Row { first: 4005, name: "polished_basalt", props: "axis=x|y|z" }
+    Row { first: 4008, name: "soul_torch", props: "" }
+    Row { first: 4009, name: "soul_wall_torch", props: "facing=north|south|west|east" }
+    Row { first: 4013, name: "glowstone", props: "" }
+    Row { first: 4014, name: "nether_portal", props: "axis=x|z" }
+    Row { first: 4016, name: "carved_pumpkin", props: "facing=north|south|west|east" }
+    Row { first: 4020, name: "jack_o_lantern", props: "facing=north|south|west|east" }
+    Row { first: 4024, name: "cake", props: "bites=0|1|2|3|4|5|6" }
+    Row { first: 4031, name: "repeater", props: "delay=1|2|3|4 facing=north|south|west|east locked=true|false powered=true|false" }
+    Row { first: 4095, name: "white_stained_glass", props: "" }
+    Row { first: 4096, name: "orange_stained_glass", props: "" }
+    Row { first: 4097, name: "magenta_stained_glass", props: "" }
+    Row { first: 4098, name: "light_blue_stained_glass", props: "" }
+    Row { first: 4099, name: "yellow_stained_glass", props: "" }
+    Row { first: 4100, name: "lime_stained_glass", props: "" }
+    Row { first: 4101, name: "pink_stained_glass", props: "" }
+    Row { first: 4102, name: "gray_stained_glass", props: "" }
+    Row { first: 4103, name: "light_gray_stained_glass", props: "" }
+    Row { first: 4104, name: "cyan_stained_glass", props: "" }
+    Row { first: 4105, name: "purple_stained_glass", props: "" }
+    Row { first: 4106, name: "blue_stained_glass", props: "" }
+    Row { first: 4107, name: "brown_stained_glass", props: "" }
+    Row { first: 4108, name: "green_stained_glass", props: "" }
+    Row { first: 4109, name: "red_stained_glass", props: "" }
+    Row { first: 4110, name: "black_stained_glass", props: "" }
+    Row { first: 4111, name: "oak_trapdoor", props: "facing=north|south|west|east half=top|bottom open=true|false powered=true|false waterlogged=true|false" }
+    Row { first: 4175, name: "spruce_trapdoor", props: "facing=north|south|west|east half=top|bottom open=true|false powered=true|false waterlogged=true|false" }
+    Row { first: 4239, name: "birch_trapdoor", props: "facing=north|south|west|east half=top|bottom open=true|false powered=true|false waterlogged=true|false" }
+    Row { first: 4303, name: "jungle_trapdoor", props: "facing=north|south|west|east half=top|bottom open=true|false powered=true|false waterlogged=true|false" }
+    Row { first: 4367, name: "acacia_trapdoor", props: "facing=north|south|west|east half=top|bottom open=true|false powered=true|false waterlogged=true|false" }
+    Row { first: 4431, name: "dark_oak_trapdoor", props: "facing=north|south|west|east half=top|bottom open=true|false powered=true|false waterlogged=true|false" }
+    Row { first: 4495, name: "stone_bricks", props: "" }
+    Row { first: 4496, name: "mossy_stone_bricks", props: "" }
+    Row { first: 4497, name: "cracked_stone_bricks", props: "" }
+    Row { first: 4498, name: "chiseled_stone_bricks", props: "" }
+    Row { first: 4499, name: "infested_stone", props: "" }
+    Row { first: 4500, name: "infested_cobblestone", props: "" }
+    Row { first: 4501, name: "infested_stone_bricks", props: "" }
+    Row { first: 4502, name: "infested_mossy_stone_bricks", props: "" }
+    Row { first: 4503, name: "infested_cracked_stone_bricks", props: "" }
+    Row { first: 4504, name: "infested_chiseled_stone_bricks", props: "" }
+    Row { first: 4505, name: "brown_mushroom_block", props: "down=true|false east=true|false north=true|false south=true|false up=true|false west=true|false" }
+    Row { first: 4569, name: "red_mushroom_block", props: "down=true|false east=true|false north=true|false south=true|false up=true|false west=true|false" }
+    Row { first: 4633, name: "mushroom_stem", props: "down=true|false east=true|false north=true|false south=true|false up=true|false west=true|false" }
+    Row { first: 4697, name: "iron_bars", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 4729, name: "chain", props: "axis=x|y|z waterlogged=true|false" }
+    Row { first: 4735, name: "glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 4767, name: "melon", props: "" }
+    Row { first: 4768, name: "attached_pumpkin_stem", props: "facing=north|south|west|east" }
+    Row { first: 4772, name: "attached_melon_stem", props: "facing=north|south|west|east" }
+    Row { first: 4776, name: "pumpkin_stem", props: "age=0|1|2|3|4|5|6|7" }
+    Row { first: 4784, name: "melon_stem", props: "age=0|1|2|3|4|5|6|7" }
+    Row { first: 4792, name: "vine", props: "east=true|false north=true|false south=true|false up=true|false west=true|false" }
+    Row { first: 4824, name: "oak_fence_gate", props: "facing=north|south|west|east in_wall=true|false open=true|false powered=true|false" }
+    Row { first: 4856, name: "brick_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 4936, name: "stone_brick_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 5016, name: "mycelium", props: "snowy=true|false" }
+    Row { first: 5018, name: "lily_pad", props: "" }
+    Row { first: 5019, name: "nether_bricks", props: "" }
+    Row { first: 5020, name: "nether_brick_fence", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 5052, name: "nether_brick_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 5132, name: "nether_wart", props: "age=0|1|2|3" }
+    Row { first: 5136, name: "enchanting_table", props: "" }
+    Row { first: 5137, name: "brewing_stand", props: "has_bottle_0=true|false has_bottle_1=true|false has_bottle_2=true|false" }
+    Row { first: 5145, name: "cauldron", props: "level=0|1|2|3" }
+    Row { first: 5149, name: "end_portal", props: "" }
+    Row { first: 5150, name: "end_portal_frame", props: "eye=true|false facing=north|south|west|east" }
+    Row { first: 5158, name: "end_stone", props: "" }
+    Row { first: 5159, name: "dragon_egg", props: "" }
+    Row { first: 5160, name: "redstone_lamp", props: "lit=true|false" }
+    Row { first: 5162, name: "cocoa", props: "age=0|1|2 facing=north|south|west|east" }
+    Row { first: 5174, name: "sandstone_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 5254, name: "emerald_ore", props: "" }
+    Row { first: 5255, name: "ender_chest", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 5263, name: "tripwire_hook", props: "attached=true|false facing=north|south|west|east powered=true|false" }
+    Row { first: 5279, name: "tripwire", props: "attached=true|false disarmed=true|false east=true|false north=true|false powered=true|false south=true|false west=true|false" }
+    Row { first: 5407, name: "emerald_block", props: "" }
+    Row { first: 5408, name: "spruce_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 5488, name: "birch_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 5568, name: "jungle_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 5648, name: "command_block", props: "conditional=true|false facing=north|east|south|west|up|down" }
+    Row { first: 5660, name: "beacon", props: "" }
+    Row { first: 5661, name: "cobblestone_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 5985, name: "mossy_cobblestone_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 6309, name: "flower_pot", props: "" }
+    Row { first: 6310, name: "potted_oak_sapling", props: "" }
+    Row { first: 6311, name: "potted_spruce_sapling", props: "" }
+    Row { first: 6312, name: "potted_birch_sapling", props: "" }
+    Row { first: 6313, name: "potted_jungle_sapling", props: "" }
+    Row { first: 6314, name: "potted_acacia_sapling", props: "" }
+    Row { first: 6315, name: "potted_dark_oak_sapling", props: "" }
+    Row { first: 6316, name: "potted_fern", props: "" }
+    Row { first: 6317, name: "potted_dandelion", props: "" }
+    Row { first: 6318, name: "potted_poppy", props: "" }
+    Row { first: 6319, name: "potted_blue_orchid", props: "" }
+    Row { first: 6320, name: "potted_allium", props: "" }
+    Row { first: 6321, name: "potted_azure_bluet", props: "" }
+    Row { first: 6322, name: "potted_red_tulip", props: "" }
+    Row { first: 6323, name: "potted_orange_tulip", props: "" }
+    Row { first: 6324, name: "potted_white_tulip", props: "" }
+    Row { first: 6325, name: "potted_pink_tulip", props: "" }
+    Row { first: 6326, name: "potted_oxeye_daisy", props: "" }
+    Row { first: 6327, name: "potted_cornflower", props: "" }
+    Row { first: 6328, name: "potted_lily_of_the_valley", props: "" }
+    Row { first: 6329, name: "potted_wither_rose", props: "" }
+    Row { first: 6330, name: "potted_red_mushroom", props: "" }
+    Row { first: 6331, name: "potted_brown_mushroom", props: "" }
+    Row { first: 6332, name: "potted_dead_bush", props: "" }
+    Row { first: 6333, name: "potted_cactus", props: "" }
+    Row { first: 6334, name: "carrots", props: "age=0|1|2|3|4|5|6|7" }
+    Row { first: 6342, name: "potatoes", props: "age=0|1|2|3|4|5|6|7" }
+    Row { first: 6350, name: "oak_button", props: "face=floor|wall|ceiling facing=north|south|west|east powered=true|false" }
+    Row { first: 6374, name: "spruce_button", props: "face=floor|wall|ceiling facing=north|south|west|east powered=true|false" }
+    Row { first: 6398, name: "birch_button", props: "face=floor|wall|ceiling facing=north|south|west|east powered=true|false" }
+    Row { first: 6422, name: "jungle_button", props: "face=floor|wall|ceiling facing=north|south|west|east powered=true|false" }
+    Row { first: 6446, name: "acacia_button", props: "face=floor|wall|ceiling facing=north|south|west|east powered=true|false" }
+    Row { first: 6470, name: "dark_oak_button", props: "face=floor|wall|ceiling facing=north|south|west|east powered=true|false" }
+    Row { first: 6494, name: "skeleton_skull", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 6510, name: "skeleton_wall_skull", props: "facing=north|south|west|east" }
+    Row { first: 6514, name: "wither_skeleton_skull", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 6530, name: "wither_skeleton_wall_skull", props: "facing=north|south|west|east" }
+    Row { first: 6534, name: "zombie_head", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 6550, name: "zombie_wall_head", props: "facing=north|south|west|east" }
+    Row { first: 6554, name: "player_head", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 6570, name: "player_wall_head", props: "facing=north|south|west|east" }
+    Row { first: 6574, name: "creeper_head", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 6590, name: "creeper_wall_head", props: "facing=north|south|west|east" }
+    Row { first: 6594, name: "dragon_head", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 6610, name: "dragon_wall_head", props: "facing=north|south|west|east" }
+    Row { first: 6614, name: "anvil", props: "facing=north|south|west|east" }
+    Row { first: 6618, name: "chipped_anvil", props: "facing=north|south|west|east" }
+    Row { first: 6622, name: "damaged_anvil", props: "facing=north|south|west|east" }
+    Row { first: 6626, name: "trapped_chest", props: "facing=north|south|west|east type=single|left|right waterlogged=true|false" }
+    Row { first: 6650, name: "light_weighted_pressure_plate", props: "power=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 6666, name: "heavy_weighted_pressure_plate", props: "power=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 6682, name: "comparator", props: "facing=north|south|west|east mode=compare|subtract powered=true|false" }
+    Row { first: 6698, name: "daylight_detector", props: "inverted=true|false power=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 6730, name: "redstone_block", props: "" }
+    Row { first: 6731, name: "nether_quartz_ore", props: "" }
+    Row { first: 6732, name: "hopper", props: "enabled=true|false facing=down|north|south|west|east" }
+    Row { first: 6742, name: "quartz_block", props: "" }
+    Row { first: 6743, name: "chiseled_quartz_block", props: "" }
+    Row { first: 6744, name: "quartz_pillar", props: "axis=x|y|z" }
+    Row { first: 6747, name: "quartz_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 6827, name: "activator_rail", props: "powered=true|false shape=north_south|east_west|ascending_east|ascending_west|ascending_north|ascending_south" }
+    Row { first: 6839, name: "dropper", props: "facing=north|east|south|west|up|down triggered=true|false" }
+    Row { first: 6851, name: "white_terracotta", props: "" }
+    Row { first: 6852, name: "orange_terracotta", props: "" }
+    Row { first: 6853, name: "magenta_terracotta", props: "" }
+    Row { first: 6854, name: "light_blue_terracotta", props: "" }
+    Row { first: 6855, name: "yellow_terracotta", props: "" }
+    Row { first: 6856, name: "lime_terracotta", props: "" }
+    Row { first: 6857, name: "pink_terracotta", props: "" }
+    Row { first: 6858, name: "gray_terracotta", props: "" }
+    Row { first: 6859, name: "light_gray_terracotta", props: "" }
+    Row { first: 6860, name: "cyan_terracotta", props: "" }
+    Row { first: 6861, name: "purple_terracotta", props: "" }
+    Row { first: 6862, name: "blue_terracotta", props: "" }
+    Row { first: 6863, name: "brown_terracotta", props: "" }
+    Row { first: 6864, name: "green_terracotta", props: "" }
+    Row { first: 6865, name: "red_terracotta", props: "" }
+    Row { first: 6866, name: "black_terracotta", props: "" }
+    Row { first: 6867, name: "white_stained_glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 6899, name: "orange_stained_glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 6931, name: "magenta_stained_glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 6963, name: "light_blue_stained_glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 6995, name: "yellow_stained_glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 7027, name: "lime_stained_glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 7059, name: "pink_stained_glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 7091, name: "gray_stained_glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 7123, name: "light_gray_stained_glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 7155, name: "cyan_stained_glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 7187, name: "purple_stained_glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 7219, name: "blue_stained_glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 7251, name: "brown_stained_glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 7283, name: "green_stained_glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 7315, name: "red_stained_glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 7347, name: "black_stained_glass_pane", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 7379, name: "acacia_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 7459, name: "dark_oak_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 7539, name: "slime_block", props: "" }
+    Row { first: 7540, name: "barrier", props: "" }
+    Row { first: 7541, name: "iron_trapdoor", props: "facing=north|south|west|east half=top|bottom open=true|false powered=true|false waterlogged=true|false" }
+    Row { first: 7605, name: "prismarine", props: "" }
+    Row { first: 7606, name: "prismarine_bricks", props: "" }
+    Row { first: 7607, name: "dark_prismarine", props: "" }
+    Row { first: 7608, name: "prismarine_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 7688, name: "prismarine_brick_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 7768, name: "dark_prismarine_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 7848, name: "prismarine_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 7854, name: "prismarine_brick_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 7860, name: "dark_prismarine_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 7866, name: "sea_lantern", props: "" }
+    Row { first: 7867, name: "hay_block", props: "axis=x|y|z" }
+    Row { first: 7870, name: "white_carpet", props: "" }
+    Row { first: 7871, name: "orange_carpet", props: "" }
+    Row { first: 7872, name: "magenta_carpet", props: "" }
+    Row { first: 7873, name: "light_blue_carpet", props: "" }
+    Row { first: 7874, name: "yellow_carpet", props: "" }
+    Row { first: 7875, name: "lime_carpet", props: "" }
+    Row { first: 7876, name: "pink_carpet", props: "" }
+    Row { first: 7877, name: "gray_carpet", props: "" }
+    Row { first: 7878, name: "light_gray_carpet", props: "" }
+    Row { first: 7879, name: "cyan_carpet", props: "" }
+    Row { first: 7880, name: "purple_carpet", props: "" }
+    Row { first: 7881, name: "blue_carpet", props: "" }
+    Row { first: 7882, name: "brown_carpet", props: "" }
+    Row { first: 7883, name: "green_carpet", props: "" }
+    Row { first: 7884, name: "red_carpet", props: "" }
+    Row { first: 7885, name: "black_carpet", props: "" }
+    Row { first: 7886, name: "terracotta", props: "" }
+    Row { first: 7887, name: "coal_block", props: "" }
+    Row { first: 7888, name: "packed_ice", props: "" }
+    Row { first: 7889, name: "sunflower", props: "half=upper|lower" }
+    Row { first: 7891, name: "lilac", props: "half=upper|lower" }
+    Row { first: 7893, name: "rose_bush", props: "half=upper|lower" }
+    Row { first: 7895, name: "peony", props: "half=upper|lower" }
+    Row { first: 7897, name: "tall_grass", props: "half=upper|lower" }
+    Row { first: 7899, name: "large_fern", props: "half=upper|lower" }
+    Row { first: 7901, name: "white_banner", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 7917, name: "orange_banner", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 7933, name: "magenta_banner", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 7949, name: "light_blue_banner", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 7965, name: "yellow_banner", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 7981, name: "lime_banner", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 7997, name: "pink_banner", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 8013, name: "gray_banner", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 8029, name: "light_gray_banner", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 8045, name: "cyan_banner", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 8061, name: "purple_banner", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 8077, name: "blue_banner", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 8093, name: "brown_banner", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 8109, name: "green_banner", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 8125, name: "red_banner", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 8141, name: "black_banner", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 8157, name: "white_wall_banner", props: "facing=north|south|west|east" }
+    Row { first: 8161, name: "orange_wall_banner", props: "facing=north|south|west|east" }
+    Row { first: 8165, name: "magenta_wall_banner", props: "facing=north|south|west|east" }
+    Row { first: 8169, name: "light_blue_wall_banner", props: "facing=north|south|west|east" }
+    Row { first: 8173, name: "yellow_wall_banner", props: "facing=north|south|west|east" }
+    Row { first: 8177, name: "lime_wall_banner", props: "facing=north|south|west|east" }
+    Row { first: 8181, name: "pink_wall_banner", props: "facing=north|south|west|east" }
+    Row { first: 8185, name: "gray_wall_banner", props: "facing=north|south|west|east" }
+    Row { first: 8189, name: "light_gray_wall_banner", props: "facing=north|south|west|east" }
+    Row { first: 8193, name: "cyan_wall_banner", props: "facing=north|south|west|east" }
+    Row { first: 8197, name: "purple_wall_banner", props: "facing=north|south|west|east" }
+    Row { first: 8201, name: "blue_wall_banner", props: "facing=north|south|west|east" }
+    Row { first: 8205, name: "brown_wall_banner", props: "facing=north|south|west|east" }
+    Row { first: 8209, name: "green_wall_banner", props: "facing=north|south|west|east" }
+    Row { first: 8213, name: "red_wall_banner", props: "facing=north|south|west|east" }
+    Row { first: 8217, name: "black_wall_banner", props: "facing=north|south|west|east" }
+    Row { first: 8221, name: "red_sandstone", props: "" }
+    Row { first: 8222, name: "chiseled_red_sandstone", props: "" }
+    Row { first: 8223, name: "cut_red_sandstone", props: "" }
+    Row { first: 8224, name: "red_sandstone_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 8304, name: "oak_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8310, name: "spruce_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8316, name: "birch_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8322, name: "jungle_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8328, name: "acacia_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8334, name: "dark_oak_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8340, name: "stone_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8346, name: "smooth_stone_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8352, name: "sandstone_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8358, name: "cut_sandstone_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8364, name: "petrified_oak_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8370, name: "cobblestone_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8376, name: "brick_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8382, name: "stone_brick_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8388, name: "nether_brick_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8394, name: "quartz_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8400, name: "red_sandstone_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8406, name: "cut_red_sandstone_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8412, name: "purpur_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 8418, name: "smooth_stone", props: "" }
+    Row { first: 8419, name: "smooth_sandstone", props: "" }
+    Row { first: 8420, name: "smooth_quartz", props: "" }
+    Row { first: 8421, name: "smooth_red_sandstone", props: "" }
+    Row { first: 8422, name: "spruce_fence_gate", props: "facing=north|south|west|east in_wall=true|false open=true|false powered=true|false" }
+    Row { first: 8454, name: "birch_fence_gate", props: "facing=north|south|west|east in_wall=true|false open=true|false powered=true|false" }
+    Row { first: 8486, name: "jungle_fence_gate", props: "facing=north|south|west|east in_wall=true|false open=true|false powered=true|false" }
+    Row { first: 8518, name: "acacia_fence_gate", props: "facing=north|south|west|east in_wall=true|false open=true|false powered=true|false" }
+    Row { first: 8550, name: "dark_oak_fence_gate", props: "facing=north|south|west|east in_wall=true|false open=true|false powered=true|false" }
+    Row { first: 8582, name: "spruce_fence", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 8614, name: "birch_fence", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 8646, name: "jungle_fence", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 8678, name: "acacia_fence", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 8710, name: "dark_oak_fence", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 8742, name: "spruce_door", props: "facing=north|south|west|east half=upper|lower hinge=left|right open=true|false powered=true|false" }
+    Row { first: 8806, name: "birch_door", props: "facing=north|south|west|east half=upper|lower hinge=left|right open=true|false powered=true|false" }
+    Row { first: 8870, name: "jungle_door", props: "facing=north|south|west|east half=upper|lower hinge=left|right open=true|false powered=true|false" }
+    Row { first: 8934, name: "acacia_door", props: "facing=north|south|west|east half=upper|lower hinge=left|right open=true|false powered=true|false" }
+    Row { first: 8998, name: "dark_oak_door", props: "facing=north|south|west|east half=upper|lower hinge=left|right open=true|false powered=true|false" }
+    Row { first: 9062, name: "end_rod", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9068, name: "chorus_plant", props: "down=true|false east=true|false north=true|false south=true|false up=true|false west=true|false" }
+    Row { first: 9132, name: "chorus_flower", props: "age=0|1|2|3|4|5" }
+    Row { first: 9138, name: "purpur_block", props: "" }
+    Row { first: 9139, name: "purpur_pillar", props: "axis=x|y|z" }
+    Row { first: 9142, name: "purpur_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 9222, name: "end_stone_bricks", props: "" }
+    Row { first: 9223, name: "beetroots", props: "age=0|1|2|3" }
+    Row { first: 9227, name: "grass_path", props: "" }
+    Row { first: 9228, name: "end_gateway", props: "" }
+    Row { first: 9229, name: "repeating_command_block", props: "conditional=true|false facing=north|east|south|west|up|down" }
+    Row { first: 9241, name: "chain_command_block", props: "conditional=true|false facing=north|east|south|west|up|down" }
+    Row { first: 9253, name: "frosted_ice", props: "age=0|1|2|3" }
+    Row { first: 9257, name: "magma_block", props: "" }
+    Row { first: 9258, name: "nether_wart_block", props: "" }
+    Row { first: 9259, name: "red_nether_bricks", props: "" }
+    Row { first: 9260, name: "bone_block", props: "axis=x|y|z" }
+    Row { first: 9263, name: "structure_void", props: "" }
+    Row { first: 9264, name: "observer", props: "facing=north|east|south|west|up|down powered=true|false" }
+    Row { first: 9276, name: "shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9282, name: "white_shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9288, name: "orange_shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9294, name: "magenta_shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9300, name: "light_blue_shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9306, name: "yellow_shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9312, name: "lime_shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9318, name: "pink_shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9324, name: "gray_shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9330, name: "light_gray_shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9336, name: "cyan_shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9342, name: "purple_shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9348, name: "blue_shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9354, name: "brown_shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9360, name: "green_shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9366, name: "red_shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9372, name: "black_shulker_box", props: "facing=north|east|south|west|up|down" }
+    Row { first: 9378, name: "white_glazed_terracotta", props: "facing=north|south|west|east" }
+    Row { first: 9382, name: "orange_glazed_terracotta", props: "facing=north|south|west|east" }
+    Row { first: 9386, name: "magenta_glazed_terracotta", props: "facing=north|south|west|east" }
+    Row { first: 9390, name: "light_blue_glazed_terracotta", props: "facing=north|south|west|east" }
+    Row { first: 9394, name: "yellow_glazed_terracotta", props: "facing=north|south|west|east" }
+    Row { first: 9398, name: "lime_glazed_terracotta", props: "facing=north|south|west|east" }
+    Row { first: 9402, name: "pink_glazed_terracotta", props: "facing=north|south|west|east" }
+    Row { first: 9406, name: "gray_glazed_terracotta", props: "facing=north|south|west|east" }
+    Row { first: 9410, name: "light_gray_glazed_terracotta", props: "facing=north|south|west|east" }
+    Row { first: 9414, name: "cyan_glazed_terracotta", props: "facing=north|south|west|east" }
+    Row { first: 9418, name: "purple_glazed_terracotta", props: "facing=north|south|west|east" }
+    Row { first: 9422, name: "blue_glazed_terracotta", props: "facing=north|south|west|east" }
+    Row { first: 9426, name: "brown_glazed_terracotta", props: "facing=north|south|west|east" }
+    Row { first: 9430, name: "green_glazed_terracotta", props: "facing=north|south|west|east" }
+    Row { first: 9434, name: "red_glazed_terracotta", props: "facing=north|south|west|east" }
+    Row { first: 9438, name: "black_glazed_terracotta", props: "facing=north|south|west|east" }
+    Row { first: 9442, name: "white_concrete", props: "" }
+    Row { first: 9443, name: "orange_concrete", props: "" }
+    Row { first: 9444, name: "magenta_concrete", props: "" }
+    Row { first: 9445, name: "light_blue_concrete", props: "" }
+    Row { first: 9446, name: "yellow_concrete", props: "" }
+    Row { first: 9447, name: "lime_concrete", props: "" }
+    Row { first: 9448, name: "pink_concrete", props: "" }
+    Row { first: 9449, name: "gray_concrete", props: "" }
+    Row { first: 9450, name: "light_gray_concrete", props: "" }
+    Row { first: 9451, name: "cyan_concrete", props: "" }
+    Row { first: 9452, name: "purple_concrete", props: "" }
+    Row { first: 9453, name: "blue_concrete", props: "" }
+    Row { first: 9454, name: "brown_concrete", props: "" }
+    Row { first: 9455, name: "green_concrete", props: "" }
+    Row { first: 9456, name: "red_concrete", props: "" }
+    Row { first: 9457, name: "black_concrete", props: "" }
+    Row { first: 9458, name: "white_concrete_powder", props: "" }
+    Row { first: 9459, name: "orange_concrete_powder", props: "" }
+    Row { first: 9460, name: "magenta_concrete_powder", props: "" }
+    Row { first: 9461, name: "light_blue_concrete_powder", props: "" }
+    Row { first: 9462, name: "yellow_concrete_powder", props: "" }
+    Row { first: 9463, name: "lime_concrete_powder", props: "" }
+    Row { first: 9464, name: "pink_concrete_powder", props: "" }
+    Row { first: 9465, name: "gray_concrete_powder", props: "" }
+    Row { first: 9466, name: "light_gray_concrete_powder", props: "" }
+    Row { first: 9467, name: "cyan_concrete_powder", props: "" }
+    Row { first: 9468, name: "purple_concrete_powder", props: "" }
+    Row { first: 9469, name: "blue_concrete_powder", props: "" }
+    Row { first: 9470, name: "brown_concrete_powder", props: "" }
+    Row { first: 9471, name: "green_concrete_powder", props: "" }
+    Row { first: 9472, name: "red_concrete_powder", props: "" }
+    Row { first: 9473, name: "black_concrete_powder", props: "" }
+    Row { first: 9474, name: "kelp", props: "age=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25" }
+    Row { first: 9500, name: "kelp_plant", props: "" }
+    Row { first: 9501, name: "dried_kelp_block", props: "" }
+    Row { first: 9502, name: "turtle_egg", props: "eggs=1|2|3|4 hatch=0|1|2" }
+    Row { first: 9514, name: "dead_tube_coral_block", props: "" }
+    Row { first: 9515, name: "dead_brain_coral_block", props: "" }
+    Row { first: 9516, name: "dead_bubble_coral_block", props: "" }
+    Row { first: 9517, name: "dead_fire_coral_block", props: "" }
+    Row { first: 9518, name: "dead_horn_coral_block", props: "" }
+    Row { first: 9519, name: "tube_coral_block", props: "" }
+    Row { first: 9520, name: "brain_coral_block", props: "" }
+    Row { first: 9521, name: "bubble_coral_block", props: "" }
+    Row { first: 9522, name: "fire_coral_block", props: "" }
+    Row { first: 9523, name: "horn_coral_block", props: "" }
+    Row { first: 9524, name: "dead_tube_coral", props: "waterlogged=true|false" }
+    Row { first: 9526, name: "dead_brain_coral", props: "waterlogged=true|false" }
+    Row { first: 9528, name: "dead_bubble_coral", props: "waterlogged=true|false" }
+    Row { first: 9530, name: "dead_fire_coral", props: "waterlogged=true|false" }
+    Row { first: 9532, name: "dead_horn_coral", props: "waterlogged=true|false" }
+    Row { first: 9534, name: "tube_coral", props: "waterlogged=true|false" }
+    Row { first: 9536, name: "brain_coral", props: "waterlogged=true|false" }
+    Row { first: 9538, name: "bubble_coral", props: "waterlogged=true|false" }
+    Row { first: 9540, name: "fire_coral", props: "waterlogged=true|false" }
+    Row { first: 9542, name: "horn_coral", props: "waterlogged=true|false" }
+    Row { first: 9544, name: "dead_tube_coral_fan", props: "waterlogged=true|false" }
+    Row { first: 9546, name: "dead_brain_coral_fan", props: "waterlogged=true|false" }
+    Row { first: 9548, name: "dead_bubble_coral_fan", props: "waterlogged=true|false" }
+    Row { first: 9550, name: "dead_fire_coral_fan", props: "waterlogged=true|false" }
+    Row { first: 9552, name: "dead_horn_coral_fan", props: "waterlogged=true|false" }
+    Row { first: 9554, name: "tube_coral_fan", props: "waterlogged=true|false" }
+    Row { first: 9556, name: "brain_coral_fan", props: "waterlogged=true|false" }
+    Row { first: 9558, name: "bubble_coral_fan", props: "waterlogged=true|false" }
+    Row { first: 9560, name: "fire_coral_fan", props: "waterlogged=true|false" }
+    Row { first: 9562, name: "horn_coral_fan", props: "waterlogged=true|false" }
+    Row { first: 9564, name: "dead_tube_coral_wall_fan", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 9572, name: "dead_brain_coral_wall_fan", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 9580, name: "dead_bubble_coral_wall_fan", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 9588, name: "dead_fire_coral_wall_fan", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 9596, name: "dead_horn_coral_wall_fan", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 9604, name: "tube_coral_wall_fan", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 9612, name: "brain_coral_wall_fan", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 9620, name: "bubble_coral_wall_fan", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 9628, name: "fire_coral_wall_fan", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 9636, name: "horn_coral_wall_fan", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 9644, name: "sea_pickle", props: "pickles=1|2|3|4 waterlogged=true|false" }
+    Row { first: 9652, name: "blue_ice", props: "" }
+    Row { first: 9653, name: "conduit", props: "waterlogged=true|false" }
+    Row { first: 9655, name: "bamboo_sapling", props: "" }
+    Row { first: 9656, name: "bamboo", props: "age=0|1 leaves=none|small|large stage=0|1" }
+    Row { first: 9668, name: "potted_bamboo", props: "" }
+    Row { first: 9669, name: "void_air", props: "" }
+    Row { first: 9670, name: "cave_air", props: "" }
+    Row { first: 9671, name: "bubble_column", props: "drag=true|false" }
+    Row { first: 9673, name: "polished_granite_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 9753, name: "smooth_red_sandstone_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 9833, name: "mossy_stone_brick_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 9913, name: "polished_diorite_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 9993, name: "mossy_cobblestone_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 10073, name: "end_stone_brick_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 10153, name: "stone_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 10233, name: "smooth_sandstone_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 10313, name: "smooth_quartz_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 10393, name: "granite_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 10473, name: "andesite_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 10553, name: "red_nether_brick_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 10633, name: "polished_andesite_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 10713, name: "diorite_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 10793, name: "polished_granite_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 10799, name: "smooth_red_sandstone_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 10805, name: "mossy_stone_brick_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 10811, name: "polished_diorite_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 10817, name: "mossy_cobblestone_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 10823, name: "end_stone_brick_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 10829, name: "smooth_sandstone_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 10835, name: "smooth_quartz_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 10841, name: "granite_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 10847, name: "andesite_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 10853, name: "red_nether_brick_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 10859, name: "polished_andesite_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 10865, name: "diorite_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 10871, name: "brick_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 11195, name: "prismarine_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 11519, name: "red_sandstone_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 11843, name: "mossy_stone_brick_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 12167, name: "granite_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 12491, name: "stone_brick_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 12815, name: "nether_brick_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 13139, name: "andesite_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 13463, name: "red_nether_brick_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 13787, name: "sandstone_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 14111, name: "end_stone_brick_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 14435, name: "diorite_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 14759, name: "scaffolding", props: "bottom=true|false distance=0|1|2|3|4|5|6|7 waterlogged=true|false" }
+    Row { first: 14791, name: "loom", props: "facing=north|south|west|east" }
+    Row { first: 14795, name: "barrel", props: "facing=north|east|south|west|up|down open=true|false" }
+    Row { first: 14807, name: "smoker", props: "facing=north|south|west|east lit=true|false" }
+    Row { first: 14815, name: "blast_furnace", props: "facing=north|south|west|east lit=true|false" }
+    Row { first: 14823, name: "cartography_table", props: "" }
+    Row { first: 14824, name: "fletching_table", props: "" }
+    Row { first: 14825, name: "grindstone", props: "face=floor|wall|ceiling facing=north|south|west|east" }
+    Row { first: 14837, name: "lectern", props: "facing=north|south|west|east has_book=true|false powered=true|false" }
+    Row { first: 14853, name: "smithing_table", props: "" }
+    Row { first: 14854, name: "stonecutter", props: "facing=north|south|west|east" }
+    Row { first: 14858, name: "bell", props: "attachment=floor|ceiling|single_wall|double_wall facing=north|south|west|east powered=true|false" }
+    Row { first: 14890, name: "lantern", props: "hanging=true|false waterlogged=true|false" }
+    Row { first: 14894, name: "soul_lantern", props: "hanging=true|false waterlogged=true|false" }
+    Row { first: 14898, name: "campfire", props: "facing=north|south|west|east lit=true|false signal_fire=true|false waterlogged=true|false" }
+    Row { first: 14930, name: "soul_campfire", props: "facing=north|south|west|east lit=true|false signal_fire=true|false waterlogged=true|false" }
+    Row { first: 14962, name: "sweet_berry_bush", props: "age=0|1|2|3" }
+    Row { first: 14966, name: "warped_stem", props: "axis=x|y|z" }
+    Row { first: 14969, name: "stripped_warped_stem", props: "axis=x|y|z" }
+    Row { first: 14972, name: "warped_hyphae", props: "axis=x|y|z" }
+    Row { first: 14975, name: "stripped_warped_hyphae", props: "axis=x|y|z" }
+    Row { first: 14978, name: "warped_nylium", props: "" }
+    Row { first: 14979, name: "warped_fungus", props: "" }
+    Row { first: 14980, name: "warped_wart_block", props: "" }
+    Row { first: 14981, name: "warped_roots", props: "" }
+    Row { first: 14982, name: "nether_sprouts", props: "" }
+    Row { first: 14983, name: "crimson_stem", props: "axis=x|y|z" }
+    Row { first: 14986, name: "stripped_crimson_stem", props: "axis=x|y|z" }
+    Row { first: 14989, name: "crimson_hyphae", props: "axis=x|y|z" }
+    Row { first: 14992, name: "stripped_crimson_hyphae", props: "axis=x|y|z" }
+    Row { first: 14995, name: "crimson_nylium", props: "" }
+    Row { first: 14996, name: "crimson_fungus", props: "" }
+    Row { first: 14997, name: "shroomlight", props: "" }
+    Row { first: 14998, name: "weeping_vines", props: "age=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25" }
+    Row { first: 15024, name: "weeping_vines_plant", props: "" }
+    Row { first: 15025, name: "twisting_vines", props: "age=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25" }
+    Row { first: 15051, name: "twisting_vines_plant", props: "" }
+    Row { first: 15052, name: "crimson_roots", props: "" }
+    Row { first: 15053, name: "crimson_planks", props: "" }
+    Row { first: 15054, name: "warped_planks", props: "" }
+    Row { first: 15055, name: "crimson_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 15061, name: "warped_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 15067, name: "crimson_pressure_plate", props: "powered=true|false" }
+    Row { first: 15069, name: "warped_pressure_plate", props: "powered=true|false" }
+    Row { first: 15071, name: "crimson_fence", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 15103, name: "warped_fence", props: "east=true|false north=true|false south=true|false waterlogged=true|false west=true|false" }
+    Row { first: 15135, name: "crimson_trapdoor", props: "facing=north|south|west|east half=top|bottom open=true|false powered=true|false waterlogged=true|false" }
+    Row { first: 15199, name: "warped_trapdoor", props: "facing=north|south|west|east half=top|bottom open=true|false powered=true|false waterlogged=true|false" }
+    Row { first: 15263, name: "crimson_fence_gate", props: "facing=north|south|west|east in_wall=true|false open=true|false powered=true|false" }
+    Row { first: 15295, name: "warped_fence_gate", props: "facing=north|south|west|east in_wall=true|false open=true|false powered=true|false" }
+    Row { first: 15327, name: "crimson_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 15407, name: "warped_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 15487, name: "crimson_button", props: "face=floor|wall|ceiling facing=north|south|west|east powered=true|false" }
+    Row { first: 15511, name: "warped_button", props: "face=floor|wall|ceiling facing=north|south|west|east powered=true|false" }
+    Row { first: 15535, name: "crimson_door", props: "facing=north|south|west|east half=upper|lower hinge=left|right open=true|false powered=true|false" }
+    Row { first: 15599, name: "warped_door", props: "facing=north|south|west|east half=upper|lower hinge=left|right open=true|false powered=true|false" }
+    Row { first: 15663, name: "crimson_sign", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15 waterlogged=true|false" }
+    Row { first: 15695, name: "warped_sign", props: "rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15 waterlogged=true|false" }
+    Row { first: 15727, name: "crimson_wall_sign", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 15735, name: "warped_wall_sign", props: "facing=north|south|west|east waterlogged=true|false" }
+    Row { first: 15743, name: "structure_block", props: "mode=save|load|corner|data" }
+    Row { first: 15747, name: "jigsaw", props: "orientation=down_east|down_north|down_south|down_west|up_east|up_north|up_south|up_west|west_up|east_up|north_up|south_up" }
+    Row { first: 15759, name: "composter", props: "level=0|1|2|3|4|5|6|7|8" }
+    Row { first: 15768, name: "target", props: "power=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15" }
+    Row { first: 15784, name: "bee_nest", props: "facing=north|south|west|east honey_level=0|1|2|3|4|5" }
+    Row { first: 15808, name: "beehive", props: "facing=north|south|west|east honey_level=0|1|2|3|4|5" }
+    Row { first: 15832, name: "honey_block", props: "" }
+    Row { first: 15833, name: "honeycomb_block", props: "" }
+    Row { first: 15834, name: "netherite_block", props: "" }
+    Row { first: 15835, name: "ancient_debris", props: "" }
+    Row { first: 15836, name: "crying_obsidian", props: "" }
+    Row { first: 15837, name: "respawn_anchor", props: "charges=0|1|2|3|4" }
+    Row { first: 15842, name: "potted_crimson_fungus", props: "" }
+    Row { first: 15843, name: "potted_warped_fungus", props: "" }
+    Row { first: 15844, name: "potted_crimson_roots", props: "" }
+    Row { first: 15845, name: "potted_warped_roots", props: "" }
+    Row { first: 15846, name: "lodestone", props: "" }
+    Row { first: 15847, name: "blackstone", props: "" }
+    Row { first: 15848, name: "blackstone_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 15928, name: "blackstone_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 16252, name: "blackstone_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 16258, name: "polished_blackstone", props: "" }
+    Row { first: 16259, name: "polished_blackstone_bricks", props: "" }
+    Row { first: 16260, name: "cracked_polished_blackstone_bricks", props: "" }
+    Row { first: 16261, name: "chiseled_polished_blackstone", props: "" }
+    Row { first: 16262, name: "polished_blackstone_brick_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 16268, name: "polished_blackstone_brick_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 16348, name: "polished_blackstone_brick_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 16672, name: "gilded_blackstone", props: "" }
+    Row { first: 16673, name: "polished_blackstone_stairs", props: "facing=north|south|west|east half=top|bottom shape=straight|inner_left|inner_right|outer_left|outer_right waterlogged=true|false" }
+    Row { first: 16753, name: "polished_blackstone_slab", props: "type=top|bottom|double waterlogged=true|false" }
+    Row { first: 16759, name: "polished_blackstone_pressure_plate", props: "powered=true|false" }
+    Row { first: 16761, name: "polished_blackstone_button", props: "face=floor|wall|ceiling facing=north|south|west|east powered=true|false" }
+    Row { first: 16785, name: "polished_blackstone_wall", props: "east=none|low|tall north=none|low|tall south=none|low|tall up=true|false waterlogged=true|false west=none|low|tall" }
+    Row { first: 17109, name: "chiseled_nether_bricks", props: "" }
+    Row { first: 17110, name: "cracked_nether_bricks", props: "" }
+    Row { first: 17111, name: "quartz_bricks", props: "" }
+]
+
+/// The different sets of bits, and one character for each state that says which one it has: from `#` on, without ` and the backslash.
+const SETS: [u32; 88] = [9, 130822, 0, 184, 56, 216, 88, 392966, 196614, 81670, 6, 18438, 20486, 17414, 24582, 16646, 16902, 4, 8, 168, 18086, 17926, 22182, 22022, 26278, 26118, 17062, 17830, 17670, 21926, 21766, 26022, 25862, 16806, 19110, 18950, 27302, 27142, 23206, 23046, 18854, 18694, 27046, 26886, 22950, 22790, 21158, 20998, 20902, 20742, 25254, 25094, 24998, 24838, 16550, 16390, 166, 4102, 2054, 8198, 1030, 2208, 2048, 1184, 1024, 8352, 8192, 4256, 4096, 16648, 65288, 65286, 16640, 2214, 678, 518, 422, 262, 1190, 8358, 4262, 16384, 130982, 81664, 160, 672, 512, 32006]
+const CODES: str = "#%%%%%%%%%%%%%%%%%%%%&&&&&&&&&&&&%'((((((((((((((()***************%%%%%%%++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,%%-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%................................................................................................................................................................................................................................................................&&&&&&&&&&&&&&&&&&&&&&&&/01234%%%%%%5666777/01234%%%%%%11112222////000044443333%%%%%%%%%%%%%%%%............&&&&&&&&&&&&&&&%%%%%%%%&&&&&666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666-89:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E3Z[Z[Z[Z[Z[Z[Z[Z[Z[Z[Z[Z[&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&%%%&&&&&&&&33333333%%%%%%%%].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].^^__``__^^__``__``aa^^aa``aa^^aa__``aa``__``aa``aa^^__^^aa^^__^^bcdefghi&&&&&&&&&&89:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E3].].].].].].].].].].].].].].].].].].].].].].].].&&&&&&&&&&&&&&&&&&&&&&&&..^^__``__^^__``__``aa^^aa``aa^^aa__``aa``__``aa``aa^^__^^aa^^__^^............%%&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&jjjjjjjk-%[[[[[[[[[[[[[[[[%&&&&&&&&&&&&&&&&%%ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[%%l%%%%%%%&&&&&%&&%%%%%%%%[[[[[[[mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm----------------n_n_opopn_n_qrqrsasaopopsasaqrqrt`t`opopt`t`qrqru^u^opopu^u^qrqrn_n_opopn_n_qrqrsasaopopsasaqrqrt`t`opopt`t`qrqru^u^opopu^u^qrqrn_n_opopn_n_qrqrsasaopopsasaqrqrt`t`opopt`t`qrqru^u^opopu^u^qrqrn_n_opopn_n_qrqrsasaopopsasaqrqrt`t`opopt`t`qrqru^u^opopu^u^qrqrn_n_opopn_n_qrqrsasaopopsasaqrqrt`t`opopt`t`qrqru^u^opopu^u^qrqrn_n_opopn_n_qrqrsasaopopsasaqrqrt`t`opopt`t`qrqru^u^opopu^u^qrqr%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%]]..]]..]]..]]..]]..]]..]]..]]..].].].]]..]]..]]..]]..]]..]]..]]..]]..%&&&&&&&&&&&&&&&&&&&&&&&&66666666666666666666666666666666[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[89:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E3%%&%ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[89:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E3&&&&3............&33333333%.%%&&&&&&&&&&&&89:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E3%Z[Z[Z[Z[&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&%89:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E3%%%%%%%%%%%%-ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv[[[[[[[[[[[[Z[Z[Z[Z[Z[Z[Z[Z[Z[Z[Z[Z[................................mmmmmmmmmmmmmmmm33333333333333333333333333333333%%..........%%%%%89:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E3&&&&&&&&&&&&%%%%%%%%%%%%%%%%%%%%%%%%%%%%]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..]]..89:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E3--n_n_opopn_n_qrqrsasaopopsasaqrqrt`t`opopt`t`qrqru^u^opopu^u^qrqr%%%89:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E3>4E3w%>4E3w%>4E3w%%%%%mmmmmmmmmmmmmmmm%%%666666666666................................................................................................................................................................................................................................................................................................................................%%%89:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E3>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%%%%%[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[^^__``__^^__``__``aa^^aa``aa^^aa__``aa``__``aa``aa^^__^^aa^^__^^^^__``__^^__``__``aa^^aa``aa^^aa__``aa``__``aa``aa^^__^^aa^^__^^^^__``__^^__``__``aa^^aa``aa^^aa__``aa``__``aa``aa^^__^^aa^^__^^^^__``__^^__``__``aa^^aa``aa^^aa__``aa``__``aa``aa^^__^^aa^^__^^^^__``__^^__``__``aa^^aa``aa^^aa__``aa``__``aa``aa^^__^^aa^^__^^&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&xxxxxx%%%%89:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E3%&&&&3&%%%%%%%%%%%%%%%%%%%%%%%%----%%%%%%6%%%%%%%%%%%%------------------------------------------------------------------------------------------------------%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%yyyyyyyyyyyyyyyyyyyyyyyyyyy%............%%%%%%%%%%].].].].].y&y&y&y&y&].].].].].y&y&y&y&y&].].].].].].].].].].].].].].].].].].].].y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&y&%].5............&##''89:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E3>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%>4E3w%ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[z{z{z{z{z{z{z{z{z{z{z{z{z{z{z{z{%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%[[[[[[[[[[[[3333333333333333%3333[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[].].].].qrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqrqr&&&&++++++++++++%&%66++++++++++++%&%&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&6%%>4E3w%>4E3w%....ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[ZZ[[n_n_opopn_n_qrqrsasaopopsasaqrqrt`t`opopt`t`qrqru^u^opopu^u^qrqrn_n_opopn_n_qrqrsasaopopsasaqrqrt`t`opopt`t`qrqru^u^opopu^u^qrqr[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[89:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E389:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E3&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&^^__``__^^__``__``aa^^aa``aa^^aa__``aa``__``aa``aa^^__^^aa^^__^^^^__``__^^__``__``aa^^aa``aa^^aa__``aa``__``aa``aa^^__^^aa^^__^^].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].].%%%%%%%%%%%%%%%%|||||||||%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%.%%%%%%%%%&&&&%%89:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E3ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[>4E3w%%%%%>4E3w%89:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E3ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[%89:;<=>4>4?@ABCDE3E3FGHIJK>4>4LMNOPQE3E3RSJK:;>4>4TUPQABE3E3VW<=HI>4>4XYCDNOE3E3>4E3w%..&&&&&&&&&&&&&&&&&&&&&&&&ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[ZZZ[[[%%%"
+
+/// The bits of every state.
+pub const BITS: [u32; 17112] = unpacked()
+
+fn unpacked() -> [u32; 17112] {
+    let out: [u32; 17112] = [0; 17112]
+    for i in 0..COUNT { 
+        let c = CODES.byte(i)
+        out[i] = SETS[(c - 35 - (if c > 36 { 1 } else { 0 }) - (if c > 92 { 1 } else { 0 })).to_u64()]
+    }
+    out
+}
+
+@inline(always)
+pub fn is(s: u16, bits: u32) -> bool { BITS[s.to_u64()] & bits != 0 }
+
+/// The name of a state as the game writes it, such as `oak_log[axis=y]`.
+pub fn name(s: u16) -> str {
+    let k: u64 = 0
+    for i in 0..ROWS.len() { if ROWS[i].first <= s { k = i } }
+    if ROWS[k].props == "" { return ROWS[k].name.clone() }
+    let props = ROWS[k].props.split(" ")
+    let left = (s - ROWS[k].first).to_u64()
+    let chosen: Vec<str> = []
+    for i in 0..props.len() {
+        let p = props[props.len() - 1 - i].clone()
+        let cut = p.find("=") catch { NotFound => 0 }
+        let values = p[cut + 1..p.len()].clone().split("|")
+        chosen.push("${p[0..cut]}=${values[left % values.len()]}")
+        left /= values.len()
+    }
+    let text = ""
+    for i in 0..chosen.len() { text = "$text${if i > 0 { "," } else { "" }}${chosen[chosen.len() - 1 - i]}" }
+    "${ROWS[k].name}[$text]"
+}
+
+/// The state with this name. All properties have to be there, in the order of the game. None if there is no such state.
+pub fn find(text: str) -> Option<u16> {
+    let cut = text.find("[") catch { NotFound => text.len() }
+    for r in ROWS {
+        if r.name != text[0..cut] { continue }
+        if r.props == "" { return .Some(r.first) }
+        if cut == text.len() { return .None }
+        let given = text[cut + 1..text.len() - 1].clone().split(",")
+        let (props, at): (Vec<str>, u64) = (r.props.split(" "), 0)
+        if given.len() != props.len() { return .None }
+        for i in 0..props.len() {
+            let eq = props[i].find("=") catch { NotFound => 0 }
+            let values = props[i][eq + 1..props[i].len()].clone().split("|")
+            let found = false
+            for v in 0..values.len() { if given[i] == "${props[i][0..eq]}=${values[v]}" { at = at * values.len() + v; found = true } }
+            if !found { return .None }
+        }
+        return .Some(r.first + at.to_u16())
+    }
+    .None
+}
+
+/// Like `find`, for constants: a name that does not exist stops the build.
+pub fn of(text: str) -> u16 {
+    if find(text) is .Some(s) { return s }
+    assert false
+    0
+}

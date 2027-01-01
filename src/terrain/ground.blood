@@ -2,13 +2,42 @@
 /// `bloodseed.density` the ground is mixed, and stone is where it is above zero.
 namespace bloodseed.ground
 
-/// Blocks between two densities.
-const WIDE: u64 = 4
-const HIGH: u64 = 8
+/// Vertical levels per density column, columns along one chunk side, and biomes with two-cell margin.
 const LEVELS: u64 = bloodseed.density.LEVELS
-/// Columns of density along one side of a chunk, and biomes, two more on each side.
 const SIDE: u64 = 5
 const BIOMES: u64 = 9
+
+/// Size of the biome tile cached when chunks are requested next to one another.
+const TILE_LONG: u64 = 32
+const TILE_SHORT: u64 = 8
+
+/// Slots in the direct-mapped edge column cache for row-by-row scans (up to 63 chunks wide).
+const EDGE_SLOTS: u64 = 256
+const EDGE_MASK: u64 = EDGE_SLOTS - 1
+
+/// Packed 4-byte rows for every 4-bit stone mask, above and below sea level.
+const LUT_AIR: [u32; 16] = make_lut(bloodseed.blocks.STONE, bloodseed.blocks.AIR)
+const LUT_WATER: [u32; 16] = make_lut(bloodseed.blocks.STONE, bloodseed.blocks.WATER)
+const DY_T: [f64; 8] = [0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]
+
+@overflow(wrap)
+priv fn make_lut(stone: u8, empty: u8) -> [u32; 16] {
+    let t: [u32; 16] = [0; 16]
+    for m in 0..16u64 {
+        let b0: u32 = if (m & 1) != 0 { stone.to_u32() } else { empty.to_u32() }
+        let b1: u32 = if (m & 2) != 0 { stone.to_u32() } else { empty.to_u32() }
+        let b2: u32 = if (m & 4) != 0 { stone.to_u32() } else { empty.to_u32() }
+        let b3: u32 = if (m & 8) != 0 { stone.to_u32() } else { empty.to_u32() }
+        t[m] = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    }
+    t
+}
+
+/// 64-byte-aligned scratch for one 16 x 8 x 4 band of a mixed slab.
+@align(64)
+priv struct Band {
+    data: [u32; 128]
+}
 
 pub struct Ground {
     pub noise: bloodseed.density.Density
@@ -18,38 +47,815 @@ pub struct Ground {
     pub grid: bloodseed.gen.Grid
     /// Densities, column by column from the bottom.
     density: Vec<f64>
+    /// Sign mask of each column in `density`: bit `k` is 1 iff `density[col * LEVELS + k] > 0.0`.
+    priv col_pos: [u64; 25]
+    /// Chunk coordinates currently held in `density`.
+    priv has_last: bool
+    priv last_saved_edge: bool
+    priv last_x: i64
+    priv last_z: i64
+    /// Cached biome tile for neighbouring chunks.
+    priv biome_cache: bloodseed.gen.Grid
+    /// Reusable biome grid for rectangle calls.
+    priv rect_grid: bloodseed.gen.Grid
+    /// Direct-mapped cache of edge density columns for 2D scanlines.
+    priv edge_dens: Vec<f64>
+    priv edge_pos: Vec<u64>
+    priv edge_x: Vec<i64>
+    priv edge_z: Vec<i64>
+    /// Rolling north-edge density row for rectangle calls.
+    priv row_dens: Vec<f64>
+    priv row_pos: Vec<u64>
+    /// Aligned band buffer for mixed slabs.
+    priv band: Band
+    /// Last coordinates used by `coarse_heights` for adaptive biome caching.
+    priv has_coarse: bool
+    priv last_cx: i64
+    priv last_cz: i64
+    /// Scratch column for `coarse_heights`.
+    priv scratch_col: [f64; 33]
 }
 
 pub fn Ground.new(seed: u64) -> Ground fails { bloodseed.version.UnknownLayer } {
-    Ground { noise: bloodseed.density.Density.new(seed), biomes: bloodseed.fine.Maker.new(.V1_16, "full:4")?, seed, grid: bloodseed.gen.Grid {}, density: Vec.filled(SIDE * SIDE * LEVELS, 0.0) }
+    Ground {
+        noise: bloodseed.density.Density.new(seed),
+        biomes: bloodseed.fine.Maker.new(.V1_16, "full:4")?,
+        seed,
+        grid: bloodseed.gen.Grid {},
+        density: Vec.filled(SIDE * SIDE * LEVELS, 0.0f64),
+        col_pos: [0; 25],
+        has_last: false,
+        last_saved_edge: false,
+        last_x: 0,
+        last_z: 0,
+        biome_cache: bloodseed.gen.Grid {},
+        rect_grid: bloodseed.gen.Grid {},
+        edge_dens: [],
+        edge_pos: [],
+        edge_x: [],
+        edge_z: [],
+        row_dens: [],
+        row_pos: [],
+        band: Band { data: [0; 128] },
+        has_coarse: false,
+        last_cx: 0,
+        last_cz: 0,
+        scratch_col: [0.0; 33],
+    }
 }
 
 /// Fills a chunk with stone, water and air.
 pub fn Ground.fill(mut g: Ground, x: i64, z: i64, mut c: bloodseed.chunk.Chunk) {
     c.x = x
     c.z = z
-    g.biomes.fill(g.seed, x * 4 - 2, z * 4 - 2, BIOMES, BIOMES, mut g.grid)
-    for i in 0..SIDE { for j in 0..SIDE {
-        let at = (i * SIDE + j) * LEVELS
-        g.noise.column(g.grid, x * 4 + i.to_i64(), z * 4 + j.to_i64(), i, j, mut g.density[at..at + LEVELS])
-    } }
-    for i in 0..4u64 { for j in 0..4u64 {
-        let (a, b) = ((i * SIDE + j) * LEVELS, ((i + 1) * SIDE + j) * LEVELS)
-        for k in 0..LEVELS - 1 {
-            let d: [f64; 8] = [g.density[a + k], g.density[a + LEVELS + k], g.density[b + k], g.density[b + LEVELS + k], g.density[a + k + 1], g.density[a + LEVELS + k + 1], g.density[b + k + 1], g.density[b + LEVELS + k + 1]]
-            for dy in 0..HIGH {
-                let t = dy.to_f64() / 8.0
-                let (nw, sw, ne, se) = (bloodseed.noise.mix(t, d[0], d[4]), bloodseed.noise.mix(t, d[1], d[5]), bloodseed.noise.mix(t, d[2], d[6]), bloodseed.noise.mix(t, d[3], d[7]))
-                let y = k * HIGH + dy
-                for dx in 0..WIDE {
-                    let u = dx.to_f64() / 4.0
-                    let (north, south) = (bloodseed.noise.mix(u, nw, ne), bloodseed.noise.mix(u, sw, se))
-                    for dz in 0..WIDE {
-                        let v = bloodseed.noise.mix(dz.to_f64() / 4.0, north, south)
-                        c.blocks[bloodseed.chunk.at(i * WIDE + dx, y, j * WIDE + dz)] = if v > 0.0 { bloodseed.blocks.STONE } else if y < 63 { bloodseed.blocks.WATER } else { bloodseed.blocks.AIR }
-                    }
+    g.prepare_chunk(x, z)
+    mix_blocks(g.density, g.col_pos, mut g.band, mut c.blocks)
+}
+
+/// The first layer above the stone for all 256 columns (`z * 16 + x`), `0` if a column has no stone.
+pub fn Ground.heights(mut g: Ground, x: i64, z: i64, mut out: [u16]) requires out.len() >= 256 {
+    g.prepare_chunk(x, z)
+    mix_heights(g.density, g.col_pos, mut out)
+}
+
+/// The first layer above the stone for every fourth column (`j * 4 + i`, at blocks `i * 4`, `j * 4`), `0` if none.
+pub fn Ground.coarse_heights(mut g: Ground, x: i64, z: i64, mut out: [u16]) requires out.len() >= 16 {
+    if g.has_last && x == g.last_x && z == g.last_z {
+        for j in 0..4u64 { for i in 0..4u64 {
+            let slot = i * SIDE + j
+            let at = slot * LEVELS
+            out[j * 4 + i] = column_height(g.density[at..at + LEVELS], g.col_pos[slot])
+        } }
+        return
+    }
+    let dx = x - g.last_cx
+    let dz = z - g.last_cz
+    let nearby = g.has_coarse && dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1
+    g.prepare_biomes(x, z, nearby, g.has_coarse, g.last_cx, g.last_cz)
+    g.has_coarse = true
+    g.last_cx = x
+    g.last_cz = z
+    for i in 0..4u64 {
+        let wx = x * 4 + i.to_i64()
+        for j in 0..4u64 {
+            g.noise.column(g.grid, wx, z * 4 + j.to_i64(), i, j, mut g.scratch_col)
+            out[j * 4 + i] = column_height(g.scratch_col, col_mask(g.scratch_col))
+        }
+    }
+}
+
+/// Fills a `w` by `h` rectangle of chunks from `(x, z)`, fetching biomes once and computing every
+/// density column once, and calls `visit(cx, cz, c)` for each chunk.
+pub fn Ground.fill_rect(mut g: Ground, x: i64, z: i64, w: u64, h: u64, mut c: bloodseed.chunk.Chunk, visit: (i64, i64, bloodseed.chunk.Chunk) -> ()) {
+    g.walk_rect(x, z, w, h) { (cx: i64, cz: i64, dens: [f64], pos: [u64], mut band: Band) -> () =>
+        c.x = cx
+        c.z = cz
+        mix_blocks(dens, pos, mut band, mut c.blocks)
+        visit(cx, cz, c)
+    }
+}
+
+/// Computes the 256 stone heights (`z * 16 + x`) for each chunk in a `w` by `h` rectangle from `(x, z)`,
+/// fetching biomes once and computing every density column once, without writing blocks.
+pub fn Ground.heights_rect(mut g: Ground, x: i64, z: i64, w: u64, h: u64, visit: (i64, i64, [u16]) -> ()) {
+    let out: [u16; 256] = [0; 256]
+    g.walk_rect(x, z, w, h) { (cx: i64, cz: i64, dens: [f64], pos: [u64], mut _band: Band) -> () =>
+        mix_heights(dens, pos, mut out)
+        visit(cx, cz, out)
+    }
+}
+
+/// Computes the 16 coarse stone heights (every fourth column, `j * 4 + i`) for each chunk in a `w` by `h`
+/// rectangle from `(x, z)`, fetching biomes once and computing only 16 density columns per chunk.
+pub fn Ground.coarse_heights_rect(mut g: Ground, x: i64, z: i64, w: u64, h: u64, visit: (i64, i64, [u16]) -> ()) {
+    if w == 0 || h == 0 { return }
+    g.biomes.fill(g.seed, x * 4 - 2, z * 4 - 2, w * 4 + 4, h * 4 + 4, mut g.rect_grid)
+    let out: [u16; 16] = [0; 16]
+    for oz in 0..h {
+        let cz = z + oz.to_i64()
+        let cj0 = oz * 4
+        for ox in 0..w {
+            let cx = x + ox.to_i64()
+            let ci0 = ox * 4
+            for i in 0..4u64 {
+                let ci = ci0 + i
+                let wx = x * 4 + ci.to_i64()
+                for j in 0..4u64 {
+                    g.noise.column(g.rect_grid, wx, cz * 4 + j.to_i64(), ci, cj0 + j, mut g.scratch_col)
+                    out[j * 4 + i] = column_height(g.scratch_col, col_mask(g.scratch_col))
                 }
             }
+            visit(cx, cz, out)
+        }
+    }
+}
+
+/// Walks a `w` by `h` rectangle of chunks, computing biomes once and every density column once.
+priv fn Ground.walk_rect(mut g: Ground, x: i64, z: i64, w: u64, h: u64, step: (i64, i64, [f64], [u64], mut Band) -> ()) {
+    if w == 0 || h == 0 { return }
+    let cols_w = w * 4 + 1
+    g.biomes.fill(g.seed, x * 4 - 2, z * 4 - 2, w * 4 + 5, h * 4 + 5, mut g.rect_grid)
+    if g.row_pos.len() < cols_w {
+        g.row_dens = Vec.filled(cols_w * LEVELS, 0.0f64)
+        g.row_pos = Vec.filled(cols_w, 0u64)
+    }
+    for ci in 0..cols_w {
+        let at = ci * LEVELS
+        g.noise.column(g.rect_grid, x * 4 + ci.to_i64(), z * 4, ci, 0, mut g.row_dens[at..at + LEVELS])
+        g.row_pos[ci] = col_mask(g.row_dens[at..at + LEVELS])
+    }
+    for oz in 0..h {
+        let cz = z + oz.to_i64()
+        let cj0 = oz * 4
+        copy_f64_col(mut g.density, 0, g.row_dens, 0)
+        g.col_pos[0] = g.row_pos[0]
+        for j in 1..SIDE {
+            let at = j * LEVELS
+            g.noise.column(g.rect_grid, x * 4, cz * 4 + j.to_i64(), 0, cj0 + j, mut g.density[at..at + LEVELS])
+            g.col_pos[j] = col_mask(g.density[at..at + LEVELS])
+        }
+        copy_f64_col(mut g.row_dens, 0, g.density, 4 * LEVELS)
+        g.row_pos[0] = g.col_pos[4]
+        for ox in 0..w {
+            let cx = x + ox.to_i64()
+            let ci0 = ox * 4
+            if ox > 0 {
+                for j in 0..SIDE {
+                    move_f64_col(mut g.density, j * LEVELS, (4 * SIDE + j) * LEVELS)
+                    g.col_pos[j] = g.col_pos[4 * SIDE + j]
+                }
+            }
+            for i in 1..SIDE {
+                let rcol = ci0 + i
+                copy_f64_col(mut g.density, (i * SIDE) * LEVELS, g.row_dens, rcol * LEVELS)
+                g.col_pos[i * SIDE] = g.row_pos[rcol]
+            }
+            for i in 1..SIDE {
+                let ci = ci0 + i
+                let wx = x * 4 + ci.to_i64()
+                for j in 1..SIDE {
+                    let slot = i * SIDE + j
+                    let at = slot * LEVELS
+                    g.noise.column(g.rect_grid, wx, cz * 4 + j.to_i64(), ci, cj0 + j, mut g.density[at..at + LEVELS])
+                    g.col_pos[slot] = col_mask(g.density[at..at + LEVELS])
+                }
+            }
+            for i in 1..SIDE {
+                let rcol = ci0 + i
+                let slot = i * SIDE + 4
+                copy_f64_col(mut g.row_dens, rcol * LEVELS, g.density, slot * LEVELS)
+                g.row_pos[rcol] = g.col_pos[slot]
+            }
+            step(cx, cz, g.density, g.col_pos, mut g.band)
+        }
+    }
+    g.has_last = false
+}
+
+/// Ensures `g.grid`, `g.density` and `g.col_pos` hold chunk `(x, z)`, reusing any shared edge columns
+/// and cached biomes from neighbouring chunks.
+@overflow(wrap)
+priv fn Ground.prepare_chunk(mut g: Ground, x: i64, z: i64) {
+    if g.has_last && x == g.last_x && z == g.last_z { return }
+    let dx = x - g.last_x
+    let dz = z - g.last_z
+    let adj = g.has_last && dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1
+
+    // Check if the north edge hits our row-scan edge cache (e.g. start of next row in a 2D scan).
+    let edge_hit_start = g.edge_pos.len() == EDGE_SLOTS
+        && g.edge_x[(x * 4).to_u64() & EDGE_MASK] == x * 4
+        && g.edge_z[(x * 4).to_u64() & EDGE_MASK] == z * 4
+
+    g.prepare_biomes(x, z, adj || edge_hit_start, g.has_last, g.last_x, g.last_z)
+
+    // Before overwriting `g.density`, save the previous chunk's south edge if we just entered a row scan.
+    if g.has_last && !g.last_saved_edge && (adj || edge_hit_start) && dz == 0 {
+        g.save_south_edge(g.last_x, g.last_z)
+    }
+
+    // Reuse overlapping columns from the previous chunk.
+    let have: u32 = 0
+    if adj {
+        if dx == 1 && dz == 0 {
+            for j in 0..SIDE {
+                move_f64_col(mut g.density, j * LEVELS, (4 * SIDE + j) * LEVELS)
+                g.col_pos[j] = g.col_pos[4 * SIDE + j]
+                have |= 1u32 << j.to_u32()
+            }
+        } else if dx == -1 && dz == 0 {
+            for j in 0..SIDE {
+                move_f64_col(mut g.density, (4 * SIDE + j) * LEVELS, j * LEVELS)
+                g.col_pos[4 * SIDE + j] = g.col_pos[j]
+                have |= 1u32 << (4 * SIDE + j).to_u32()
+            }
+        } else if dx == 0 && dz == 1 {
+            for i in 0..SIDE {
+                let dst = i * SIDE
+                let src = dst + 4
+                move_f64_col(mut g.density, dst * LEVELS, src * LEVELS)
+                g.col_pos[dst] = g.col_pos[src]
+                have |= 1u32 << dst.to_u32()
+            }
+        } else if dx == 0 && dz == -1 {
+            for i in 0..SIDE {
+                let src = i * SIDE
+                let dst = src + 4
+                move_f64_col(mut g.density, dst * LEVELS, src * LEVELS)
+                g.col_pos[dst] = g.col_pos[src]
+                have |= 1u32 << dst.to_u32()
+            }
+        } else {
+            let src_i: u64 = if dx == 1 { 4 } else { 0 }
+            let dst_i: u64 = 4 - src_i
+            let src_j: u64 = if dz == 1 { 4 } else { 0 }
+            let dst_j: u64 = 4 - src_j
+            let src = src_i * SIDE + src_j
+            let dst = dst_i * SIDE + dst_j
+            move_f64_col(mut g.density, dst * LEVELS, src * LEVELS)
+            g.col_pos[dst] = g.col_pos[src]
+            have |= 1u32 << dst.to_u32()
+        }
+    }
+
+    // Reuse any north-edge columns (j == 0) present in the row-scan edge cache.
+    if g.edge_pos.len() == EDGE_SLOTS {
+        let wz0 = z * 4
+        for i in 0..SIDE {
+            let slot = i * SIDE
+            if (have & (1u32 << slot.to_u32())) != 0 { continue }
+            let wx = x * 4 + i.to_i64()
+            let s = wx.to_u64() & EDGE_MASK
+            if g.edge_x[s] == wx && g.edge_z[s] == wz0 {
+                copy_f64_col(mut g.density, slot * LEVELS, g.edge_dens, s * LEVELS)
+                g.col_pos[slot] = g.edge_pos[s]
+                have |= 1u32 << slot.to_u32()
+            }
+        }
+    }
+
+    // Compute all remaining columns.
+    for i in 0..SIDE {
+        let wx = x * 4 + i.to_i64()
+        for j in 0..SIDE {
+            let slot = i * SIDE + j
+            if (have & (1u32 << slot.to_u32())) != 0 { continue }
+            let at = slot * LEVELS
+            g.noise.column(g.grid, wx, z * 4 + j.to_i64(), i, j, mut g.density[at..at + LEVELS])
+            g.col_pos[slot] = col_mask(g.density[at..at + LEVELS])
+        }
+    }
+
+    // Save south edge of this chunk when scanning sequentially so the next row reuses it.
+    let saved_edge = adj || edge_hit_start
+    if saved_edge { g.save_south_edge(x, z) }
+
+    g.has_last = true
+    g.last_saved_edge = saved_edge
+    g.last_x = x
+    g.last_z = z
+}
+
+@overflow(wrap)
+priv fn Ground.save_south_edge(mut g: Ground, x: i64, z: i64) {
+    if g.edge_pos.len() < EDGE_SLOTS {
+        g.edge_dens = Vec.filled(EDGE_SLOTS * LEVELS, 0.0f64)
+        g.edge_pos = Vec.filled(EDGE_SLOTS, 0u64)
+        g.edge_x = Vec.filled(EDGE_SLOTS, 0i64)
+        g.edge_z = Vec.filled(EDGE_SLOTS, std.i64.MIN + 1)
+    }
+    let wz4 = z * 4 + 4
+    for i in 0..SIDE {
+        let wx = x * 4 + i.to_i64()
+        let s = wx.to_u64() & EDGE_MASK
+        let slot = i * SIDE + 4
+        copy_f64_col(mut g.edge_dens, s * LEVELS, g.density, slot * LEVELS)
+        g.edge_pos[s] = g.col_pos[slot]
+        g.edge_x[s] = wx
+        g.edge_z[s] = wz4
+    }
+}
+
+/// Fills `g.grid` with the `BIOMES` by `BIOMES` biome cells around chunk `(x, z)`.
+/// Uses a cached biome tile when chunks arrive next to one another, and plain `9 x 9` on random jumps.
+@overflow(wrap)
+priv fn Ground.prepare_biomes(mut g: Ground, x: i64, z: i64, nearby: bool, has_ref: bool, ref_x: i64, ref_z: i64) {
+    let bx = x * 4 - 2
+    let bz = z * 4 - 2
+    if g.biome_cache.w >= BIOMES && g.biome_cache.h >= BIOMES
+        && bx >= g.biome_cache.x && bz >= g.biome_cache.z
+        && (bx - g.biome_cache.x).to_u64() + BIOMES <= g.biome_cache.w
+        && (bz - g.biome_cache.z).to_u64() + BIOMES <= g.biome_cache.h
+    {
+        copy_biome_subgrid(g.biome_cache, bx, bz, mut g.grid)
+        return
+    }
+    if !nearby {
+        g.biomes.fill(g.seed, bx, bz, BIOMES, BIOMES, mut g.grid)
+        return
+    }
+    let dx = x - ref_x
+    let dz = z - ref_z
+    let (tw, th, tx, tz): (u64, u64, i64, i64) = if has_ref && dx == 0 && (dz == 1 || dz == -1) {
+        let z0 = if dz < 0 { z - (TILE_LONG.to_i64() - 1) } else { ref_z }
+        (TILE_SHORT, TILE_LONG, x, z0)
+    } else if has_ref && dz == 0 && (dx == 1 || dx == -1) {
+        let x0 = if dx < 0 { x - (TILE_LONG.to_i64() - 1) } else { ref_x }
+        (TILE_LONG, TILE_SHORT, x0, z)
+    } else {
+        (TILE_LONG, TILE_SHORT, x, z)
+    }
+    g.biomes.fill(g.seed, tx * 4 - 2, tz * 4 - 2, tw * 4 + 5, th * 4 + 5, mut g.biome_cache)
+    copy_biome_subgrid(g.biome_cache, bx, bz, mut g.grid)
+}
+
+@overflow(wrap)
+priv fn copy_biome_subgrid(src: bloodseed.gen.Grid, bx: i64, bz: i64, mut dst: bloodseed.gen.Grid) {
+    dst.x = bx
+    dst.z = bz
+    dst.w = BIOMES
+    dst.h = BIOMES
+    if dst.cells.len() != BIOMES * BIOMES {
+        dst.cells = Vec.filled(BIOMES * BIOMES, 0u16)
+    }
+    let ox = (bx - src.x).to_u64()
+    let oz = (bz - src.z).to_u64()
+    let sw = src.w
+    for j in 0..BIOMES {
+        let srow = (oz + j) * sw + ox
+        let drow = j * BIOMES
+        for i in 0..BIOMES { dst.cells[drow + i] = src.cells[srow + i] }
+    }
+}
+
+/// Copies one density column (`LEVELS` f64s) between distinct buffers using 256-bit SIMD moves.
+@inline(always) @overflow(wrap)
+priv fn copy_f64_col(mut dst: [f64], dst_at: u64, src: [f64], src_at: u64) {
+    if dst_at + LEVELS > dst.len() || src_at + LEVELS > src.len() { return }
+    let s = src[src_at..src_at + LEVELS]
+    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(s, 0), mut dst, dst_at)
+    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(s, 4), mut dst, dst_at + 4)
+    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(s, 8), mut dst, dst_at + 8)
+    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(s, 12), mut dst, dst_at + 12)
+    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(s, 16), mut dst, dst_at + 16)
+    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(s, 20), mut dst, dst_at + 20)
+    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(s, 24), mut dst, dst_at + 24)
+    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(s, 28), mut dst, dst_at + 28)
+    dst[dst_at + 32] = s[32]
+}
+
+/// Copies one disjoint density column within the same buffer using 256-bit SIMD moves.
+@inline(always) @overflow(wrap)
+priv fn move_f64_col(mut buf: [f64], dst_at: u64, src_at: u64) {
+    if dst_at + LEVELS > buf.len() || src_at + LEVELS > buf.len() { return }
+    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(buf, src_at), mut buf, dst_at)
+    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(buf, src_at + 4), mut buf, dst_at + 4)
+    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(buf, src_at + 8), mut buf, dst_at + 8)
+    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(buf, src_at + 12), mut buf, dst_at + 12)
+    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(buf, src_at + 16), mut buf, dst_at + 16)
+    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(buf, src_at + 20), mut buf, dst_at + 20)
+    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(buf, src_at + 24), mut buf, dst_at + 24)
+    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(buf, src_at + 28), mut buf, dst_at + 28)
+    buf[dst_at + 32] = buf[src_at + 32]
+}
+
+/// Bit `k` (`0..32`) is 1 iff `col[k] > 0.0`.
+@inline(always) @overflow(wrap)
+priv fn col_mask(col: [f64]) -> u64 {
+    if col.len() < LEVELS { return 0 }
+    let z = std.simd.f64x4.splat(0.0)
+    let m0 = std.simd.boolx4.bitmask(std.simd.f64x4.load_slice(col, 0) > z).to_u64()
+    let m1 = std.simd.boolx4.bitmask(std.simd.f64x4.load_slice(col, 4) > z).to_u64()
+    let m2 = std.simd.boolx4.bitmask(std.simd.f64x4.load_slice(col, 8) > z).to_u64()
+    let m3 = std.simd.boolx4.bitmask(std.simd.f64x4.load_slice(col, 12) > z).to_u64()
+    let m4 = std.simd.boolx4.bitmask(std.simd.f64x4.load_slice(col, 16) > z).to_u64()
+    let m5 = std.simd.boolx4.bitmask(std.simd.f64x4.load_slice(col, 20) > z).to_u64()
+    let m6 = std.simd.boolx4.bitmask(std.simd.f64x4.load_slice(col, 24) > z).to_u64()
+    let m7 = std.simd.boolx4.bitmask(std.simd.f64x4.load_slice(col, 28) > z).to_u64()
+    let m8: u64 = if col[32] > 0.0 { 1 } else { 0 }
+    m0 | (m1 << 4) | (m2 << 8) | (m3 << 12) | (m4 << 16) | (m5 << 20) | (m6 << 24) | (m7 << 28) | (m8 << 32)
+}
+
+/// Fills a slice whose length is a multiple of 256 bytes using 512-bit stores (kept out of `memset`).
+@inline(never) @overflow(wrap)
+priv fn fill_span(mut dst: [u8], val: u8) {
+    let v = std.simd.u8x64.splat(val)
+    let p = dst.len()
+    while p >= 256 {
+        p -= 256
+        std.simd.u8x64.store_slice(v, mut dst, p + 192)
+        std.simd.u8x64.store_slice(v, mut dst, p + 128)
+        std.simd.u8x64.store_slice(v, mut dst, p + 64)
+        std.simd.u8x64.store_slice(v, mut dst, p)
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn fill_band(mut b: [u32], word: u32) {
+    if b.len() < 128 { return }
+    let v = std.simd.u32x16.splat(word)
+    std.simd.u32x16.store_slice(v, mut b, 0)
+    std.simd.u32x16.store_slice(v, mut b, 16)
+    std.simd.u32x16.store_slice(v, mut b, 32)
+    std.simd.u32x16.store_slice(v, mut b, 48)
+    std.simd.u32x16.store_slice(v, mut b, 64)
+    std.simd.u32x16.store_slice(v, mut b, 80)
+    std.simd.u32x16.store_slice(v, mut b, 96)
+    std.simd.u32x16.store_slice(v, mut b, 112)
+}
+
+@inline(always) @overflow(wrap)
+priv fn flush_band(b: [u32], mut slab: [u8], j_off: u64) {
+    if b.len() < 128 || j_off + 1856 > slab.len() { return }
+    for dy in 0..8u64 {
+        let v = std.simd.u32x16.load_slice(b, dy * 16)
+        std.simd.u32x16.store(v, mut slab, dy * 256 + j_off)
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn set_band_row(mut b: [u32], r: u64, word: u32) {
+    if r + 12 >= b.len() { return }
+    b[r] = word
+    b[r + 4] = word
+    b[r + 8] = word
+    b[r + 12] = word
+}
+
+/// Evaluates one 4 x 4 horizontal slice (`corners = [nw, sw, ne, se]`) without FMA and returns
+/// four 4-bit stone masks (one per `dz` row).
+@inline(always) @overflow(wrap)
+priv fn mix_4x4_masks(corners: simd<f64, 4>) -> (u32, u32, u32, u32) {
+    let zero4 = std.simd.f64x4.splat(0.0)
+    let u4 = std.simd.f64x4.from_array([0.0, 0.25, 0.5, 0.75])
+    let ca = corners.to_array()
+    let north = std.simd.f64x4.splat(ca[0]) + u4 * std.simd.f64x4.splat(ca[2] - ca[0])
+    let south = std.simd.f64x4.splat(ca[1]) + u4 * std.simd.f64x4.splat(ca[3] - ca[1])
+    let diff_z = south - north
+    (
+        std.simd.boolx4.bitmask(north > zero4),
+        std.simd.boolx4.bitmask((north + std.simd.f64x4.splat(0.25) * diff_z) > zero4),
+        std.simd.boolx4.bitmask((north + std.simd.f64x4.splat(0.5) * diff_z) > zero4),
+        std.simd.boolx4.bitmask((north + std.simd.f64x4.splat(0.75) * diff_z) > zero4),
+    )
+}
+
+/// Mixes one 4 x 4 horizontal slice into 4 packed `u32` rows of `b`.
+@inline(always) @overflow(wrap)
+priv fn mix_4x4_band(corners: simd<f64, 4>, lut: [u32; 16], mut b: [u32], r: u64) {
+    if r + 12 >= b.len() { return }
+    let (w0, w1, w2, w3) = mix_4x4_masks(corners)
+    b[r] = lut[w0.to_u64() & 15]
+    b[r + 4] = lut[w1.to_u64() & 15]
+    b[r + 8] = lut[w2.to_u64() & 15]
+    b[r + 12] = lut[w3.to_u64() & 15]
+}
+
+/// Per-column north-south AND and OR masks across band `j`.
+@inline(always) @overflow(wrap)
+priv fn band_masks(col_pos: [u64], j: u64) -> ([u64; 5], [u64; 5]) {
+    if col_pos.len() < 25 || j >= 4 { return ([0; 5], [0; 5]) }
+    let pa: [u64; 5] = [
+        col_pos[j] & col_pos[j + 1],
+        col_pos[SIDE + j] & col_pos[SIDE + j + 1],
+        col_pos[2 * SIDE + j] & col_pos[2 * SIDE + j + 1],
+        col_pos[3 * SIDE + j] & col_pos[3 * SIDE + j + 1],
+        col_pos[4 * SIDE + j] & col_pos[4 * SIDE + j + 1],
+    ]
+    let po: [u64; 5] = [
+        col_pos[j] | col_pos[j + 1],
+        col_pos[SIDE + j] | col_pos[SIDE + j + 1],
+        col_pos[2 * SIDE + j] | col_pos[2 * SIDE + j + 1],
+        col_pos[3 * SIDE + j] | col_pos[3 * SIDE + j + 1],
+        col_pos[4 * SIDE + j] | col_pos[4 * SIDE + j + 1],
+    ]
+    (pa, po)
+}
+
+/// Mixes one slab (`k != 7`, where empty blocks are uniform) into `slab`.
+@inline(always) @overflow(wrap)
+priv fn mix_slab_uniform_empty(density: [f64], col_pos: [u64], k: u64, pref_stone: bool, empty_byte: u8, empty_word: u32, lut: [u32; 16], mut ab: Band, mut slab: [u8]) {
+    if density.len() < 825 || col_pos.len() < 25 || slab.len() < 2048 || k >= 32 { return }
+    let zero4 = std.simd.f64x4.splat(0.0)
+    let pair_mask = 3u64 << k
+    let init_word: u32 = if pref_stone { 0x04040404u32 } else { empty_word }
+    let skip_cm: u32 = if pref_stone { 15u32 } else { 0u32 }
+    let fill_word: u32 = if pref_stone { empty_word } else { 0x04040404u32 }
+
+    for j in 0..4u64 {
+        let (pa, po) = band_masks(col_pos, j)
+        let j_off = j * 64
+        if ((pa[0] & pa[1] & pa[2] & pa[3] & pa[4]) & pair_mask) == pair_mask {
+            let v = std.simd.u8x64.splat(bloodseed.blocks.STONE)
+            for dy in 0..8u64 { std.simd.u8x64.store_slice(v, mut slab, dy * 256 + j_off) }
+            continue
+        }
+        if ((po[0] | po[1] | po[2] | po[3] | po[4]) & pair_mask) == 0 {
+            let v = std.simd.u8x64.splat(empty_byte)
+            for dy in 0..8u64 { std.simd.u8x64.store_slice(v, mut slab, dy * 256 + j_off) }
+            continue
+        }
+        fill_band(mut ab.data, init_word)
+        for i in 0..4u64 {
+            let is_stone = ((pa[i] & pa[i + 1]) & pair_mask) == pair_mask
+            let is_empty = ((po[i] | po[i + 1]) & pair_mask) == 0
+            if pref_stone {
+                if is_stone { continue }
+                if is_empty {
+                    for dy in 0..8u64 { set_band_row(mut ab.data, dy * 16 + i, empty_word) }
+                    continue
+                }
+            } else {
+                if is_empty { continue }
+                if is_stone {
+                    for dy in 0..8u64 { set_band_row(mut ab.data, dy * 16 + i, 0x04040404u32) }
+                    continue
+                }
+            }
+            let c0 = i * SIDE + j
+            let a = c0 * LEVELS + k
+            let b = (c0 + SIDE) * LEVELS + k
+            let v_lo = std.simd.f64x4.from_array([density[a], density[a + LEVELS], density[b], density[b + LEVELS]])
+            let v_hi = std.simd.f64x4.from_array([density[a + 1], density[a + LEVELS + 1], density[b + 1], density[b + LEVELS + 1]])
+            let diff_y = v_hi - v_lo
+            for dy in 0..8u64 {
+                let corners = if dy == 0 { v_lo } else { v_lo + std.simd.f64x4.splat(DY_T[dy]) * diff_y }
+                let cm = std.simd.boolx4.bitmask(corners > zero4)
+                if cm == skip_cm { continue }
+                let r = dy * 16 + i
+                if cm == (15u32 ^ skip_cm) {
+                    set_band_row(mut ab.data, r, fill_word)
+                    continue
+                }
+                mix_4x4_band(corners, lut, mut ab.data, r)
+            }
+        }
+        flush_band(ab.data, mut slab, j_off)
+    }
+}
+
+@inline(never) @overflow(wrap)
+priv fn mix_slab_water(density: [f64], col_pos: [u64], k: u64, mut ab: Band, mut slab: [u8]) {
+    mix_slab_uniform_empty(density, col_pos, k, true, bloodseed.blocks.WATER, 0x02020202u32, LUT_WATER, mut ab, mut slab)
+}
+
+@inline(never) @overflow(wrap)
+priv fn mix_slab_air(density: [f64], col_pos: [u64], k: u64, mut ab: Band, mut slab: [u8]) {
+    mix_slab_uniform_empty(density, col_pos, k, false, bloodseed.blocks.AIR, 0u32, LUT_AIR, mut ab, mut slab)
+}
+
+/// Mixes slab `k == 7` (`y = 56..62` water, `y = 63` air).
+@inline(never) @overflow(wrap)
+priv fn mix_slab_sea(density: [f64], col_pos: [u64], mut ab: Band, mut slab: [u8]) {
+    if density.len() < 825 || col_pos.len() < 25 || slab.len() < 2048 { return }
+    let zero4 = std.simd.f64x4.splat(0.0)
+    let pair_mask = 3u64 << 7
+
+    for j in 0..4u64 {
+        let (pa, po) = band_masks(col_pos, j)
+        let j_off = j * 64
+        if ((pa[0] & pa[1] & pa[2] & pa[3] & pa[4]) & pair_mask) == pair_mask {
+            let v = std.simd.u8x64.splat(bloodseed.blocks.STONE)
+            for dy in 0..8u64 { std.simd.u8x64.store_slice(v, mut slab, dy * 256 + j_off) }
+            continue
+        }
+        if ((po[0] | po[1] | po[2] | po[3] | po[4]) & pair_mask) == 0 {
+            let vw = std.simd.u8x64.splat(bloodseed.blocks.WATER)
+            for dy in 0..7u64 { std.simd.u8x64.store_slice(vw, mut slab, dy * 256 + j_off) }
+            std.simd.u8x64.store_slice(std.simd.u8x64.splat(bloodseed.blocks.AIR), mut slab, 7 * 256 + j_off)
+            continue
+        }
+        fill_band(mut ab.data, 0x04040404u32)
+        for i in 0..4u64 {
+            if ((pa[i] & pa[i + 1]) & pair_mask) == pair_mask { continue }
+            if ((po[i] | po[i + 1]) & pair_mask) == 0 {
+                for dy in 0..7u64 { set_band_row(mut ab.data, dy * 16 + i, 0x02020202u32) }
+                set_band_row(mut ab.data, 112 + i, 0u32)
+                continue
+            }
+            let c0 = i * SIDE + j
+            let a = c0 * LEVELS + 7
+            let b = (c0 + SIDE) * LEVELS + 7
+            let v_lo = std.simd.f64x4.from_array([density[a], density[a + LEVELS], density[b], density[b + LEVELS]])
+            let v_hi = std.simd.f64x4.from_array([density[a + 1], density[a + LEVELS + 1], density[b + 1], density[b + LEVELS + 1]])
+            let diff_y = v_hi - v_lo
+            for dy in 0..7u64 {
+                let corners = if dy == 0 { v_lo } else { v_lo + std.simd.f64x4.splat(DY_T[dy]) * diff_y }
+                let cm = std.simd.boolx4.bitmask(corners > zero4)
+                if cm == 15 { continue }
+                let r = dy * 16 + i
+                if cm == 0 {
+                    set_band_row(mut ab.data, r, 0x02020202u32)
+                    continue
+                }
+                mix_4x4_band(corners, LUT_WATER, mut ab.data, r)
+            }
+            let c7 = v_lo + std.simd.f64x4.splat(0.875) * diff_y
+            let cm7 = std.simd.boolx4.bitmask(c7 > zero4)
+            let r7 = 112 + i
+            if cm7 == 0 {
+                set_band_row(mut ab.data, r7, 0u32)
+            } else if cm7 != 15 {
+                mix_4x4_band(c7, LUT_AIR, mut ab.data, r7)
+            }
+        }
+        flush_band(ab.data, mut slab, j_off)
+    }
+}
+
+/// Turns the 25 density columns of one chunk into its 65,536 blocks.
+///
+/// Exact sign proof (IEEE-754 RN, no FMA, `t in {0, 1/8, ..., 7/8}`):
+/// - If all 8 finite corners are `> 0.0`, `RN(b - a) >= -a`, `RN(t * d) > -a` (since `t <= 7/8 < 1`),
+///   and `RN(a + RN(t * d)) > 0.0` down to the smallest subnormal, so every block in the cell is stone.
+/// - If all 8 finite corners are `<= 0.0`, `RN(b - a) <= -a`, `RN(t * d) <= -a`, and `RN(a + RN(t * d)) <= 0.0`,
+///   so no block in the cell is stone.
+@overflow(wrap)
+priv fn mix_blocks(density: [f64], col_pos: [u64], mut band: Band, mut blocks: [u8]) {
+    if blocks.len() < 65536 || col_pos.len() < 25 { return }
+    let all_pos: u64 = col_pos[0]
+    let any_pos: u64 = col_pos[0]
+    for c in 1..25u64 {
+        let m = col_pos[c]
+        all_pos &= m
+        any_pos |= m
+    }
+    let slab_stone = all_pos & (all_pos >> 1) & 0xffff_ffff
+    let slab_has = (any_pos | (any_pos >> 1)) & 0xffff_ffff
+
+    let low_k = (~slab_stone).trailing_zeros()
+    if low_k > 32 { low_k = 32 }
+    if low_k > 0 { fill_span(mut blocks[0..low_k << 11], bloodseed.blocks.STONE) }
+
+    let top_k: u64 = if slab_has == 0 { 0 } else { 32 - (slab_has << 32).leading_zeros() }
+    let k = low_k
+    while k < top_k {
+        let bit = 1u64 << k
+        if (slab_stone & bit) != 0 {
+            fill_span(mut blocks[k << 11..(k + 1) << 11], bloodseed.blocks.STONE)
+        } else if (slab_has & bit) == 0 {
+            if k < 7 {
+                fill_span(mut blocks[k << 11..(k + 1) << 11], bloodseed.blocks.WATER)
+            } else if k == 7 {
+                fill_span(mut blocks[7 << 11..63 << 8], bloodseed.blocks.WATER)
+                fill_span(mut blocks[63 << 8..8 << 11], bloodseed.blocks.AIR)
+            } else {
+                fill_span(mut blocks[k << 11..(k + 1) << 11], bloodseed.blocks.AIR)
+            }
+        } else if k < 7 {
+            mix_slab_water(density, col_pos, k, mut band, mut blocks[k << 11..(k + 1) << 11])
+        } else if k == 7 {
+            mix_slab_sea(density, col_pos, mut band, mut blocks[7 << 11..8 << 11])
+        } else {
+            mix_slab_air(density, col_pos, k, mut band, mut blocks[k << 11..(k + 1) << 11])
+        }
+        k += 1
+    }
+    if top_k < 8 {
+        if (top_k << 11) < (63 << 8) { fill_span(mut blocks[top_k << 11..63 << 8], bloodseed.blocks.WATER) }
+        fill_span(mut blocks[63 << 8..65536], bloodseed.blocks.AIR)
+    } else if top_k < 32 {
+        fill_span(mut blocks[top_k << 11..65536], bloodseed.blocks.AIR)
+    }
+}
+
+/// Finds the first layer above the stone for all 256 columns (`z * 16 + x`), walking from the top down.
+@overflow(wrap)
+priv fn mix_heights(density: [f64], col_pos: [u64], mut out: [u16]) {
+    if density.len() < 825 || col_pos.len() < 25 || out.len() < 256 { return }
+    let zero4 = std.simd.f64x4.splat(0.0)
+    let zero16 = std.simd.u16x16.splat(0)
+    let bits16 = std.simd.u16x16.from_array([1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768])
+
+    for i in 0..4u64 { for j in 0..4u64 {
+        let c0 = i * SIDE + j
+        let m0 = col_pos[c0]
+        let m1 = col_pos[c0 + 1]
+        let m2 = col_pos[c0 + SIDE]
+        let m3 = col_pos[c0 + SIDE + 1]
+        let c_all = m0 & m1 & m2 & m3
+        let c_any = m0 | m1 | m2 | m3
+        let cell_stone = c_all & (c_all >> 1) & 0xffff_ffff
+        let cell_has = (c_any | (c_any >> 1)) & 0xffff_ffff
+
+        let h_vec = zero16
+        let todo: u32 = 0xffffu32
+        let a0 = c0 * LEVELS
+        let b0 = (c0 + SIDE) * LEVELS
+
+        while cell_has != 0 && todo != 0 {
+            let k = (63 - cell_has.leading_zeros()) & 31
+            cell_has &= ~(1u64 << k)
+            if (cell_stone & (1u64 << k)) != 0 {
+                let hv = std.simd.u16x16.splat(((k + 1) * 8).to_u16())
+                h_vec = if todo == 0xffffu32 { hv } else {
+                    let rem_m = (std.simd.u16x16.splat(todo.to_u16()) & bits16) != zero16
+                    std.simd.u16x16.select(rem_m, hv, h_vec)
+                }
+                break
+            }
+            let a = a0 + k
+            let b = b0 + k
+            let v_lo = std.simd.f64x4.from_array([density[a], density[a + LEVELS], density[b], density[b + LEVELS]])
+            let v_hi = std.simd.f64x4.from_array([density[a + 1], density[a + LEVELS + 1], density[b + 1], density[b + LEVELS + 1]])
+            let diff_y = v_hi - v_lo
+            let dy: u64 = 8
+            while dy > 0 && todo != 0 {
+                dy -= 1
+                let corners = if dy == 0 { v_lo } else { v_lo + std.simd.f64x4.splat(DY_T[dy]) * diff_y }
+                let cm = std.simd.boolx4.bitmask(corners > zero4)
+                if cm == 0 { continue }
+                let hv = std.simd.u16x16.splat((k * 8 + dy + 1).to_u16())
+                if cm == 15 {
+                    h_vec = if todo == 0xffffu32 { hv } else {
+                        let rem_m = (std.simd.u16x16.splat(todo.to_u16()) & bits16) != zero16
+                        std.simd.u16x16.select(rem_m, hv, h_vec)
+                    }
+                    todo = 0
+                    break
+                }
+                let (w0, w1, w2, w3) = mix_4x4_masks(corners)
+                let hits = todo & (w0 | (w1 << 4) | (w2 << 8) | (w3 << 12))
+                todo &= ~hits
+                let hit_m = (std.simd.u16x16.splat(hits.to_u16()) & bits16) != zero16
+                h_vec = std.simd.u16x16.select(hit_m, hv, h_vec)
+            }
+        }
+        let ha = h_vec.to_array()
+        let base_x = i * 4
+        let base_z = j * 4
+        for dz in 0..4u64 {
+            let row = (base_z + dz) * 16 + base_x
+            let s = dz * 4
+            out[row] = ha[s]
+            out[row + 1] = ha[s + 1]
+            out[row + 2] = ha[s + 2]
+            out[row + 3] = ha[s + 3]
         }
     } }
+}
+
+/// First layer above the stone at a grid column (`dx = 0, dz = 0`, where horizontal mixing is exact identity).
+@inline(always) @overflow(wrap)
+priv fn column_height(col: [f64], mask: u64) -> u16 {
+    if col.len() < LEVELS { return 0 }
+    let has = (mask | (mask >> 1)) & 0xffff_ffff
+    if has == 0 { return 0 }
+    let both = mask & (mask >> 1) & 0xffff_ffff
+    let zero4 = std.simd.f64x4.splat(0.0)
+    let t_hi = std.simd.f64x4.from_array([0.5, 0.625, 0.75, 0.875])
+    let t_lo = std.simd.f64x4.from_array([0.0, 0.125, 0.25, 0.375])
+    while has != 0 {
+        let k = 63 - has.leading_zeros()
+        has &= ~(1u64 << k)
+        if (both & (1u64 << k)) != 0 { return ((k + 1) * 8).to_u16() }
+        let d0 = col[k]
+        let diff = col[k + 1] - d0
+        let v_hi = std.simd.f64x4.splat(d0) + t_hi * std.simd.f64x4.splat(diff)
+        let m_hi = std.simd.boolx4.bitmask(v_hi > zero4)
+        if m_hi != 0 { return (k * 8 + 4 + (32 - m_hi.leading_zeros().to_u64())).to_u16() }
+        let v_lo = std.simd.f64x4.splat(d0) + t_lo * std.simd.f64x4.splat(diff)
+        let m_lo = std.simd.boolx4.bitmask(v_lo > zero4)
+        if m_lo != 0 { return (k * 8 + (32 - m_lo.leading_zeros().to_u64())).to_u16() }
+    }
+    0
 }

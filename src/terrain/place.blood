@@ -1,0 +1,199 @@
+/// Places trees, ores and all else in a chunk, each with its own random numbers. So you can have one without the others.
+namespace bloodseed.place
+
+/// The seed for everything in a chunk.
+@overflow(wrap)
+fn chunk_seed(seed: u64, cx: i64, cz: i64) -> u64 {
+    let r = bloodseed.java_random.Random.new(seed)
+    let (a, b) = (r.long() | 1, r.long() | 1)
+    (cx * 16).to_u64() * a + (cz * 16).to_u64() * b ^ seed
+}
+
+/// Noise that is the same in all worlds. It thins out flowers and trees.
+pub struct Placer { info: bloodseed.noise.Octaves }
+
+pub fn Placer.new() -> Placer {
+    let r = bloodseed.java_random.Random.new(2345)
+    Placer { info: bloodseed.noise.Octaves.new(mut r, 1) }
+}
+
+/// Places everything in the middle chunk that `wanted` says yes to, in the order of the game.
+pub fn Placer.all(p: Placer, mut s: bloodseed.scene.Scene, wanted: bloodseed.plans.Entry -> bool) {
+    let (from, to) = bloodseed.plans.of(s.chunk_biome())
+    for k in from..to { if wanted(bloodseed.plans.ORDER[k]) { let _ = p.one(mut s, bloodseed.plans.ORDER[k]) } }
+}
+
+/// Places one thing from the list of the biome. Returns whether anything was placed.
+@overflow(wrap)
+pub fn Placer.one(p: Placer, mut s: bloodseed.scene.Scene, e: bloodseed.plans.Entry) -> bool {
+    let r = bloodseed.java_random.Random.new(chunk_seed(s.seed, s.cx, s.cz) + e.place.to_u64() + 10000 * e.step.to_u64())
+    p.plan(mut s, mut r, bloodseed.plans.plan(e.plan), 0, 0, 0, 0)
+}
+
+/// Follows a plan from its step `k` on. Returns whether anything was placed.
+fn Placer.plan(p: Placer, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, q: bloodseed.plans.Plan, k: u64, x: i64, y: i64, z: i64) -> bool {
+    if k == q.steps { return p.make(mut s, mut r, q.make, x, y, z) }
+    let some = false
+    match q.at[k] {
+        .Count { base, spread } => {
+            let n = between(base, spread, mut r)
+            p.times(mut s, mut r, q, k, x, y, z, n)
+        }
+        .CountExtra { base, chance, more } => {
+            let n = base + (if r.float() < chance { more } else { 0 })
+            p.times(mut s, mut r, q, k, x, y, z, n)
+        }
+        .CountNoise { level, below, above } => {
+            let n = p.info.simplex((s.cx * 16 + x).to_f64() / 200.0, (s.cz * 16 + z).to_f64() / 200.0, false)
+            p.times(mut s, mut r, q, k, x, y, z, if n < level { below } else { above })
+        }
+        .CountNoiseBiased { ratio, size, offset } => {
+            let n = p.info.simplex((s.cx * 16 + x).to_f64() / size, (s.cz * 16 + z).to_f64() / size, false)
+            p.times(mut s, mut r, q, k, x, y, z, std.f64.ceil((n + offset) * ratio).to_i32())
+        }
+        .Chance { one_in } => if r.float() < 1.0 / one_in.to_f32() { p.plan(mut s, mut r, q, k + 1, x, y, z) } else { false }
+        .Square => {
+            let dx = r.below(16).to_i64()
+            let dz = r.below(16).to_i64()
+            p.plan(mut s, mut r, q, k + 1, x + dx, y, z + dz)
+        }
+        .Range { low, high, most } => {
+            let h = (r.below(most - high) + low).to_i64()
+            p.plan(mut s, mut r, q, k + 1, x, h, z)
+        }
+        .RangeBiased { low, high, most } => {
+            let a = r.below(most - high) + low
+            let h = r.below(a).to_i64()
+            p.plan(mut s, mut r, q, k + 1, x, h, z)
+        }
+        .RangeVeryBiased { low, high, most } => {
+            let a = r.below(most - high) + low
+            let b = r.below(a) + low
+            let h = r.below(b).to_i64()
+            p.plan(mut s, mut r, q, k + 1, x, h, z)
+        }
+        .DepthAverage { base, spread } => {
+            let a = r.below(spread)
+            let h = (a + r.below(spread) - spread + base).to_i64()
+            p.plan(mut s, mut r, q, k + 1, x, h, z)
+        }
+        .Height => p.on(mut s, mut r, q, k, x, z, s.height(.Blocking, x, z))
+        .TopSolid => p.on(mut s, mut r, q, k, x, z, s.height(.OldFloor, x, z))
+        .TopSurface => p.on(mut s, mut r, q, k, x, z, s.height(.OldSurface, x, z))
+        .HeightDouble => {
+            let top = s.height(.Blocking, x, z)
+            if top == 0 { return false }
+            let h = r.below(top.to_i32() * 2).to_i64()
+            p.plan(mut s, mut r, q, k + 1, x, h, z)
+        }
+        .Spread32 => {
+            let h = r.below(y.to_i32() + 32).to_i64()
+            p.plan(mut s, mut r, q, k + 1, x, h, z)
+        }
+        .Emerald => {
+            for _ in 0..3 + r.below(6) {
+                let dx = r.below(16).to_i64()
+                let dz = r.below(16).to_i64()
+                let h = (r.below(28) + 4).to_i64()
+                some = p.plan(mut s, mut r, q, k + 1, x + dx, h, z + dz) || some
+            }
+            some
+        }
+        .WaterLake { one_in } => {
+            if r.below(one_in) != 0 { return false }
+            let dx = r.below(16).to_i64()
+            let dz = r.below(16).to_i64()
+            let h = r.below(256).to_i64()
+            p.plan(mut s, mut r, q, k + 1, x + dx, h, z + dz)
+        }
+        .LavaLake { one_in } => {
+            if r.below(one_in / 10) != 0 { return false }
+            let dx = r.below(16).to_i64()
+            let dz = r.below(16).to_i64()
+            let a = r.below(248) + 8
+            let h = r.below(a).to_i64()
+            if h < 63 || r.below(one_in / 8) == 0 { p.plan(mut s, mut r, q, k + 1, x + dx, h, z + dz) } else { false }
+        }
+        .Iceberg => {
+            let dx = r.below(8).to_i64() + 4
+            let dz = r.below(8).to_i64() + 4
+            p.plan(mut s, mut r, q, k + 1, x + dx, y, z + dz)
+        }
+        .Flooded { chance } => {
+            for w in 0..1024u64 {
+                let left = s.flooded[w]
+                while left != 0 {
+                    let i = (w << 6 | std.u64.trailing_zeros(left)).to_i64()
+                    left &= left - 1
+                    if r.float() < chance { some = p.plan(mut s, mut r, q, k + 1, i & 15, i >> 8, i >> 4 & 15) || some }
+                }
+            }
+            some
+        }
+        .DarkOak => {
+            for i in 0..16i64 {
+                let dx = (i / 4 * 4 + 1 + r.below(3).to_i64())
+                let dz = (i % 4 * 4 + 1 + r.below(3).to_i64())
+                some = p.plan(mut s, mut r, q, k + 1, x + dx, s.height(.Blocking, x + dx, z + dz), z + dz) || some
+            }
+            some
+        }
+    }
+}
+
+fn Placer.times(p: Placer, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, q: bloodseed.plans.Plan, k: u64, x: i64, y: i64, z: i64, n: i32) -> bool {
+    let some = false
+    for _ in 0..n { some = p.plan(mut s, mut r, q, k + 1, x, y, z) || some }
+    some
+}
+
+/// Goes on at a height, if there is ground.
+fn Placer.on(p: Placer, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, q: bloodseed.plans.Plan, k: u64, x: i64, z: i64, y: i64) -> bool { y > 0 && p.plan(mut s, mut r, q, k + 1, x, y, z) }
+
+/// A number from `base` to `base + spread`.
+@inline
+pub fn between(base: i32, spread: i32, mut r: bloodseed.java_random.Random) -> i32 { if spread == 0 { base } else { base + r.below(spread + 1) } }
+
+fn Placer.make(p: Placer, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, m: bloodseed.plans.Make, x: i64, y: i64, z: i64) -> bool {
+    match m {
+        .Ore { state, size } => bloodseed.ores.ore(state, size, mut s, mut r, x, y, z)
+        .Swap { from, to } => bloodseed.ores.swap(from, to, mut s, x, y, z)
+        .Disk { state, base, spread, half, instead } => bloodseed.ores.disk(state, base, spread, half, instead, mut s, mut r, x, y, z)
+        .IcePatch { state, base, spread, half, instead } => bloodseed.ores.ice_patch(state, base, spread, half, instead, mut s, mut r, x, y, z)
+        .Lake { state } => bloodseed.rocks.lake(state, mut s, mut r, x, y, z)
+        .Spring { state } => bloodseed.rocks.spring(state, mut s, x, y, z)
+        .Iceberg { state } => bloodseed.rocks.iceberg(state, mut s, mut r, x, y, z)
+        .ForestRock { state } => bloodseed.rocks.forest_rock(state, mut s, mut r, x, y, z)
+        .MonsterRoom => bloodseed.rocks.monster_room(mut s, mut r, x, y, z)
+        .Fossil => bloodseed.rocks.fossil(mut s, mut r, x, y, z)
+        .DesertWell => bloodseed.rocks.desert_well(mut s, x, y, z)
+        .IceSpike => bloodseed.rocks.ice_spike(mut s, mut r, x, y, z)
+        .BlueIce => bloodseed.rocks.blue_ice(mut s, mut r, x, y, z)
+        .FreezeTop => bloodseed.rocks.freeze_top(mut s)
+        .Patch { patch } => bloodseed.plants.patch(bloodseed.plans.PATCHES[patch.to_u64()], p.info, mut s, mut r, x, y, z)
+        .Tree { tree } => bloodseed.trees.tree(bloodseed.plans.TREES[tree.to_u64()], mut s, mut r, x, y, z)
+        .Pick { pick } => {
+            let q = bloodseed.plans.PICKS[pick.to_u64()]
+            for i in 0..q.count { if r.float() < q.chances[i].0 { return p.plan(mut s, mut r, bloodseed.plans.plan(q.chances[i].1), 0, x, y, z) } }
+            p.plan(mut s, mut r, bloodseed.plans.plan(q.rest), 0, x, y, z)
+        }
+        .PickOne { first, count } => {
+            let k = first + r.below(count).to_u16()
+            p.plan(mut s, mut r, bloodseed.plans.plan(k), 0, x, y, z)
+        }
+        .PickBool { yes, no } => {
+            let k = if r.next(1) != 0 { yes } else { no }
+            p.plan(mut s, mut r, bloodseed.plans.plan(k), 0, x, y, z)
+        }
+        .HugeMushroom { red, cap, stem, radius } => bloodseed.plants.huge_mushroom(red, cap, stem, radius, mut s, mut r, x, y, z)
+        .Seagrass { tall } => bloodseed.plants.seagrass(tall, mut s, mut r, x, y, z)
+        .CaveSeagrass => bloodseed.plants.cave_seagrass(mut s, x, y, z)
+        .Kelp => bloodseed.plants.kelp(mut s, mut r, x, y, z)
+        .Bamboo { podzol } => bloodseed.plants.bamboo(podzol, mut s, mut r, x, y, z)
+        .SeaPickles { base, spread } => bloodseed.plants.sea_pickles(base, spread, mut s, mut r, x, y, z)
+        .Vines => bloodseed.plants.vines(mut s, mut r, x, y, z)
+        .CoralTree => bloodseed.plants.coral_tree(mut s, mut r, x, y, z)
+        .CoralClaw => bloodseed.plants.coral_claw(mut s, mut r, x, y, z)
+        .CoralMushroom => bloodseed.plants.coral_mushroom(mut s, mut r, x, y, z)
+    }
+}

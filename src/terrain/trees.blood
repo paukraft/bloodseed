@@ -1,0 +1,4 @@
+/// Trees.
+namespace bloodseed.trees
+
+pub fn tree(t: bloodseed.plans.Tree, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }

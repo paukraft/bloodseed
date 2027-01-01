@@ -1,0 +1,607 @@
+namespace bloodseed.caves
+
+/// Plain reference implementation of 1.16 caves and ravines, kept verbatim from the original `caves.blood`.
+priv struct RefCaves { seed: u64, sines: Vec<f32>, done: Vec<u64>, widths: [f32; 256] }
+
+priv fn RefCaves.new(seed: u64) -> RefCaves {
+    RefCaves { seed, sines: [std.f64.sin(i.to_f64() * 3.141592653589793 * 2.0 / 65536.0).to_f32() for i in 0..65536u64], done: Vec.filled(1024, 0), widths: [0.0; 256] }
+}
+
+@inline(always)
+priv fn RefCaves.sin(c: RefCaves, a: f32) -> f32 { c.sines[((a * 10430.378).to_i32() & 65535).to_u64()] }
+
+@inline(always)
+priv fn RefCaves.cos(c: RefCaves, a: f32) -> f32 { c.sines[((a * 10430.378 + 16384.0).to_i32() & 65535).to_u64()] }
+
+priv struct RefJob { x: i64, z: i64, flooded: bool, kind: Kind, tops: [u8; 256] }
+
+@derive(Copy)
+priv struct RefPath { seed: u64, x: f64, y: f64, z: f64, wide: f32, turn: f32, tilt: f32, from: i32, to: i32, tall: f64 }
+
+@overflow(wrap)
+priv fn ref_start(seed: u64, x: i64, z: i64) -> bloodseed.java_random.Random {
+    let r = bloodseed.java_random.Random.new(seed)
+    let (a, b) = (r.long(), r.long())
+    bloodseed.java_random.Random.new(x.to_u64() * a ^ z.to_u64() * b ^ seed)
+}
+
+priv fn RefCaves.carve(mut c: RefCaves, biome: u8, tops: [u8; 256], flooded: bool, mut out: bloodseed.chunk.Chunk) {
+    let sea = bloodseed.climate.OF[biome.to_u64()].sea
+    if flooded && !sea { return }
+    for w in mut c.done { w = 0 }
+    let caves: f32 = if sea { 0.06666667 } else { 0.14285715 }
+    let list: [(Kind, f32); 2] = if flooded { [(.Ravine, 0.02), (.Cave, caves)] } else { [(.Cave, caves), (.Ravine, 0.02)] }
+    for x in out.x - REACH..=out.x + REACH { for z in out.z - REACH..=out.z + REACH {
+        for n in 0..2u64 {
+            let (kind, chance) = list[n]
+            let r = ref_start(c.seed.wrapping_add(n), x, z)
+            if r.float() > chance { continue }
+            let job = RefJob { x: out.x, z: out.z, flooded, kind, tops }
+            if kind == .Cave { c.caves(job, x, z, mut r, mut out) } else { c.ravine(job, x, z, mut r, mut out) }
+        }
+    } }
+    for k in 0..16u64 {
+        let empty = out.blocks[k << 12..(k + 1) << 12].all({ b => b <= bloodseed.blocks.CAVE_AIR })
+        if empty { std.slice.fill(mut out.blocks[k << 12..(k + 1) << 12], bloodseed.blocks.AIR) }
+    }
+}
+
+priv fn RefCaves.caves(mut c: RefCaves, job: RefJob, x: i64, z: i64, mut r: bloodseed.java_random.Random, mut out: bloodseed.chunk.Chunk) {
+    let a = r.below(15) + 1
+    let b = r.below(a) + 1
+    for _ in 0..r.below(b) {
+        let px = (x * 16 + r.below(16).to_i64()).to_f64()
+        let deep = r.below(120) + 8
+        let py = r.below(deep).to_f64()
+        let pz = (z * 16 + r.below(16).to_i64()).to_f64()
+        let tunnels = 1
+        if r.below(4) == 0 {
+            let wide = 1.0 + r.float() * 6.0
+            let seed = r.long()
+            let w = 1.5 + (c.sin(1.5707964) * wide).to_f64()
+            c.ball(job, seed, px + 1.0, py, pz, w, w * 0.5, mut out)
+            tunnels += r.below(4)
+        }
+        for _ in 0..tunnels {
+            let turn = r.float() * 6.2831855
+            let tilt = (r.float() - 0.5) / 4.0
+            let first = r.float() * 2.0
+            let wide = first + r.float()
+            if r.below(10) == 0 {
+                let f = r.float()
+                wide *= f * r.float() * 3.0 + 1.0
+            }
+            let to = 112 - r.below(112 / 4)
+            c.tunnel(job, RefPath { seed: r.long(), x: px, y: py, z: pz, wide, turn, tilt, from: 0, to, tall: 1.0 }, mut out)
+        }
+    }
+}
+
+priv fn ref_near(job: RefJob, p: RefPath, step: i32) -> bool {
+    let (dx, dz) = (p.x - (job.x * 16 + 8).to_f64(), p.z - (job.z * 16 + 8).to_f64())
+    let (left, far) = ((p.to - step).to_f64(), (p.wide + 2.0 + 16.0).to_f64())
+    dx * dx + dz * dz - left * left <= far * far
+}
+
+priv fn RefCaves.tunnel(mut c: RefCaves, job: RefJob, path: RefPath, mut out: bloodseed.chunk.Chunk) {
+    let p = path
+    let r = bloodseed.java_random.Random.new(p.seed)
+    let fork = r.below(p.to / 2) + p.to / 4
+    let steep = r.below(6) == 0
+    let (bend, lift): (f32, f32) = (0.0, 0.0)
+    for k in p.from.to_u64()..p.to.to_u64() {
+        let step = k.to_i32()
+        let w = 1.5 + (c.sin(3.1415927 * step.to_f32() / p.to.to_f32()) * p.wide).to_f64()
+        let flat = c.cos(p.tilt)
+        p.x += (c.cos(p.turn) * flat).to_f64()
+        p.y += c.sin(p.tilt).to_f64()
+        p.z += (c.sin(p.turn) * flat).to_f64()
+        p.tilt *= if steep { 0.92 } else { 0.7 }
+        p.tilt += lift * 0.1
+        p.turn += bend * 0.1
+        lift *= 0.9
+        bend *= 0.75
+        lift += ref_swing(mut r) * 2.0
+        bend += ref_swing(mut r) * 4.0
+        if step == fork && p.wide > 1.0 {
+            for side in [-1.5707964f32, 1.5707964f32] {
+                let seed = r.long()
+                let wide = r.float() * 0.5 + 0.5
+                c.tunnel(job, RefPath { seed, x: p.x, y: p.y, z: p.z, wide, turn: p.turn + side, tilt: p.tilt / 3.0, from: step, to: p.to, tall: 1.0 }, mut out)
+            }
+            return
+        }
+        if r.below(4) == 0 { continue }
+        if !ref_near(job, p, step) { return }
+        c.ball(job, p.seed, p.x, p.y, p.z, w, w * p.tall, mut out)
+    }
+}
+
+@inline(always)
+priv fn ref_swing(mut r: bloodseed.java_random.Random) -> f32 {
+    let a = r.float()
+    let b = r.float()
+    (a - b) * r.float()
+}
+
+priv fn RefCaves.ravine(mut c: RefCaves, job: RefJob, x: i64, z: i64, mut r: bloodseed.java_random.Random, mut out: bloodseed.chunk.Chunk) {
+    let px = (x * 16 + r.below(16).to_i64()).to_f64()
+    let deep = r.below(40) + 8
+    let py = (r.below(deep) + 20).to_f64()
+    let pz = (z * 16 + r.below(16).to_i64()).to_f64()
+    let turn = r.float() * 6.2831855
+    let tilt = (r.float() - 0.5) * 2.0 / 8.0
+    let first = r.float() * 2.0
+    let wide = (first + r.float()) * 2.0
+    let to = 112 - r.below(112 / 4)
+    let p = RefPath { seed: r.long(), x: px, y: py, z: pz, wide, turn, tilt, from: 0, to, tall: 3.0 }
+    let q = bloodseed.java_random.Random.new(p.seed)
+    let width: f32 = 1.0
+    for y in 0..256u64 {
+        if y == 0 || q.below(3) == 0 {
+            let f = q.float()
+            width = 1.0 + f * q.float()
+        }
+        c.widths[y] = width * width
+    }
+    let (bend, lift): (f32, f32) = (0.0, 0.0)
+    for k in 0..to.to_u64() {
+        let step = k.to_i32()
+        let w = 1.5 + (c.sin(step.to_f32() * 3.1415927 / to.to_f32()) * p.wide).to_f64()
+        let h = w * p.tall
+        w *= q.float().to_f64() * 0.25 + 0.75
+        h *= q.float().to_f64() * 0.25 + 0.75
+        let flat = c.cos(p.tilt)
+        p.x += (c.cos(p.turn) * flat).to_f64()
+        p.y += c.sin(p.tilt).to_f64()
+        p.z += (c.sin(p.turn) * flat).to_f64()
+        p.tilt *= 0.7
+        p.tilt += lift * 0.05
+        p.turn += bend * 0.05
+        lift *= 0.8
+        bend *= 0.5
+        lift += ref_swing(mut q) * 2.0
+        bend += ref_swing(mut q) * 4.0
+        if q.below(4) == 0 { continue }
+        if !ref_near(job, p, step) { return }
+        c.ball(job, p.seed, p.x, p.y, p.z, w, h, mut out)
+    }
+}
+
+priv fn ref_floor(v: f64) -> i64 { std.f64.floor(v).to_i64() }
+
+@overflow(wrap)
+priv fn RefCaves.ball(mut c: RefCaves, job: RefJob, seed: u64, x: f64, y: f64, z: f64, w: f64, h: f64, mut out: bloodseed.chunk.Chunk) {
+    let (mx, mz) = ((job.x * 16 + 8).to_f64(), (job.z * 16 + 8).to_f64())
+    if x < mx - 16.0 - w * 2.0 || z < mz - 16.0 - w * 2.0 || x > mx + 16.0 + w * 2.0 || z > mz + 16.0 + w * 2.0 { return }
+    let (x0, x1) = (std.num.max(ref_floor(x - w) - job.x * 16 - 1, 0), std.num.min(ref_floor(x + w) - job.x * 16 + 1, 16))
+    let (y0, y1) = (std.num.max(ref_floor(y - h) - 1, 1), std.num.min(ref_floor(y + h) + 1, 248))
+    let (z0, z1) = (std.num.max(ref_floor(z - w) - job.z * 16 - 1, 0), std.num.min(ref_floor(z + w) - job.z * 16 + 1, 16))
+    if x0 >= x1 || z0 >= z1 { return }
+    if !job.flooded && ref_wet(out, x0, x1, y0, y1, z0, z1) { return }
+    let r = bloodseed.java_random.Random.new(seed + job.x.to_u64() + job.z.to_u64())
+    for i in x0..x1 {
+        let dx = ((i + job.x * 16).to_f64() + 0.5 - x) / w
+        for j in z0..z1 {
+            let dz = ((j + job.z * 16).to_f64() + 0.5 - z) / w
+            if dx * dx + dz * dz >= 1.0 { continue }
+            let grassy = false
+            let k = y1
+            while k > y0 {
+                let dy = ((k - 1).to_f64() + 0.5 - y) / h
+                let outside = if job.kind == .Cave { dy <= -0.7 || dx * dx + dy * dy + dz * dz >= 1.0 } else { (dx * dx + dz * dz) * c.widths[(k - 1).to_u64()].to_f64() + dy * dy / 6.0 >= 1.0 }
+                if !outside {
+                    let at = k.to_u64() << 8 | j.to_u64() << 4 | i.to_u64()
+                    if c.done[at >> 6] >> (at & 63) & 1 == 0 {
+                        c.done[at >> 6] |= 1 << (at & 63)
+                        if job.flooded { ref_flood(job.kind, at, mut r, mut out) } else { ref_dig(job, at, mut grassy, mut out) }
+                    }
+                }
+                k -= 1
+            }
+        }
+    }
+}
+
+priv fn ref_wet(c: bloodseed.chunk.Chunk, x0: i64, x1: i64, y0: i64, y1: i64, z0: i64, z1: i64) -> bool {
+    for x in x0..x1 { for z in z0..z1 {
+        let edge = x == x0 || x == x1 - 1 || z == z0 || z == z1 - 1
+        let y = y0 - 1
+        while y <= y1 + 1 {
+            if c.blocks[y.to_u64() << 8 | z.to_u64() << 4 | x.to_u64()] == bloodseed.blocks.WATER { return true }
+            if y != y1 + 1 && !edge { y = y1 }
+            y += 1
+        }
+    } }
+    false
+}
+
+priv const REF_SOFT: [bool; 32] = ref_soft()
+
+priv fn ref_soft() -> [bool; 32] {
+    let out: [bool; 32] = [false; 32]
+    for b in [bloodseed.blocks.STONE, bloodseed.blocks.DIRT, bloodseed.blocks.COARSE_DIRT, bloodseed.blocks.PODZOL, bloodseed.blocks.GRASS_BLOCK, bloodseed.blocks.MYCELIUM, bloodseed.blocks.SANDSTONE, bloodseed.blocks.RED_SANDSTONE, bloodseed.blocks.PACKED_ICE] { out[b.to_u64()] = true }
+    for b in bloodseed.blocks.TERRACOTTA..=bloodseed.blocks.LIGHT_GRAY_TERRACOTTA { out[b.to_u64()] = true }
+    out
+}
+
+priv fn ref_dig(job: RefJob, at: u64, mut grassy: bool, mut c: bloodseed.chunk.Chunk) {
+    let (here, above) = (c.blocks[at], c.blocks[at + 256])
+    if here == bloodseed.blocks.GRASS_BLOCK || here == bloodseed.blocks.MYCELIUM { grassy = true }
+    let falls = here == bloodseed.blocks.SAND || here == bloodseed.blocks.GRAVEL
+    if !REF_SOFT[here.to_u64()] && !(falls && above != bloodseed.blocks.WATER) { return }
+    if at >> 8 < 11 { c.blocks[at] = bloodseed.blocks.LAVA; return }
+    c.blocks[at] = bloodseed.blocks.CAVE_AIR
+    if grassy && c.blocks[at - 256] == bloodseed.blocks.DIRT { c.blocks[at - 256] = job.tops[at & 255] }
+}
+
+priv fn ref_flood(kind: Kind, at: u64, mut r: bloodseed.java_random.Random, mut c: bloodseed.chunk.Chunk) {
+    let (x, y, z) = (at & 15, at >> 8, at >> 4 & 15)
+    if y >= 63 { return }
+    let here = c.blocks[at]
+    let hard = here == bloodseed.blocks.RED_SAND || here == bloodseed.blocks.BEDROCK || here == bloodseed.blocks.ICE || kind == .Ravine && here == bloodseed.blocks.PACKED_ICE || here == bloodseed.blocks.SNOW_BLOCK || here == bloodseed.blocks.MAGMA_BLOCK
+    if hard { return }
+    if y == 10 { c.blocks[at] = if r.float() < 0.25 { bloodseed.blocks.MAGMA_BLOCK } else { bloodseed.blocks.OBSIDIAN }; return }
+    if y < 10 { c.blocks[at] = bloodseed.blocks.LAVA; return }
+    let last = at
+    for (dx, dz) in [(0i64, -1i64), (1, 0), (0, 1), (-1, 0)] {
+        let (i, j) = (x.to_i64() + dx, z.to_i64() + dz)
+        if i < 0 || j < 0 || i > 15 || j > 15 { c.blocks[last] = bloodseed.blocks.WATER; return }
+        last = bloodseed.chunk.at(i.to_u64(), y, j.to_u64())
+        if c.blocks[last] <= bloodseed.blocks.CAVE_AIR { c.blocks[last] = bloodseed.blocks.WATER; return }
+    }
+    c.blocks[at] = bloodseed.blocks.WATER
+}
+
+/// Deterministic splitmix64 for test inputs.
+@overflow(wrap)
+priv fn mix64(mut s: u64) -> u64 {
+    s = s + 0x9e3779b97f4a7c15
+    let z = s
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z ^ (z >> 31)
+}
+
+/// Fills a chunk with realistic terrain or random mixes of stone, sand, water, grass, air and other blocks.
+@overflow(wrap)
+priv fn fill_test_chunk(mut rng: u64, x: i64, z: i64, mode: u64, mut c: bloodseed.chunk.Chunk) -> [u8; 256] {
+    c.x = x
+    c.z = z
+    let tops: [u8; 256] = [bloodseed.blocks.GRASS_BLOCK; 256]
+    let top_choices: [u8; 8] = [
+        bloodseed.blocks.GRASS_BLOCK, bloodseed.blocks.SAND, bloodseed.blocks.MYCELIUM, bloodseed.blocks.STONE,
+        bloodseed.blocks.RED_SAND, bloodseed.blocks.SNOW_BLOCK, bloodseed.blocks.PODZOL, bloodseed.blocks.WATER
+    ]
+    for i in 0..256u64 {
+        let pick = if mode == 4 { mix64(mut rng) & 7 } else { mix64(mut rng) % 7 }
+        tops[i] = top_choices[pick]
+    }
+    if mode == 0 {
+        // Dry land chunk: bedrock, stone, dirt, grass/sand, air.
+        std.slice.fill(mut c.blocks[0..256], bloodseed.blocks.BEDROCK)
+        std.slice.fill(mut c.blocks[256..60 << 8], bloodseed.blocks.STONE)
+        std.slice.fill(mut c.blocks[60 << 8..63 << 8], bloodseed.blocks.DIRT)
+        for i in 0..256u64 { c.blocks[63 << 8 | i] = tops[i] }
+        std.slice.fill(mut c.blocks[64 << 8..65536], bloodseed.blocks.AIR)
+    } else if mode == 1 {
+        // Ocean chunk: stone up to 40, gravel/sand 40..44, water 44..63, air above.
+        std.slice.fill(mut c.blocks[0..256], bloodseed.blocks.BEDROCK)
+        std.slice.fill(mut c.blocks[256..40 << 8], bloodseed.blocks.STONE)
+        std.slice.fill(mut c.blocks[40 << 8..42 << 8], bloodseed.blocks.GRAVEL)
+        std.slice.fill(mut c.blocks[42 << 8..44 << 8], bloodseed.blocks.SAND)
+        std.slice.fill(mut c.blocks[44 << 8..63 << 8], bloodseed.blocks.WATER)
+        std.slice.fill(mut c.blocks[63 << 8..65536], bloodseed.blocks.AIR)
+    } else if mode == 2 {
+        // Sparse random blocks (mostly stone, dirt, grass, sand, gravel, air, occasional water).
+        let palette: [u8; 16] = [
+            bloodseed.blocks.STONE, bloodseed.blocks.STONE, bloodseed.blocks.STONE, bloodseed.blocks.STONE,
+            bloodseed.blocks.DIRT, bloodseed.blocks.GRASS_BLOCK, bloodseed.blocks.SAND, bloodseed.blocks.GRAVEL,
+            bloodseed.blocks.AIR, bloodseed.blocks.CAVE_AIR, bloodseed.blocks.MYCELIUM, bloodseed.blocks.PACKED_ICE,
+            bloodseed.blocks.RED_SAND, bloodseed.blocks.TERRACOTTA, bloodseed.blocks.BEDROCK, bloodseed.blocks.WATER
+        ]
+        std.slice.fill(mut c.blocks[0..65536], bloodseed.blocks.AIR)
+        let top_y = 64 + (mix64(mut rng) & 63)
+        for k in 0..top_y << 8 {
+            let v = mix64(mut rng)
+            let b = if (v & 63) == 0 { bloodseed.blocks.WATER } else { palette[(v >> 6) & 15] }
+            c.blocks[k] = if b == bloodseed.blocks.WATER && (v & 63) != 0 { bloodseed.blocks.STONE } else { b }
+        }
+    } else {
+        // Dense random blocks across all 28 block types up to y=144, including water pockets, cave_air, lava, ice, snow.
+        std.slice.fill(mut c.blocks[0..65536], bloodseed.blocks.AIR)
+        let top_y = 96 + (mix64(mut rng) & 63)
+        for k in 0..top_y << 8 {
+            let v = mix64(mut rng)
+            let b = (v % 28).to_u8()
+            // Keep water less than 1/28 so balls are not all rejected by wet.
+            c.blocks[k] = if b == bloodseed.blocks.WATER && ((v >> 8) & 15) != 0 { bloodseed.blocks.STONE } else { b }
+        }
+    }
+    tops
+}
+
+priv fn assert_chunks_eq(label: str, fast: bloodseed.chunk.Chunk, plain: bloodseed.chunk.Chunk) needs { std.test.Asserts } {
+    if fast.blocks == plain.blocks { return }
+    for i in 0..65536u64 {
+        if fast.blocks[i] != plain.blocks[i] {
+            let (x, y, z) = (i & 15, i >> 8, i >> 4 & 15)
+            std.test.assert_eq("$label differs at ($x, $y, $z)", fast.blocks[i], plain.blocks[i])
+        }
+    }
+}
+
+test "fast carve matches reference on random seeds, places and blocks" {
+    let rng: u64 = 0x123456789abcdef0
+    let c_fast = bloodseed.chunk.Chunk.new()
+    let c_ref = bloodseed.chunk.Chunk.new()
+    let special_seeds: [u64; 8] = [0, 1, 0xffffffffffffffff, 1 << 48, 1 << 63, 42, 0x5deece66d, 977]
+    let biomes: [u8; 6] = [1, 0, 2, 24, 37, 10]
+    let total: u64 = 0
+    for w in 0..48u64 {
+        let seed = if w < 8 { special_seeds[w] } else { mix64(mut rng) }
+        let fast = Caves.new(seed)
+        let plain = RefCaves.new(seed)
+        for k in 0..44u64 {
+            let scale: i64 = if k % 4 == 0 { 20 } else if k % 4 == 1 { 500 } else if k % 4 == 2 { 50000 } else { 1870000 }
+            let cx = (mix64(mut rng) % (2 * scale).to_u64()).to_i64() - scale
+            let cz = (mix64(mut rng) % (2 * scale).to_u64()).to_i64() - scale
+            let mode = k % 5
+            let tops = fill_test_chunk(mut rng, cx, cz, mode, mut c_fast)
+            c_ref.x = cx
+            c_ref.z = cz
+            let _ = std.slice.copy_bytes(mut c_ref.blocks, c_fast.blocks)
+            let biome = biomes[(w + k) % 6]
+            fast.carve(biome, tops, false, mut c_fast)
+            plain.carve(biome, tops, false, mut c_ref)
+            assert_chunks_eq("seed=$seed cx=$cx cz=$cz mode=$mode air", c_fast, c_ref)
+            std.test.assert_eq("seed=$seed cx=$cx cz=$cz air done", fast.done, plain.done)
+            if bloodseed.climate.OF[biome.to_u64()].sea {
+                fast.carve(biome, tops, true, mut c_fast)
+                plain.carve(biome, tops, true, mut c_ref)
+                assert_chunks_eq("seed=$seed cx=$cx cz=$cz mode=$mode flooded", c_fast, c_ref)
+                std.test.assert_eq("seed=$seed cx=$cx cz=$cz flooded done", fast.done, plain.done)
+            }
+            total += 1
+        }
+    }
+    assert total == 2112
+}
+
+test "fast carve matches reference across adjacent chunks and mixed biomes" {
+    let rng: u64 = 0xfeedfacecafebeef
+    let c_fast = bloodseed.chunk.Chunk.new()
+    let c_ref = bloodseed.chunk.Chunk.new()
+    for w in 0..6u64 {
+        let seed = mix64(mut rng)
+        let fast = Caves.new(seed)
+        let plain = RefCaves.new(seed)
+        let base_x = (mix64(mut rng) % 2000).to_i64() - 1000
+        let base_z = (mix64(mut rng) % 2000).to_i64() - 1000
+        // 10x10 row-major scan, then reverse, then column-major, with alternating land/sea and flooded passes.
+        for dz in 0..10i64 { for dx in 0..10i64 {
+            let cx = base_x + dx
+            let cz = base_z + dz
+            let sea_chunk = ((dx + dz) & 2) != 0
+            let biome: u8 = if sea_chunk { 0 } else { 1 }
+            let tops = fill_test_chunk(mut rng, cx, cz, if sea_chunk { 1 } else { 0 }, mut c_fast)
+            c_ref.x = cx
+            c_ref.z = cz
+            let _ = std.slice.copy_bytes(mut c_ref.blocks, c_fast.blocks)
+            fast.carve(biome, tops, false, mut c_fast)
+            plain.carve(biome, tops, false, mut c_ref)
+            assert_chunks_eq("adj w=$w ($cx,$cz) air", c_fast, c_ref)
+            std.test.assert_eq("adj w=$w ($cx,$cz) air done", fast.done, plain.done)
+            if sea_chunk {
+                fast.carve(biome, tops, true, mut c_fast)
+                plain.carve(biome, tops, true, mut c_ref)
+                assert_chunks_eq("adj w=$w ($cx,$cz) flooded", c_fast, c_ref)
+                std.test.assert_eq("adj w=$w ($cx,$cz) flooded done", fast.done, plain.done)
+            }
+        } }
+        // Step backwards in x and z and jump around.
+        for step in 0..32i64 {
+            let cx = base_x + 9 - (step % 12)
+            let cz = base_z + 9 - (step / 4)
+            let biome: u8 = if (step & 1) == 0 { 24 } else { 4 }
+            let tops = fill_test_chunk(mut rng, cx, cz, (step.to_u64() & 3), mut c_fast)
+            c_ref.x = cx
+            c_ref.z = cz
+            let _ = std.slice.copy_bytes(mut c_ref.blocks, c_fast.blocks)
+            fast.carve(biome, tops, false, mut c_fast)
+            plain.carve(biome, tops, false, mut c_ref)
+            assert_chunks_eq("rev w=$w ($cx,$cz) air", c_fast, c_ref)
+            std.test.assert_eq("rev w=$w ($cx,$cz) air done", fast.done, plain.done)
+            fast.carve(biome, tops, true, mut c_fast)
+            plain.carve(biome, tops, true, mut c_ref)
+            assert_chunks_eq("rev w=$w ($cx,$cz) flooded", c_fast, c_ref)
+            std.test.assert_eq("rev w=$w ($cx,$cz) flooded done", fast.done, plain.done)
+        }
+    }
+}
+
+test "all 65536 sine entries match Math.sin rounded to f32 bit-for-bit" {
+    for i in 0..65536u64 {
+        let want = std.f64.sin(i.to_f64() * 3.141592653589793 * 2.0 / 65536.0).to_f32()
+        let got = sin_idx(i)
+        std.test.assert_eq("sine[$i]", got.to_bits(), want.to_bits())
+    }
+}
+
+test "exact integer start thresholds match float comparison for all 2^24 values" {
+    let cases: [(f32, u64); 3] = [(0.14285715, LIMIT_LAND), (0.06666667, LIMIT_SEA), (0.02, LIMIT_RAVINE)]
+    for (chance, limit) in cases {
+        let lim24 = limit >> 24
+        for k in 0..(1u64 << 24) {
+            let f = k.to_i32().to_f32() * 5.9604645e-8
+            assert (f <= chance) == (k < lim24)
+        }
+    }
+}
+
+priv fn ref_paths_tunnel(c: RefCaves, path: RefPath, parent: u64, mut out: Paths) {
+    let p = path
+    let idx = out.tunnels.len()
+    let from = out.steps.len()
+    out.tunnels.push(Tunnel { kind: .Cave, seed: p.seed, from, len: 0, parent, room: false })
+    let r = bloodseed.java_random.Random.new(p.seed)
+    let fork = r.below(p.to / 2) + p.to / 4
+    let steep = r.below(6) == 0
+    let (bend, lift): (f32, f32) = (0.0, 0.0)
+    for k in p.from.to_u64()..p.to.to_u64() {
+        let step = k.to_i32()
+        let w = 1.5 + (c.sin(3.1415927 * step.to_f32() / p.to.to_f32()) * p.wide).to_f64()
+        let flat = c.cos(p.tilt)
+        p.x += (c.cos(p.turn) * flat).to_f64()
+        p.y += c.sin(p.tilt).to_f64()
+        p.z += (c.sin(p.turn) * flat).to_f64()
+        p.tilt *= if steep { 0.92 } else { 0.7 }
+        p.tilt += lift * 0.1
+        p.turn += bend * 0.1
+        lift *= 0.9
+        bend *= 0.75
+        lift += ref_swing(mut r) * 2.0
+        bend += ref_swing(mut r) * 4.0
+        if step == fork && p.wide > 1.0 {
+            out.tunnels[idx].len = out.steps.len() - from
+            for side in [-1.5707964f32, 1.5707964f32] {
+                let seed = r.long()
+                let wide = r.float() * 0.5 + 0.5
+                ref_paths_tunnel(c, RefPath { seed, x: p.x, y: p.y, z: p.z, wide, turn: p.turn + side, tilt: p.tilt / 3.0, from: step, to: p.to, tall: 1.0 }, idx, mut out)
+            }
+            return
+        }
+        if r.below(4) == 0 { continue }
+        out.steps.push(Step { x: p.x, y: p.y, z: p.z, width: w, height: w * p.tall, step })
+    }
+    out.tunnels[idx].len = out.steps.len() - from
+}
+
+priv fn ref_paths_chunk(c: RefCaves, x: i64, z: i64, sea: bool, flooded: bool, mut out: Paths) {
+    out.clear()
+    if flooded && !sea { return }
+    let caves: f32 = if sea { 0.06666667 } else { 0.14285715 }
+    let list: [(Kind, f32); 2] = if flooded { [(.Ravine, 0.02), (.Cave, caves)] } else { [(.Cave, caves), (.Ravine, 0.02)] }
+    for n in 0..2u64 {
+        let (kind, chance) = list[n]
+        let r = ref_start(c.seed.wrapping_add(n), x, z)
+        if r.float() > chance { continue }
+        if kind == .Cave {
+            let a = r.below(15) + 1
+            let b = r.below(a) + 1
+            for _ in 0..r.below(b) {
+                let px = (x * 16 + r.below(16).to_i64()).to_f64()
+                let deep = r.below(120) + 8
+                let py = r.below(deep).to_f64()
+                let pz = (z * 16 + r.below(16).to_i64()).to_f64()
+                let tunnels = 1
+                if r.below(4) == 0 {
+                    let wide = 1.0 + r.float() * 6.0
+                    let seed = r.long()
+                    let w = 1.5 + (c.sin(1.5707964) * wide).to_f64()
+                    let from = out.steps.len()
+                    out.steps.push(Step { x: px + 1.0, y: py, z: pz, width: w, height: w * 0.5, step: 0 })
+                    out.tunnels.push(Tunnel { kind: .Cave, seed, from, len: 1, parent: std.u64.MAX, room: true })
+                    tunnels += r.below(4)
+                }
+                for _ in 0..tunnels {
+                    let turn = r.float() * 6.2831855
+                    let tilt = (r.float() - 0.5) / 4.0
+                    let first = r.float() * 2.0
+                    let wide = first + r.float()
+                    if r.below(10) == 0 {
+                        let f = r.float()
+                        wide *= f * r.float() * 3.0 + 1.0
+                    }
+                    let to = 112 - r.below(112 / 4)
+                    ref_paths_tunnel(c, RefPath { seed: r.long(), x: px, y: py, z: pz, wide, turn, tilt, from: 0, to, tall: 1.0 }, std.u64.MAX, mut out)
+                }
+            }
+        } else {
+            let px = (x * 16 + r.below(16).to_i64()).to_f64()
+            let deep = r.below(40) + 8
+            let py = (r.below(deep) + 20).to_f64()
+            let pz = (z * 16 + r.below(16).to_i64()).to_f64()
+            let turn = r.float() * 6.2831855
+            let tilt = (r.float() - 0.5) * 2.0 / 8.0
+            let first = r.float() * 2.0
+            let wide = (first + r.float()) * 2.0
+            let to = 112 - r.below(112 / 4)
+            let p = RefPath { seed: r.long(), x: px, y: py, z: pz, wide, turn, tilt, from: 0, to, tall: 3.0 }
+            let q = bloodseed.java_random.Random.new(p.seed)
+            for y in 0..256u64 {
+                if y == 0 || q.below(3) == 0 {
+                    let _ = q.float()
+                    let _ = q.float()
+                }
+            }
+            let from = out.steps.len()
+            let (bend, lift): (f32, f32) = (0.0, 0.0)
+            for k in 0..to.to_u64() {
+                let step = k.to_i32()
+                let w = 1.5 + (c.sin(step.to_f32() * 3.1415927 / to.to_f32()) * p.wide).to_f64()
+                let h = w * p.tall
+                w *= q.float().to_f64() * 0.25 + 0.75
+                h *= q.float().to_f64() * 0.25 + 0.75
+                let flat = c.cos(p.tilt)
+                p.x += (c.cos(p.turn) * flat).to_f64()
+                p.y += c.sin(p.tilt).to_f64()
+                p.z += (c.sin(p.turn) * flat).to_f64()
+                p.tilt *= 0.7
+                p.tilt += lift * 0.05
+                p.turn += bend * 0.05
+                lift *= 0.8
+                bend *= 0.5
+                lift += ref_swing(mut q) * 2.0
+                bend += ref_swing(mut q) * 4.0
+                if q.below(4) == 0 { continue }
+                out.steps.push(Step { x: p.x, y: p.y, z: p.z, width: w, height: h, step })
+            }
+            out.tunnels.push(Tunnel { kind: .Ravine, seed: p.seed, from, len: out.steps.len() - from, parent: std.u64.MAX, room: false })
+        }
+    }
+}
+
+test "paths match reference walk bit-for-bit and allocate nothing on reuse" {
+    let fast_out = Paths.new()
+    let ref_out = Paths.new()
+    let rng: u64 = 0xabcdef0123456789
+    let total_tunnels: u64 = 0
+    for w in 0..8u64 {
+        let seed = mix64(mut rng)
+        let fast = Caves.new(seed)
+        let plain = RefCaves.new(seed)
+        for k in 0..120u64 {
+            let cx = (mix64(mut rng) % 4000).to_i64() - 2000
+            let cz = (mix64(mut rng) % 4000).to_i64() - 2000
+            let sea = (k & 2) != 0
+            let flooded = sea && (k & 4) != 0
+            fast.paths(cx, cz, sea, flooded, mut fast_out)
+            ref_paths_chunk(plain, cx, cz, sea, flooded, mut ref_out)
+            std.test.assert_eq("tunnels len", fast_out.tunnels.len(), ref_out.tunnels.len())
+            std.test.assert_eq("steps len", fast_out.steps.len(), ref_out.steps.len())
+            for i in 0..fast_out.tunnels.len() {
+                let (a, b) = (fast_out.tunnels[i], ref_out.tunnels[i])
+                assert a.kind == b.kind && a.seed == b.seed && a.from == b.from && a.len == b.len && a.parent == b.parent && a.room == b.room
+            }
+            for i in 0..fast_out.steps.len() {
+                let (a, b) = (fast_out.steps[i], ref_out.steps[i])
+                std.test.assert_eq("x", a.x.to_bits(), b.x.to_bits())
+                std.test.assert_eq("y", a.y.to_bits(), b.y.to_bits())
+                std.test.assert_eq("z", a.z.to_bits(), b.z.to_bits())
+                std.test.assert_eq("w", a.width.to_bits(), b.width.to_bits())
+                std.test.assert_eq("h", a.height.to_bits(), b.height.to_bits())
+                std.test.assert_eq("step", a.step, b.step)
+            }
+            total_tunnels += fast_out.tunnels.len()
+        }
+    }
+    assert total_tunnels > 200
+    // Verify zero allocations on reuse after warm-up.
+    let c = Caves.new(999)
+    let buf = Paths.new()
+    for k in 0..400i64 { c.paths(k, k * 3, false, false, mut buf) }
+    let before = std.perf.heap_allocs()
+    for k in 0..400i64 { c.paths(k, k * 3, false, false, mut buf) }
+    std.test.assert_eq("heap allocs on reused Paths", std.perf.heap_allocs(), before)
+}

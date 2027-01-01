@@ -1,0 +1,13 @@
+/// Lakes, springs, icebergs, rocks, dungeons, fossils, wells, and snow on top.
+namespace bloodseed.rocks
+
+pub fn lake(state: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+pub fn spring(state: u16, mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> bool { false }
+pub fn iceberg(state: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+pub fn forest_rock(state: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+pub fn monster_room(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+pub fn fossil(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+pub fn desert_well(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> bool { false }
+pub fn ice_spike(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+pub fn blue_ice(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+pub fn freeze_top(mut s: bloodseed.scene.Scene) -> bool { false }

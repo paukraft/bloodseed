@@ -5,6 +5,16 @@ const A: u64 = 0x5deece66d
 const C: u64 = 11
 const MASK: u64 = (1 << 48) - 1
 
+/// `ceil(2^64 / n)` for `n` in `2..=256`, used by `Random.below` to avoid hardware division.
+const RECIP: [u64; 257] = recips()
+
+@overflow(wrap)
+fn recips() -> [u64; 257] {
+    let t: [u64; 257] = [0; 257]
+    for n in 2u64..=256 { t[n] = (std.u64.MAX / n) + 1 }
+    t
+}
+
 @derive(Copy)
 pub struct Random { pub state: u64 }
 
@@ -20,17 +30,43 @@ pub fn Random.next(mut r: Random, bits: u64) -> i32 {
 @inline(always)
 pub fn Random.int(mut r: Random) -> i32 { r.next(32) }
 
+/// Slow rejection loop for `Random.below`, taking state by value so callers keep `state` in a register.
+@cold @overflow(wrap)
+fn below_slow(state: u64, n: i32) -> (u64, i32) {
+    let s = state
+    let nu = n.to_u32()
+    loop {
+        s = (s * A + C) & MASK
+        let bits = (s >> 17).to_u32()
+        let v = bits % nu
+        if (bits - v).to_i32() + (n - 1) >= 0 { return (s, v.to_i32()) }
+    }
+}
+
 /// A number from 0 to `n - 1`.
 @inline(always) @overflow(wrap)
 pub fn Random.below(mut r: Random, n: i32) -> i32 {
     let bits = r.next(31)
     if n & (n - 1) == 0 { return ((n.to_i64() * bits.to_i64()) >> 31).to_i32() }
-    let v = bits % n
-    while bits - v + (n - 1) < 0 {
-        bits = r.next(31)
-        v = bits % n
+    let nu = n.to_u32()
+    if nu <= 256 {
+        let b = bits.to_u64()
+        let base = std.u64.mul_hi(b, RECIP[nu.to_u64()]).to_u32() * nu
+        let v = bits.to_u32() - base
+        if base > 0x8000_0000u32 - nu {
+            let (s, out) = below_slow(r.state, n)
+            r.state = s
+            return out
+        }
+        return v.to_i32()
     }
-    v
+    let v = bits.to_u32() % nu
+    if (bits.to_u32() - v).to_i32() + (n - 1) < 0 {
+        let (s, out) = below_slow(r.state, n)
+        r.state = s
+        return out
+    }
+    v.to_i32()
 }
 
 @inline(always) @overflow(wrap)

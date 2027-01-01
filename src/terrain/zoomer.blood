@@ -1,6 +1,18 @@
 /// The biome of every single block column in 1.16 and 1.17: the map in cells of 4 blocks with frayed borders.
 namespace bloodseed.zoomer
 
+const A: u64 = bloodseed.rng.A
+const B: u64 = bloodseed.rng.B
+const A_INV: u64 = inverse(A)
+
+/// `n * inverse(n) == 1` modulo 2^64, for odd `n`.
+@overflow(wrap)
+fn inverse(n: u64) -> u64 {
+    let r = n
+    for _ in 0..5u64 { r = r * (2 - n * r) }
+    r
+}
+
 /// Salts the borders. The game hides the seed behind a hash here.
 pub fn hidden(seed: u64) -> u64 {
     let (bytes, out): ([u8; 8], [u8; 32]) = ([0; 8], [0; 32])
@@ -12,33 +24,350 @@ pub fn hidden(seed: u64) -> u64 {
 }
 
 @inline(always)
-fn fiddle(s: u64) -> f64 { (((s.to_i64() >> 24) & 1023).to_f64() / 1024.0 - 0.5) * 0.9 }
+fn fiddle_idx(idx: u64) -> f64 { (idx.to_f64() * 0.0009765625 - 0.5) * 0.9 }
 
-/// How far a corner seems to be.
-@overflow(wrap)
-fn distance(salt: u64, x: i64, y: i64, z: i64, dx: f64, dy: f64, dz: f64) -> f64 {
-    let (a, b, c) = (x.to_u64(), y.to_u64(), z.to_u64())
-    let s = bloodseed.rng.step(bloodseed.rng.step(bloodseed.rng.step(salt, a), b), c)
-    s = bloodseed.rng.step(bloodseed.rng.step(bloodseed.rng.step(s, a), b), c)
-    let fx = dx + fiddle(s)
-    s = bloodseed.rng.step(s, salt)
-    let fy = dy + fiddle(s)
-    s = bloodseed.rng.step(s, salt)
-    let fz = dz + fiddle(s)
-    fz * fz + fy * fy + fx * fx
+@inline(always) @overflow(wrap)
+fn step_t(t: u64, tsalt: u64) -> u64 { t * (t + B) + tsalt }
+
+@inline(always) @overflow(wrap)
+fn step_tv(t: simd<u64, 8>, tsalt: simd<u64, 8>) -> simd<u64, 8> {
+    t * (t + std.simd.u64x8.splat(B)) + tsalt
 }
 
 /// The cell of 4 blocks whose biome the column at block (`x`, `z`) has.
+@overflow(wrap)
 pub fn cell(salt: u64, x: i64, z: i64) -> (i64, i64) {
     let (bx, bz) = (x - 2, z - 2)
     let (cx, cz) = (bx >> 2, bz >> 2)
-    let (dx, dz) = ((bx & 3).to_f64() / 4.0, (bz & 3).to_f64() / 4.0)
+    let (dx, dz) = ((bx & 3).to_f64() * 0.25, (bz & 3).to_f64() * 0.25)
+    let tsalt = A * salt
+    let ta0 = A * cx.to_u64()
+    let ta1 = A * (cx + 1).to_u64()
+    let tb0 = A * (-1i64).to_u64()
+    let tb1: u64 = 0
+    let tc0 = A * cz.to_u64()
+    let tc1 = A * (cz + 1).to_u64()
+    let t1_0 = step_t(tsalt, ta0)
+    let t1_1 = step_t(tsalt, ta1)
+    let t2_00 = step_t(t1_0, tb0)
+    let t2_01 = step_t(t1_0, tb1)
+    let t2_10 = step_t(t1_1, tb0)
+    let t2_11 = step_t(t1_1, tb1)
+    let t = std.simd.u64x8.from_array([t2_00, t2_00, t2_01, t2_01, t2_10, t2_10, t2_11, t2_11])
+    let ta = std.simd.u64x8.from_array([ta0, ta0, ta0, ta0, ta1, ta1, ta1, ta1])
+    let tb = std.simd.u64x8.from_array([tb0, tb0, tb1, tb1, tb0, tb0, tb1, tb1])
+    let tc = std.simd.u64x8.from_array([tc0, tc1, tc0, tc1, tc0, tc1, tc0, tc1])
+    let v_salt = std.simd.u64x8.splat(tsalt)
+    let v_inv = std.simd.u64x8.splat(A_INV)
+    let v_sh = std.simd.u64x8.splat(24)
+    let v_mask = std.simd.u64x8.splat(1023)
+    t = step_tv(t, tc)
+    t = step_tv(t, ta)
+    t = step_tv(t, tb)
+    t = step_tv(t, tc)
+    let ix = ((t * v_inv) >> v_sh) & v_mask
+    t = step_tv(t, v_salt)
+    let iy = ((t * v_inv) >> v_sh) & v_mask
+    t = step_tv(t, v_salt)
+    let iz = ((t * v_inv) >> v_sh) & v_mask
+    let (ax, ay, az) = (ix.to_array(), iy.to_array(), iz.to_array())
     let (best, least): (u64, f64) = (0, std.f64.INFINITY)
     for k in 0..8u64 {
-        let (i, j, l) = ((k >> 2).to_i64(), (k >> 1 & 1).to_i64(), (k & 1).to_i64())
-        // The game asks for the bottom of the world, which lies in the middle between two cells.
-        let d = distance(salt, cx + i, j - 1, cz + l, dx - i.to_f64(), 0.5 - j.to_f64(), dz - l.to_f64())
+        let fx = (dx - (k >> 2).to_f64()) + fiddle_idx(ax[k])
+        let fy = (0.5 - ((k >> 1) & 1).to_f64()) + fiddle_idx(ay[k])
+        let fz = (dz - (k & 1).to_f64()) + fiddle_idx(az[k])
+        let d = (fz * fz + fy * fy) + fx * fx
         if d < least { least = d; best = k }
     }
     (cx + (best >> 2).to_i64(), cz + (best & 1).to_i64())
+}
+
+const I_START: [u64; 5] = [0, 2, 6, 10, 14]
+const I_LEN: [u64; 5] = [2, 4, 4, 4, 2]
+
+/// Evaluates one 4-column group (`i` = `i0..i0+4`, `j` = `j0..j0+jlen`) using 4-lane f64 SIMD.
+@inline(always) @overflow(wrap)
+fn eval_group4(
+    i0: u64, j0: u64, jlen: u64,
+    c00: u64, c01: u64, c10: u64, c11: u64,
+    b00: u32, b01: u32, b10: u32, b11: u32,
+    ox: [f64; 72], fy2: [f64; 72], oz: [f64; 72],
+    mut biomes: [u8]
+) {
+    let dx0 = std.simd.f64x4.from_array([0.0, 0.25, 0.5, 0.75])
+    let dx1 = std.simd.f64x4.from_array([-1.0, -0.75, -0.5, -0.25])
+    let fx = dx0 + std.simd.f64x4.splat(ox[c00]); let fx2_0 = fx * fx
+    fx = dx0 + std.simd.f64x4.splat(ox[c01]); let fx2_1 = fx * fx
+    fx = dx0 + std.simd.f64x4.splat(ox[c00 + 1]); let fx2_2 = fx * fx
+    fx = dx0 + std.simd.f64x4.splat(ox[c01 + 1]); let fx2_3 = fx * fx
+    fx = dx1 + std.simd.f64x4.splat(ox[c10]); let fx2_4 = fx * fx
+    fx = dx1 + std.simd.f64x4.splat(ox[c11]); let fx2_5 = fx * fx
+    fx = dx1 + std.simd.f64x4.splat(ox[c10 + 1]); let fx2_6 = fx * fx
+    fx = dx1 + std.simd.f64x4.splat(ox[c11 + 1]); let fx2_7 = fx * fx
+    let (v00, v01, v10, v11) = (
+        std.simd.u32x4.splat(b00), std.simd.u32x4.splat(b01),
+        std.simd.u32x4.splat(b10), std.simd.u32x4.splat(b11)
+    )
+    for dj in 0..jlen {
+        let j = j0 + dj
+        let dz0 = ((j + 2) & 3).to_f64() * 0.25
+        let dz1 = dz0 - 1.0
+        let fz = dz0 + oz[c00]
+        let least = std.simd.f64x4.splat(fz * fz + fy2[c00]) + fx2_0
+        let best = v00
+        fz = dz1 + oz[c01]
+        let d = std.simd.f64x4.splat(fz * fz + fy2[c01]) + fx2_1
+        let m = d < least
+        least = std.simd.f64x4.select(m, d, least); best = std.simd.u32x4.select(m, v01, best)
+        fz = dz0 + oz[c00 + 1]
+        d = std.simd.f64x4.splat(fz * fz + fy2[c00 + 1]) + fx2_2
+        m = d < least
+        least = std.simd.f64x4.select(m, d, least); best = std.simd.u32x4.select(m, v00, best)
+        fz = dz1 + oz[c01 + 1]
+        d = std.simd.f64x4.splat(fz * fz + fy2[c01 + 1]) + fx2_3
+        m = d < least
+        least = std.simd.f64x4.select(m, d, least); best = std.simd.u32x4.select(m, v01, best)
+        fz = dz0 + oz[c10]
+        d = std.simd.f64x4.splat(fz * fz + fy2[c10]) + fx2_4
+        m = d < least
+        least = std.simd.f64x4.select(m, d, least); best = std.simd.u32x4.select(m, v10, best)
+        fz = dz1 + oz[c11]
+        d = std.simd.f64x4.splat(fz * fz + fy2[c11]) + fx2_5
+        m = d < least
+        least = std.simd.f64x4.select(m, d, least); best = std.simd.u32x4.select(m, v11, best)
+        fz = dz0 + oz[c10 + 1]
+        d = std.simd.f64x4.splat(fz * fz + fy2[c10 + 1]) + fx2_6
+        m = d < least
+        least = std.simd.f64x4.select(m, d, least); best = std.simd.u32x4.select(m, v10, best)
+        fz = dz1 + oz[c11 + 1]
+        d = std.simd.f64x4.splat(fz * fz + fy2[c11 + 1]) + fx2_7
+        m = d < least
+        best = std.simd.u32x4.select(m, v11, best)
+        let res = best.to_array()
+        let base = j << 4 | i0
+        biomes[base] = res[0].to_u8()
+        biomes[base + 1] = res[1].to_u8()
+        biomes[base + 2] = res[2].to_u8()
+        biomes[base + 3] = res[3].to_u8()
+    }
+}
+
+/// Evaluates one 2-column edge group (`i0` is 0 or 14) using 2-lane f64 SIMD.
+@inline(always) @overflow(wrap)
+fn eval_group2(
+    i0: u64, dx_a: f64, dx_b: f64, j0: u64, jlen: u64,
+    c00: u64, c01: u64, c10: u64, c11: u64,
+    b00: u64, b01: u64, b10: u64, b11: u64,
+    ox: [f64; 72], fy2: [f64; 72], oz: [f64; 72],
+    mut biomes: [u8]
+) {
+    let dx0 = std.simd.f64x2.from_array([dx_a, dx_b])
+    let dx1 = std.simd.f64x2.from_array([dx_a - 1.0, dx_b - 1.0])
+    let fx = dx0 + std.simd.f64x2.splat(ox[c00]); let fx2_0 = fx * fx
+    fx = dx0 + std.simd.f64x2.splat(ox[c01]); let fx2_1 = fx * fx
+    fx = dx0 + std.simd.f64x2.splat(ox[c00 + 1]); let fx2_2 = fx * fx
+    fx = dx0 + std.simd.f64x2.splat(ox[c01 + 1]); let fx2_3 = fx * fx
+    fx = dx1 + std.simd.f64x2.splat(ox[c10]); let fx2_4 = fx * fx
+    fx = dx1 + std.simd.f64x2.splat(ox[c11]); let fx2_5 = fx * fx
+    fx = dx1 + std.simd.f64x2.splat(ox[c10 + 1]); let fx2_6 = fx * fx
+    fx = dx1 + std.simd.f64x2.splat(ox[c11 + 1]); let fx2_7 = fx * fx
+    let (v00, v01, v10, v11) = (
+        std.simd.u64x2.splat(b00), std.simd.u64x2.splat(b01),
+        std.simd.u64x2.splat(b10), std.simd.u64x2.splat(b11)
+    )
+    for dj in 0..jlen {
+        let j = j0 + dj
+        let dz0 = ((j + 2) & 3).to_f64() * 0.25
+        let dz1 = dz0 - 1.0
+        let fz = dz0 + oz[c00]
+        let least = std.simd.f64x2.splat(fz * fz + fy2[c00]) + fx2_0
+        let best = v00
+        fz = dz1 + oz[c01]
+        let d = std.simd.f64x2.splat(fz * fz + fy2[c01]) + fx2_1
+        let m = d < least
+        least = std.simd.f64x2.select(m, d, least); best = std.simd.u64x2.select(m, v01, best)
+        fz = dz0 + oz[c00 + 1]
+        d = std.simd.f64x2.splat(fz * fz + fy2[c00 + 1]) + fx2_2
+        m = d < least
+        least = std.simd.f64x2.select(m, d, least); best = std.simd.u64x2.select(m, v00, best)
+        fz = dz1 + oz[c01 + 1]
+        d = std.simd.f64x2.splat(fz * fz + fy2[c01 + 1]) + fx2_3
+        m = d < least
+        least = std.simd.f64x2.select(m, d, least); best = std.simd.u64x2.select(m, v01, best)
+        fz = dz0 + oz[c10]
+        d = std.simd.f64x2.splat(fz * fz + fy2[c10]) + fx2_4
+        m = d < least
+        least = std.simd.f64x2.select(m, d, least); best = std.simd.u64x2.select(m, v10, best)
+        fz = dz1 + oz[c11]
+        d = std.simd.f64x2.splat(fz * fz + fy2[c11]) + fx2_5
+        m = d < least
+        least = std.simd.f64x2.select(m, d, least); best = std.simd.u64x2.select(m, v11, best)
+        fz = dz0 + oz[c10 + 1]
+        d = std.simd.f64x2.splat(fz * fz + fy2[c10 + 1]) + fx2_6
+        m = d < least
+        least = std.simd.f64x2.select(m, d, least); best = std.simd.u64x2.select(m, v10, best)
+        fz = dz1 + oz[c11 + 1]
+        d = std.simd.f64x2.splat(fz * fz + fy2[c11 + 1]) + fx2_7
+        m = d < least
+        best = std.simd.u64x2.select(m, v11, best)
+        let res = best.to_array()
+        let base = j << 4 | i0
+        biomes[base] = res[0].to_u8()
+        biomes[base + 1] = res[1].to_u8()
+    }
+}
+
+/// Fills the 256 block-column biomes of chunk (`cx`, `cz`) from the surrounding 1:4 biome `grid`
+/// (starting at `(cx * 4 - 2, cz * 4 - 2)`). Returns `true` if the whole chunk has one biome.
+@overflow(wrap)
+pub fn chunk(salt: u64, cx: i64, cz: i64, grid: bloodseed.gen.Grid, mut biomes: [u8]) -> bool requires biomes.len() >= 256 {
+    let gw = grid.w
+    let cells = grid.cells
+    let b0_16 = cells[gw + 1]
+    let diff: u16 = 0
+    for r in 0..6u64 {
+        let row = (r + 1) * gw + 1
+        diff |= (cells[row] ^ b0_16) | (cells[row + 1] ^ b0_16) | (cells[row + 2] ^ b0_16)
+            | (cells[row + 3] ^ b0_16) | (cells[row + 4] ^ b0_16) | (cells[row + 5] ^ b0_16)
+    }
+    if diff == 0 {
+        let v = std.simd.u8x64.splat(b0_16.to_u8())
+        v.store_slice(mut biomes, 0)
+        v.store_slice(mut biomes, 64)
+        v.store_slice(mut biomes, 128)
+        v.store_slice(mut biomes, 192)
+        return true
+    }
+    chunk_border(salt, cx, cz, cells, gw, mut biomes)
+    false
+}
+
+/// Border path when the 6 x 6 biome cells around the chunk are not all equal.
+@inline(never) @overflow(wrap)
+fn chunk_border(salt: u64, cx: i64, cz: i64, cells: [u16], gw: u64, mut biomes: [u8]) requires biomes.len() >= 256 {
+    let sub: [u8; 36] = [0; 36]
+    for r in 0..6u64 {
+        let row = (r + 1) * gw + 1
+        let dst = r * 6
+        for c in 0..6u64 { sub[dst + c] = cells[row + c].to_u8() }
+    }
+    // Fill uniform 4 x 4 groups directly and record which groups and corners need distances.
+    let mixed_groups: u32 = 0
+    let need_corners: u64 = 0
+    for gj in 0..5u64 {
+        let j0 = I_START[gj]
+        let jlen = I_LEN[gj]
+        let r0 = gj * 6
+        let r1 = r0 + 6
+        for gi in 0..5u64 {
+            let b00 = sub[r0 + gi]
+            let b10 = sub[r0 + gi + 1]
+            let b01 = sub[r1 + gi]
+            let b11 = sub[r1 + gi + 1]
+            if b00 == b10 && b00 == b01 && b00 == b11 {
+                let i0 = I_START[gi]
+                let ilen = I_LEN[gi]
+                for dj in 0..jlen {
+                    let base = (j0 + dj) << 4 | i0
+                    for di in 0..ilen { biomes[base + di] = b00 }
+                }
+            } else {
+                mixed_groups |= 1u32 << (gj * 5 + gi).to_u32()
+                let c0 = r0 + gi
+                need_corners |= (3u64 << c0) | (3u64 << (c0 + 6))
+            }
+        }
+    }
+    // Precompute the first two RNG steps per x column (6 columns x 2 y levels).
+    let tsalt = A * salt
+    let tb0 = A * (-1i64).to_u64()
+    let x0 = cx * 4 - 1
+    let z0 = cz * 4 - 1
+    let ta_x: [u64; 6] = [0; 6]
+    let t2_lo: [u64; 6] = [0; 6]
+    let t2_hi: [u64; 6] = [0; 6]
+    let tc_z: [u64; 6] = [0; 6]
+    for k in 0..6u64 {
+        let ta = A * (x0 + k.to_i64()).to_u64()
+        ta_x[k] = ta
+        let t1 = step_t(tsalt, ta)
+        t2_lo[k] = step_t(t1, tb0)
+        t2_hi[k] = step_t(t1, 0)
+        tc_z[k] = A * (z0 + k.to_i64()).to_u64()
+    }
+    // Collect needed (rx, rz) corners and compute fiddled offsets 4 pairs (8 corners) at a time.
+    let list: [u8; 36] = [0; 36]
+    let count: u64 = 0
+    let mask = need_corners
+    while mask != 0 {
+        let bit = mask.trailing_zeros()
+        list[count] = bit.to_u8()
+        count += 1
+        mask &= mask - 1
+    }
+    let ox: [f64; 72] = [0.0; 72]
+    let fy2: [f64; 72] = [0.0; 72]
+    let oz: [f64; 72] = [0.0; 72]
+    let v_salt = std.simd.u64x8.splat(tsalt)
+    let v_tb = std.simd.u64x8.from_array([tb0, 0, tb0, 0, tb0, 0, tb0, 0])
+    let v_inv = std.simd.u64x8.splat(A_INV)
+    let v_sh = std.simd.u64x8.splat(24)
+    let v_mask = std.simd.u64x8.splat(1023)
+    let p: u64 = 0
+    while p < count {
+        let n0 = list[p].to_u64()
+        let n1 = if p + 1 < count { list[p + 1].to_u64() } else { n0 }
+        let n2 = if p + 2 < count { list[p + 2].to_u64() } else { n0 }
+        let n3 = if p + 3 < count { list[p + 3].to_u64() } else { n0 }
+        let (rz0, rx0) = (n0 / 6, n0 % 6)
+        let (rz1, rx1) = (n1 / 6, n1 % 6)
+        let (rz2, rx2) = (n2 / 6, n2 % 6)
+        let (rz3, rx3) = (n3 / 6, n3 % 6)
+        let t = std.simd.u64x8.from_array([t2_lo[rx0], t2_hi[rx0], t2_lo[rx1], t2_hi[rx1], t2_lo[rx2], t2_hi[rx2], t2_lo[rx3], t2_hi[rx3]])
+        let ta = std.simd.u64x8.from_array([ta_x[rx0], ta_x[rx0], ta_x[rx1], ta_x[rx1], ta_x[rx2], ta_x[rx2], ta_x[rx3], ta_x[rx3]])
+        let tc = std.simd.u64x8.from_array([tc_z[rz0], tc_z[rz0], tc_z[rz1], tc_z[rz1], tc_z[rz2], tc_z[rz2], tc_z[rz3], tc_z[rz3]])
+        t = step_tv(t, tc)
+        t = step_tv(t, ta)
+        t = step_tv(t, v_tb)
+        t = step_tv(t, tc)
+        let ax = (((t * v_inv) >> v_sh) & v_mask).to_array()
+        t = step_tv(t, v_salt)
+        let ay = (((t * v_inv) >> v_sh) & v_mask).to_array()
+        t = step_tv(t, v_salt)
+        let az = (((t * v_inv) >> v_sh) & v_mask).to_array()
+        let ids: [u64; 4] = [n0, n1, n2, n3]
+        let take = std.num.min(4u64, count - p)
+        for q in 0..take {
+            let dst = ids[q] * 2
+            let lane = q * 2
+            ox[dst] = fiddle_idx(ax[lane])
+            let fy_lo = 0.5 + fiddle_idx(ay[lane])
+            fy2[dst] = fy_lo * fy_lo
+            oz[dst] = fiddle_idx(az[lane])
+            ox[dst + 1] = fiddle_idx(ax[lane + 1])
+            let fy_hi = -0.5 + fiddle_idx(ay[lane + 1])
+            fy2[dst + 1] = fy_hi * fy_hi
+            oz[dst + 1] = fiddle_idx(az[lane + 1])
+        }
+        p += 4
+    }
+    // Evaluate every mixed group.
+    let gm = mixed_groups
+    while gm != 0 {
+        let g = gm.trailing_zeros().to_u64()
+        gm &= gm - 1
+        let (gj, gi) = (g / 5, g % 5)
+        let r0 = gj * 6 + gi
+        let r1 = r0 + 6
+        let (c00, c10, c01, c11) = (r0 * 2, (r0 + 1) * 2, r1 * 2, (r1 + 1) * 2)
+        let (b00, b10, b01, b11) = (sub[r0], sub[r0 + 1], sub[r1], sub[r1 + 1])
+        let (j0, jlen) = (I_START[gj], I_LEN[gj])
+        if gi == 0 {
+            eval_group2(0, 0.5, 0.75, j0, jlen, c00, c01, c10, c11, b00.to_u64(), b01.to_u64(), b10.to_u64(), b11.to_u64(), ox, fy2, oz, mut biomes)
+        } else if gi == 4 {
+            eval_group2(14, 0.0, 0.25, j0, jlen, c00, c01, c10, c11, b00.to_u64(), b01.to_u64(), b10.to_u64(), b11.to_u64(), ox, fy2, oz, mut biomes)
+        } else {
+            eval_group4(I_START[gi], j0, jlen, c00, c01, c10, c11, b00.to_u32(), b01.to_u32(), b10.to_u32(), b11.to_u32(), ox, fy2, oz, mut biomes)
+        }
+    }
 }

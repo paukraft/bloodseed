@@ -1,0 +1,164 @@
+/// The ground of 3 x 3 chunks while trees, ores and all else are placed in the middle one. Nothing that starts there
+/// reaches further.
+namespace bloodseed.scene
+
+/// Blocks on each side, and how many of them lie before the corner of the middle chunk.
+pub const SIDE: i64 = 48
+pub const BEFORE: i64 = 16
+
+/// Which blocks a height counts.
+@derive(Copy, Eq)
+pub enum Height {
+    /// All that is not air.
+    Surface
+    /// All that stops a walker: the ground below water.
+    Floor
+    /// The same and water.
+    Blocking
+    /// The same without leaves.
+    BlockingNoLeaves
+    /// `Surface` and `Floor` as they were before anything was placed. Some features look at these old heights.
+    OldSurface
+    OldFloor
+}
+
+pub struct Scene {
+    /// The chunk in the middle.
+    pub cx: i64
+    pub cz: i64
+    pub seed: u64
+    /// Block states, layer by layer from the bottom, each row by row from north to south.
+    pub blocks: Vec<u16>
+    /// For each kind of height, the first free layer above it, row by row.
+    heights: Vec<[u16; 2304]>
+    /// The biome that decides what is placed.
+    centre: u8
+    /// The biome of every column, row by row.
+    pub biomes: [u8; 2304]
+    /// Where caves were cut below the sea in the middle chunk, a bit for each block: see `bloodseed.caves`.
+    pub flooded: [u64; 1024]
+    /// Every place that was changed, as an index into `blocks`, with the block that was there before. The same place can come
+    /// more than once.
+    pub changes: Vec<(u32, u16)>
+}
+
+pub fn Scene.new() -> Scene {
+    Scene { cx: 0, cz: 0, seed: 0, blocks: Vec.filled(589824, 0), heights: Vec.filled(6, [0; 2304]), centre: 0, biomes: [0; 2304], flooded: [0; 1024], changes: [] }
+}
+
+/// Where a block is in `blocks`. `x` and `z` count from the corner of the middle chunk.
+@inline(always)
+pub fn at(x: i64, y: i64, z: i64) -> u64 { ((y * SIDE + z + BEFORE) * SIDE + x + BEFORE).to_u64() }
+
+@inline(always)
+pub fn inside(x: i64, y: i64, z: i64) -> bool { x >= -BEFORE && z >= -BEFORE && x < SIDE - BEFORE && z < SIDE - BEFORE && y >= 0 && y < 256 }
+
+/// The block at a place. Above and below the world is air.
+@inline(always)
+pub fn Scene.get(s: Scene, x: i64, y: i64, z: i64) -> u16 { if y < 0 || y > 255 { AIR } else { s.blocks[at(x, y, z)] } }
+
+pub const AIR: u16 = bloodseed.states.of("air")
+
+/// What the game knows about the block at a place, see `bloodseed.states`.
+@inline(always)
+pub fn Scene.is(s: Scene, x: i64, y: i64, z: i64, bits: u32) -> bool { bloodseed.states.is(s.get(x, y, z), bits) }
+
+/// Whether a state counts for a height.
+@inline(always)
+fn counts(h: Height, state: u16) -> bool {
+    match h {
+        .Surface | .OldSurface => !bloodseed.states.is(state, bloodseed.states.AIR)
+        .Floor | .OldFloor => bloodseed.states.is(state, bloodseed.states.BLOCKS_MOTION)
+        .Blocking => bloodseed.states.is(state, bloodseed.states.BLOCKS_MOTION | bloodseed.states.WET | bloodseed.states.LAVA)
+        .BlockingNoLeaves => bloodseed.states.is(state, bloodseed.states.BLOCKS_MOTION | bloodseed.states.WET | bloodseed.states.LAVA) && !bloodseed.states.is(state, bloodseed.states.LEAVES)
+    }
+}
+
+@inline(always)
+fn Height.number(h: Height) -> u64 { match h { .Surface => 0, .Floor => 1, .Blocking => 2, .BlockingNoLeaves => 3, .OldSurface => 4, .OldFloor => 5 } }
+
+const LIVE: [Height; 4] = [.Surface, .Floor, .Blocking, .BlockingNoLeaves]
+
+/// Puts a block. Like the game it does nothing above or below the world.
+pub fn Scene.set(mut s: Scene, x: i64, y: i64, z: i64, state: u16) {
+    if y < 0 || y > 255 { return }
+    let i = at(x, y, z)
+    let old = s.blocks[i]
+    if old == state { return }
+    s.changes.push((i.to_u32(), old))
+    s.blocks[i] = state
+    let col = ((z + BEFORE) * SIDE + x + BEFORE).to_u64()
+    for k in 0..4u64 {
+        let top = s.heights[k][col].to_i64()
+        if y < top - 1 { continue }
+        if counts(LIVE[k], state) { if y >= top { s.heights[k][col] = (y + 1).to_u16() } } else if y == top - 1 {
+            let n = y
+            while n > 0 && !counts(LIVE[k], s.blocks[at(x, n - 1, z)]) { n -= 1 }
+            s.heights[k][col] = n.to_u16()
+        }
+    }
+}
+
+/// The first free layer above the ground.
+@inline(always)
+pub fn Scene.height(s: Scene, h: Height, x: i64, z: i64) -> i64 { s.heights[h.number()][((z + BEFORE) * SIDE + x + BEFORE).to_u64()].to_i64() }
+
+/// Takes back every change, for the next feature on the same ground.
+pub fn Scene.undo(mut s: Scene) {
+    for k in 0..s.changes.len() {
+        let (i, old) = s.changes[s.changes.len() - 1 - k]
+        s.blocks[i.to_u64()] = old
+    }
+    s.changes.clear()
+    s.measure()
+}
+
+/// Finds all heights that are not old.
+fn Scene.measure(mut s: Scene) {
+    for k in 0..4u64 { for col in 0..2304u64 {
+        let y: u64 = 256
+        while y > 0 && !counts(LIVE[k], s.blocks[(y - 1) * 2304 + col]) { y -= 1 }
+        s.heights[k][col] = y.to_u16()
+    } }
+}
+
+/// The states of the blocks that the ground is made of, by their numbers in `bloodseed.blocks`.
+pub const GROUND: [u16; 28] = [
+    bloodseed.states.of("air"), bloodseed.states.of("cave_air"), bloodseed.states.of("water[level=0]"), bloodseed.states.of("lava[level=0]"), bloodseed.states.of("stone")
+    bloodseed.states.of("bedrock"), bloodseed.states.of("grass_block[snowy=false]"), bloodseed.states.of("dirt"), bloodseed.states.of("coarse_dirt")
+    bloodseed.states.of("podzol[snowy=false]"), bloodseed.states.of("mycelium[snowy=false]"), bloodseed.states.of("gravel"), bloodseed.states.of("sand")
+    bloodseed.states.of("sandstone"), bloodseed.states.of("red_sand"), bloodseed.states.of("red_sandstone"), bloodseed.states.of("snow_block"), bloodseed.states.of("ice")
+    bloodseed.states.of("packed_ice"), bloodseed.states.of("magma_block"), bloodseed.states.of("obsidian"), bloodseed.states.of("terracotta")
+    bloodseed.states.of("white_terracotta"), bloodseed.states.of("orange_terracotta"), bloodseed.states.of("yellow_terracotta"), bloodseed.states.of("brown_terracotta")
+    bloodseed.states.of("red_terracotta"), bloodseed.states.of("light_gray_terracotta")
+]
+
+/// Makes the finished ground around chunk (`x`, `z`).
+pub fn Scene.prepare(mut s: Scene, mut w: bloodseed.terrain.World, x: i64, z: i64, mut c: bloodseed.chunk.Chunk) {
+    s.cx = x
+    s.cz = z
+    s.seed = w.seed()
+    s.changes.clear()
+    for j in 0..3i64 { for i in 0..3i64 {
+        w.fill(x - 1 + i, z - 1 + j, .Flooded, mut c)
+        if i == 1 && j == 1 {
+            s.flooded = w.flooded_places()
+            s.centre = w.chunk_biome()
+        }
+        let biomes = w.column_biomes()
+        for k in 0..16i64 {
+            let col = ((j * 16 + k) * SIDE + i * 16).to_u64()
+            for n in 0..16u64 { s.biomes[col + n] = biomes[(k * 16).to_u64() + n] }
+            for y in 0..256u64 {
+                let (to, from) = (y * 2304 + col, y << 8 | (k * 16).to_u64())
+                for n in 0..16u64 { s.blocks[to + n] = GROUND[c.blocks[from + n].to_u64()] }
+            }
+        }
+    } }
+    s.measure()
+    s.heights[4] = s.heights[0]
+    s.heights[5] = s.heights[1]
+}
+
+/// The biome that decides what is placed in the middle chunk.
+pub fn Scene.chunk_biome(s: Scene) -> u8 { s.centre }

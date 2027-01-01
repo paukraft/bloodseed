@@ -11,6 +11,7 @@ import java.util.*;
  *   Terrain golden JAR MAP OUT           write the golden file
  *   Terrain dump   JAR MAP SEED CX CZ STAGE    print all blocks of a chunk, for finding a wrong one
  *   Terrain biomes JAR MAP               print what each biome says about the ground
+ *   Terrain features JAR MAP              print every feature of every biome as JSON, in the order of the game
  *   Terrain bench  JAR MAP [CHUNKS]      nanoseconds for a chunk up to each stage, one thread, best of the rounds after the warm up
  *
  * Stages: noise (stone, water, air), surface (grass, sand, bedrock), carved (caves and ravines), flooded (those under water).
@@ -67,7 +68,7 @@ public class Terrain {
     }
 
     static final String L = "net.minecraft.world.level.", G = L + "levelgen.", C = L + "chunk.", B = L + "biome.";
-    static Object biomes, settings, air;
+    static Object biomes, settings, loaded;
     static Method fill, surface, carve, makeBiomes, blockAt, blockKey, biomeKey, obfuscate, blockOf, noiseBiome;
     static Object blockRegistry;
     static sun.misc.Unsafe unsafe;
@@ -86,14 +87,13 @@ public class Terrain {
         obfuscate = method(B + "BiomeManager", "obfuscateSeed(long)");
         noiseBiome = method(B + "OverworldBiomeSource", "getNoiseBiome(int,int,int)");
         biomeKey = method("net.minecraft.core.Registry", "getId(java.lang.Object)");
-        // Outside of a running server nobody fills the two fluid tags, which the caves under water ask for.
-        String tags = "net.minecraft.tags.", fluids = L + "material.Fluids";
-        Method rebind = method(tags + "StaticTagHelper$Wrapper", "rebind(java.util.function.Function)"), of = method(tags + "Tag", "fromSet(java.util.Set)");
-        for (String f : new String[] { "WATER", "LAVA" }) {
-            Object tag = of.invoke(null, new HashSet<>(Arrays.asList(field(fluids, f).get(null), field(fluids, "FLOWING_" + f).get(null))));
-            java.util.function.Function<Object, Object> all_ = name -> tag;
-            rebind.invoke(field(tags + "FluidTags", f).get(null), all_);
-        }
+        // Groups of blocks, such as all stones that ore can replace, come from data files in the jar.
+        Object pack = make("net.minecraft.server.packs.VanillaPackResources", new Class<?>[] { String[].class }, (Object) new String[] { "minecraft" });
+        String res = "net.minecraft.server.ServerResources", select = "net.minecraft.commands.Commands$CommandSelection";
+        java.util.concurrent.Executor here = Runnable::run;
+        Object future = method(res, "loadResources(java.util.List," + select + ",int,java.util.concurrent.Executor,java.util.concurrent.Executor)").invoke(null, Collections.singletonList(pack), field(select, "DEDICATED").get(null), 2, here, here);
+        loaded = ((java.util.concurrent.CompletableFuture<?>) future).get();
+        method(res, "updateGlobals()").invoke(loaded);
         Field u = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
         u.setAccessible(true);
         unsafe = (sun.misc.Unsafe) u.get(null);
@@ -131,11 +131,14 @@ public class Terrain {
     String[][] chunk(int cx, int cz) throws Exception { return chunk(cx, cz, null); }
 
     /** With `times` the blocks are not read, and the nanoseconds of each stage are added there. */
-    String[][] chunk(int cx, int cz, long[] times) throws Exception {
+    String[][] chunk(int cx, int cz, long[] times) throws Exception { return chunk(cx, cz, times, new Object[1]); }
+
+    String[][] chunk(int cx, int cz, long[] times, Object[] made) throws Exception {
         long t0 = System.nanoTime();
         Object pos = make(L + "ChunkPos", new Class<?>[] { int.class, int.class }, cx, cz);
         Object none = field(C + "UpgradeData", "EMPTY").get(null);
         Object chunk = make(C + "ProtoChunk", new Class<?>[] { type(L + "ChunkPos"), type(C + "UpgradeData") }, pos, none);
+        made[0] = chunk;
         makeBiomes.invoke(generator, biomes, chunk);
         long t1 = System.nanoTime();
         Object level = java.lang.reflect.Proxy.newProxyInstance(loader, new Class<?>[] { type(L + "LevelAccessor") }, (p, m, a) -> {
@@ -191,6 +194,38 @@ public class Terrain {
         return h;
     }
 
+    /** Starts the game's classes. They take over the standard output, so the old one comes back. */
+    static PrintStream open(String jar, String map) throws Exception {
+        PrintStream out = System.out;
+        loader = new URLClassLoader(new URL[] { new File(jar).toURI().toURL() }, ClassLoader.getPlatformClassLoader());
+        Thread.currentThread().setContextClassLoader(loader);
+        names(map);
+        start();
+        System.setOut(out);
+        return out;
+    }
+
+    /** A random place, more often in a biome that was rare so far. */
+    int[] place(Random random, Map<String, Integer> seen, int done) throws Exception {
+        int far = done % 4 == 0 ? 20 : done % 4 == 1 ? 1000 : 1870000, cx = 0, cz = 0;
+        String biome = "";
+        for (int tries = 0; tries < 400; tries++) {
+            cx = random.nextInt(2 * far) - far;
+            cz = random.nextInt(2 * far) - far;
+            biome = "" + biomeKey.invoke(biomes, noiseBiome.invoke(source, cx * 4 + 2, 0, cz * 4 + 2));
+            if (seen.getOrDefault(biome, 0) * 40 <= done + tries * tries / 40) break;
+        }
+        seen.merge(biome, 1, Integer::sum);
+        return new int[] { cx, cz };
+    }
+
+    /** A chunk after all four stages. */
+    Object carved(int cx, int cz) throws Exception {
+        Object[] out = new Object[1];
+        chunk(cx, cz, new long[4], out);
+        return out[0];
+    }
+
     static String key(String registry, Object value) throws Exception {
         Object r = field("net.minecraft.core.Registry", registry).get(null);
         return method("net.minecraft.core.Registry", "getKey(java.lang.Object)").invoke(r, value).toString().replace("minecraft:", "");
@@ -222,13 +257,29 @@ public class Terrain {
         for (Map.Entry<Integer, String> e : lines.entrySet()) out.println(e.getKey() + " " + e.getValue());
     }
 
+    /** One line for each feature: biome, step, place in the list, JSON by the game's own codec. */
+    static void printFeatures(PrintStream out) throws Exception {
+        String plan = B + "BiomeGenerationSettings", made = G + "feature.ConfiguredFeature";
+        Object codec = field(made, "DIRECT_CODEC").get(null);
+        Class<?> ops = Class.forName("com.mojang.serialization.DynamicOps", true, loader), encoder = Class.forName("com.mojang.serialization.Encoder", true, loader);
+        Object json = Class.forName("com.mojang.serialization.JsonOps", true, loader).getField("INSTANCE").get(null);
+        Method encode = encoder.getMethod("encodeStart", ops, Object.class), keys = method("net.minecraft.core.Registry", "getKey(java.lang.Object)");
+        for (Object b : (Iterable<?>) biomes) {
+            List<?> steps = (List<?>) field(plan, "features").get(field(B + "Biome", "generationSettings").get(b));
+            for (int s = 0; s < steps.size(); s++) {
+                List<?> list = (List<?>) steps.get(s);
+                for (int k = 0; k < list.size(); k++) {
+                    Object f = ((java.util.function.Supplier<?>) list.get(k)).get(), r = encode.invoke(codec, json, f);
+                    Object value = ((Optional<?>) r.getClass().getMethod("result").invoke(r)).map(v -> (Object) v).orElse(r);
+                    out.println(keys.invoke(biomes, b).toString().replace("minecraft:", "") + " " + s + " " + k + " " + value);
+                }
+            }
+        }
+    }
+
     public static void main(String[] a) throws Exception {
-        PrintStream out = System.out;
-        loader = new URLClassLoader(new URL[] { new File(a[1]).toURI().toURL() }, ClassLoader.getPlatformClassLoader());
-        Thread.currentThread().setContextClassLoader(loader);
-        names(a[2]);
-        start();
-        System.setOut(out);
+        PrintStream out = open(a[1], a[2]);
+        if (a[0].equals("features")) { printFeatures(out); return; }
         if (a[0].equals("biomes")) { printBiomes(out); return; }
         if (a[0].equals("bench")) {
             int n = a.length > 3 ? Integer.parseInt(a[3]) : 1024, rounds = 12;
@@ -261,16 +312,8 @@ public class Terrain {
                 long seed = w < special.length && a[6].equals("1") ? special[w] : random.nextLong();
                 Terrain t = new Terrain(seed);
                 for (int k = 0; k < each; k++) {
-                    int far = k % 4 == 0 ? 20 : k % 4 == 1 ? 1000 : 1870000, cx = 0, cz = 0;
-                    String biome = "";
-                    for (int tries = 0; tries < 400; tries++) {
-                        cx = random.nextInt(2 * far) - far;
-                        cz = random.nextInt(2 * far) - far;
-                        biome = "" + biomeKey.invoke(biomes, noiseBiome.invoke(t.source, cx * 4 + 2, 0, cz * 4 + 2));
-                        // The rarest biome so far wins after enough tries.
-                        if (seen.getOrDefault(biome, 0) * 40 <= w * each + k + tries * tries / 40) break;
-                    }
-                    seen.merge(biome, 1, Integer::sum);
+                    int[] at = t.place(random, seen, w * each + k);
+                    int cx = at[0], cz = at[1];
                     String[][] b = t.chunk(cx, cz);
                     for (int s = 0; s < STAGES.length; s++) file.printf("%d %d %d %s %016x%n", seed, cx, cz, STAGES[s], hash(b[s]));
                 }

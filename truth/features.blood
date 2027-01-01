@@ -1,0 +1,102 @@
+namespace bloodseed.golden_features
+
+/// The changes as text, sorted from the bottom up, from north to south and from west to east, and how many there are.
+fn changes(s: bloodseed.scene.Scene) -> (str, u64) {
+    let first: std.Map<u32, u16> = std.Map.new()
+    let places: Vec<u32> = []
+    for (i, old) in s.changes { if !first.contains(i) { let _ = first.insert(i, old); places.push(i) } }
+    places.sort()
+    let (out, n): (str, u64) = ("", 0)
+    for i in places {
+        let k = i.to_u64()
+        if (first.get(i) ?? 0) == s.blocks[k] { continue }
+        let (x, z, y) = ((k % 48).to_i64() - 16, (k / 48 % 48).to_i64() - 16, k / 2304)
+        out.push("$x $y $z ${bloodseed.states.name(s.blocks[k])}\n")
+        n += 1
+    }
+    (out, n)
+}
+
+fn hash(text: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    let bytes = std.bytes.of_str(text)
+    for b in bytes { h = (h ^ b.to_u64()).wrapping_mul(0x100000001b3) }
+    (h ^ 10).wrapping_mul(0x100000001b3)
+}
+
+fn kind(e: bloodseed.plans.Entry) -> str {
+    let text = "${bloodseed.plans.plan(e.plan).make}"
+    let cut = text.find(" ") catch { NotFound => text.len() }
+    text[0..cut].clone()
+}
+
+fn entry(s: bloodseed.scene.Scene, step: u8, place: u8) -> Option<bloodseed.plans.Entry> {
+    let (from, to) = bloodseed.plans.of(s.chunk_biome())
+    for k in from..to { let e = bloodseed.plans.ORDER[k]; if e.step == step && e.place == place { return .Some(e) } }
+    .None
+}
+
+fn compare(path: str, only: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer } {
+    let (s, c, p) = (bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new(), bloodseed.place.Placer.new())
+    let (seed, world): (u64, bloodseed.terrain.World) = (0, bloodseed.terrain.World.new(0)?)
+    let here = ""
+    let counts: Vec<(str, u64, u64, u64)> = []
+    for line in std.sys.Fs.read_text(path)?.lines() {
+        let f = line.split(" ")
+        let place = "${f[0]} ${f[1]} ${f[2]}"
+        if place != here {
+            here = place
+            let n = std.num.parse_i64(f[0])?.to_u64()
+            if n != seed { seed = n; world = bloodseed.terrain.World.new(n)? }
+            s.prepare(mut world, std.num.parse_i64(f[1])?, std.num.parse_i64(f[2])?, mut c)
+        }
+        let name = "all"
+        if f[3] == "all" { if only != "" && only != "all" { continue }; p.all(mut s, { _e => true }) } else {
+            let .Some(e) = entry(s, std.num.parse_u64(f[3])?.to_u8(), std.num.parse_u64(f[4])?.to_u8()) else {
+                std.sys.Stdio.eprintln("no such entry: $line")
+                return 1
+            }
+            name = kind(e)
+            if only != "" && only != name { continue }
+            let _ = p.one(mut s, e)
+        }
+        let (text, n) = changes(s)
+        let h = hash(text)
+        let good = std.enc.hex_str([(h >> (56 - 8 * i)).to_u8() for i in 0..8u64]) == f[6]
+        let k: u64 = 0
+        while k < counts.len() && counts[k].0 != name { k += 1 }
+        if k == counts.len() { counts.push((name.clone(), 0, 0, 0)) }
+        counts[k].1 += 1
+        if f[5] != "0" { counts[k].2 += 1 }
+        if !good { counts[k].3 += 1 }
+        if !good && counts[k].3 < 3 { std.sys.Stdio.eprintln("$name differs: ${f[0]} ${f[1]} ${f[2]} ${f[3]} ${f[4]}, $n changes instead of ${f[5]}") }
+        s.undo()
+    }
+    let sum: u64 = 0
+    for (name, all, busy, bad) in counts {
+        std.sys.Stdio.write_out("$name: $all cases, $busy of them change something, $bad differ\n")?
+        sum += bad
+    }
+    sum
+}
+
+fn diff(a: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer } {
+    let (s, c, p) = (bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new(), bloodseed.place.Placer.new())
+    let world = bloodseed.terrain.World.new(std.num.parse_i64(a[1])?.to_u64())?
+    s.prepare(mut world, std.num.parse_i64(a[2])?, std.num.parse_i64(a[3])?, mut c)
+    if a[4] == "all" { p.all(mut s, { _e => true }) } else if entry(s, std.num.parse_u64(a[4])?.to_u8(), std.num.parse_u64(a[5])?.to_u8()) is .Some(e) { let _ = p.one(mut s, e) }
+    let (text, _) = changes(s)
+    std.sys.Stdio.write_out(text)?
+}
+
+/// features FILE [KIND]: compares every tree, ore and plant with what Mojang's own code places, each alone on fresh ground. Shows
+/// for each kind of `bloodseed.plans.Make` how many cases there are. Exit code 1 if one differs.
+/// features diff SEED X Z STEP PLACE: prints every block that one feature changes, like `Features.java diff`.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        try {
+            if a[0] == "diff" { diff(a)?; 0 } else if compare(a[0], if a.len() > 1 { a[1].clone() } else { "" })? > 0 { 1 } else { 0 }
+        } catch { _ => { std.sys.Stdio.eprintln("cannot read or compare ${a[0]}"); 2 } }
+    }
+}

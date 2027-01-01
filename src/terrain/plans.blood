@@ -1,0 +1,688 @@
+/// What 1.16.5 places on the finished ground of each biome, and where: trees, ores, flowers, lakes and all else. The numbers
+/// are those of the game, printed by `truth/Features.java`.
+namespace bloodseed.plans
+
+/// How places are chosen. Each step turns one place into none, one or many.
+@derive(Copy, Eq)
+pub enum At {
+    Count { base: i32, spread: i32 }
+    CountExtra { base: i32, chance: f32, more: i32 }
+    CountNoise { level: f64, below: i32, above: i32 }
+    CountNoiseBiased { ratio: f64, size: f64, offset: f64 }
+    Chance { one_in: i32 }
+    /// Anywhere in the chunk.
+    Square
+    /// Heights from `low` up to `most - high + low`, and the same with more of them further down.
+    Range { low: i32, high: i32, most: i32 }
+    RangeBiased { low: i32, high: i32, most: i32 }
+    RangeVeryBiased { low: i32, high: i32, most: i32 }
+    DepthAverage { base: i32, spread: i32 }
+    /// On the ground or the water.
+    Height
+    /// Up to twice as high as that.
+    HeightDouble
+    /// On the ground below the water, as it was before anything was placed.
+    TopSolid
+    TopSurface
+    /// Up to 32 blocks higher.
+    Spread32
+    Emerald
+    WaterLake { one_in: i32 }
+    LavaLake { one_in: i32 }
+    Iceberg
+    /// Blocks that a cave below the sea has touched.
+    Flooded { chance: f32 }
+    DarkOak
+}
+
+/// What is placed.
+@derive(Copy, Eq, Show)
+pub enum Make {
+    Ore { state: u16, size: i32 }
+    Swap { from: u16, to: u16 }
+    /// `instead` is the number of a list in `INSTEAD`.
+    Disk { state: u16, base: i32, spread: i32, half: i32, instead: u16 }
+    IcePatch { state: u16, base: i32, spread: i32, half: i32, instead: u16 }
+    Lake { state: u16 }
+    Spring { state: u16 }
+    Iceberg { state: u16 }
+    ForestRock { state: u16 }
+    MonsterRoom
+    Fossil
+    DesertWell
+    IceSpike
+    BlueIce
+    FreezeTop
+    /// Numbers in `PATCHES`, `TREES` and `PICKS`, and of other plans.
+    Patch { patch: u16 }
+    Tree { tree: u16 }
+    Pick { pick: u16 }
+    PickOne { first: u16, count: i32 }
+    PickBool { yes: u16, no: u16 }
+    HugeMushroom { red: bool, cap: u16, stem: u16, radius: i32 }
+    Seagrass { tall: f64 }
+    CaveSeagrass
+    Kelp
+    Bamboo { podzol: f32 }
+    SeaPickles { base: i32, spread: i32 }
+    Vines
+    CoralTree
+    CoralClaw
+    CoralMushroom
+}
+
+@derive(Copy)
+pub struct Plan { pub steps: u64, pub at: [At; 5], pub make: Make }
+
+/// Which plant.
+@derive(Copy, Eq)
+pub enum Source { One { state: u16 }, Two { first: u16, weight: i32, second: u16, other: i32 }, Plains, Forest }
+
+/// How it stands: one block, two, or a column.
+@derive(Copy, Eq)
+pub enum Stand { Single, Double, Column { least: i32, more: i32 } }
+
+@derive(Copy)
+pub struct Patch {
+    /// The game strews flowers in another way than all else.
+    pub flower: bool
+    pub what: Source
+    pub how: Stand
+    /// The block below.
+    pub only_on: Option<u16>
+    pub not_on: Option<u16>
+    pub tries: i32
+    pub dx: i32
+    pub dy: i32
+    pub dz: i32
+    /// Whether it may take the place of other plants.
+    pub replaces: bool
+    /// Whether it starts from the ground at each place.
+    pub falls: bool
+    pub needs_water: bool
+}
+
+@derive(Copy, Eq)
+pub enum Trunk { Straight, Fancy, Forking, Giant, MegaJungle, DarkOak }
+
+@derive(Copy, Eq)
+pub enum Crown { Blob, Fancy, Bush, Spruce, Pine, Jungle, MegaPine, Acacia, DarkOak }
+
+/// How much room a tree needs at each height, in two layers or `three`. `clipped` is the least height that is left of a tree
+/// under a roof, or -1.
+@derive(Copy)
+pub struct Size { pub limit: i32, pub upper_limit: i32, pub lower: i32, pub middle: i32, pub upper: i32, pub three: bool, pub clipped: i32 }
+
+@derive(Copy)
+pub struct Tree {
+    pub log: u16
+    pub leaves: u16
+    pub trunk: Trunk
+    /// The height is `base` and up to `a` and up to `b` more.
+    pub base: i32
+    pub a: i32
+    pub b: i32
+    pub crown: Crown
+    /// Each is a base and a spread. `height` is that of the leaves, of the bare trunk for spruces, of the crown for large pines.
+    pub radius: (i32, i32)
+    pub offset: (i32, i32)
+    pub height: (i32, i32)
+    pub size: Size
+    /// How deep the water may be.
+    pub water: i32
+    pub ignores_vines: bool
+    pub stands_on: bloodseed.scene.Height
+    /// What hangs on it, in this order.
+    pub cocoa: f32
+    pub trunk_vines: bool
+    pub leaf_vines: bool
+    pub bees: f32
+    /// What the ground around becomes.
+    pub ground: Option<u16>
+}
+
+@derive(Copy)
+pub struct Pick { pub count: u64, pub chances: [(f32, u16); 5], pub rest: u16 }
+
+@derive(Copy)
+pub struct Entry { pub step: u8, pub place: u8, pub plan: u16 }
+
+/// The plan with this number.
+@inline
+pub fn plan(k: u16) -> Plan { PLANS[k.to_u64()] }
+
+/// Where the list of a biome starts in `ORDER`, and where it ends. It has the order of the game.
+pub fn of(biome: u8) -> (u64, u64) {
+    for (b, k) in LISTS { if b == biome { return (STARTS[k.to_u64()].to_u64(), STARTS[k.to_u64() + 1].to_u64()) } }
+    (0, 0)
+}
+
+const PLANS: [Plan; 141] = [
+    Plan { steps: 1, at: [.WaterLake { one_in: 4 }, .Square, .Square, .Square, .Square], make: .Lake { state: bloodseed.states.of("water[level=0]") } }
+    Plan { steps: 1, at: [.LavaLake { one_in: 80 }, .Square, .Square, .Square, .Square], make: .Lake { state: bloodseed.states.of("lava[level=0]") } }
+    Plan { steps: 3, at: [.Count { base: 8, spread: 0 }, .Square, .Range { low: 0, high: 0, most: 256 }, .Square, .Square], make: .MonsterRoom }
+    Plan { steps: 3, at: [.Count { base: 10, spread: 0 }, .Square, .Range { low: 0, high: 0, most: 256 }, .Square, .Square], make: .Ore { state: bloodseed.states.of("dirt"), size: 33 } }
+    Plan { steps: 3, at: [.Count { base: 8, spread: 0 }, .Square, .Range { low: 0, high: 0, most: 256 }, .Square, .Square], make: .Ore { state: bloodseed.states.of("gravel"), size: 33 } }
+    Plan { steps: 3, at: [.Count { base: 10, spread: 0 }, .Square, .Range { low: 0, high: 0, most: 80 }, .Square, .Square], make: .Ore { state: bloodseed.states.of("granite"), size: 33 } }
+    Plan { steps: 3, at: [.Count { base: 10, spread: 0 }, .Square, .Range { low: 0, high: 0, most: 80 }, .Square, .Square], make: .Ore { state: bloodseed.states.of("diorite"), size: 33 } }
+    Plan { steps: 3, at: [.Count { base: 10, spread: 0 }, .Square, .Range { low: 0, high: 0, most: 80 }, .Square, .Square], make: .Ore { state: bloodseed.states.of("andesite"), size: 33 } }
+    Plan { steps: 3, at: [.Count { base: 20, spread: 0 }, .Square, .Range { low: 0, high: 0, most: 128 }, .Square, .Square], make: .Ore { state: bloodseed.states.of("coal_ore"), size: 17 } }
+    Plan { steps: 3, at: [.Count { base: 20, spread: 0 }, .Square, .Range { low: 0, high: 0, most: 64 }, .Square, .Square], make: .Ore { state: bloodseed.states.of("iron_ore"), size: 9 } }
+    Plan { steps: 3, at: [.Count { base: 2, spread: 0 }, .Square, .Range { low: 0, high: 0, most: 32 }, .Square, .Square], make: .Ore { state: bloodseed.states.of("gold_ore"), size: 9 } }
+    Plan { steps: 3, at: [.Count { base: 8, spread: 0 }, .Square, .Range { low: 0, high: 0, most: 16 }, .Square, .Square], make: .Ore { state: bloodseed.states.of("redstone_ore[lit=false]"), size: 8 } }
+    Plan { steps: 2, at: [.Square, .Range { low: 0, high: 0, most: 16 }, .Square, .Square, .Square], make: .Ore { state: bloodseed.states.of("diamond_ore"), size: 8 } }
+    Plan { steps: 2, at: [.Square, .DepthAverage { base: 16, spread: 16 }, .Square, .Square, .Square], make: .Ore { state: bloodseed.states.of("lapis_ore"), size: 7 } }
+    Plan { steps: 3, at: [.Count { base: 3, spread: 0 }, .Square, .TopSolid, .Square, .Square], make: .Disk { state: bloodseed.states.of("sand"), base: 2, spread: 4, half: 2, instead: 0 } }
+    Plan { steps: 2, at: [.Square, .TopSolid, .Square, .Square, .Square], make: .Disk { state: bloodseed.states.of("clay"), base: 2, spread: 1, half: 1, instead: 1 } }
+    Plan { steps: 2, at: [.Square, .TopSolid, .Square, .Square, .Square], make: .Disk { state: bloodseed.states.of("gravel"), base: 2, spread: 3, half: 2, instead: 0 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 0 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 1 } }
+    Plan { steps: 3, at: [.CountExtra { base: 0, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Pick { pick: 0 } }
+    Plan { steps: 4, at: [.Count { base: 2, spread: 0 }, .Square, .Height, .Spread32, .Square], make: .Patch { patch: 0 } }
+    Plan { steps: 2, at: [.Square, .HeightDouble, .Square, .Square, .Square], make: .Patch { patch: 1 } }
+    Plan { steps: 3, at: [.Chance { one_in: 4 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 2 } }
+    Plan { steps: 3, at: [.Chance { one_in: 8 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 3 } }
+    Plan { steps: 3, at: [.Count { base: 10, spread: 0 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 4 } }
+    Plan { steps: 3, at: [.Chance { one_in: 32 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 5 } }
+    Plan { steps: 3, at: [.Count { base: 50, spread: 0 }, .Square, .RangeBiased { low: 8, high: 8, most: 256 }, .Square, .Square], make: .Spring { state: bloodseed.states.of("water[level=0]") } }
+    Plan { steps: 3, at: [.Count { base: 20, spread: 0 }, .Square, .RangeVeryBiased { low: 8, high: 16, most: 256 }, .Square, .Square], make: .Spring { state: bloodseed.states.of("lava[level=0]") } }
+    Plan { steps: 3, at: [.Square, .TopSolid, .Count { base: 48, spread: 0 }, .Square, .Square], make: .Seagrass { tall: 0.3 } }
+    Plan { steps: 1, at: [.Flooded { chance: 0.1 }, .Square, .Square, .Square, .Square], make: .CaveSeagrass }
+    Plan { steps: 3, at: [.CountNoiseBiased { ratio: 120.0, size: 80.0, offset: 0.0 }, .Square, .TopSolid, .Square, .Square], make: .Kelp }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .FreezeTop }
+    Plan { steps: 4, at: [.CountNoise { level: -0.8, below: 0, above: 7 }, .Square, .Height, .Spread32, .Square], make: .Patch { patch: 6 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 2 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 3 } }
+    Plan { steps: 3, at: [.CountExtra { base: 0, chance: 0.05, more: 1 }, .Square, .Height, .Square, .Square], make: .Pick { pick: 1 } }
+    Plan { steps: 4, at: [.CountNoise { level: -0.8, below: 15, above: 4 }, .Square, .Height, .Spread32, .Square], make: .Patch { patch: 7 } }
+    Plan { steps: 3, at: [.CountNoise { level: -0.8, below: 5, above: 10 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 1 } }
+    Plan { steps: 1, at: [.Chance { one_in: 64 }, .Square, .Square, .Square, .Square], make: .Fossil }
+    Plan { steps: 3, at: [.Chance { one_in: 1000 }, .Square, .Height, .Square, .Square], make: .DesertWell }
+    Plan { steps: 3, at: [.Count { base: 2, spread: 0 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 8 } }
+    Plan { steps: 3, at: [.Count { base: 60, spread: 0 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 4 } }
+    Plan { steps: 3, at: [.Count { base: 10, spread: 0 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 9 } }
+    Plan { steps: 1, at: [.Emerald, .Square, .Square, .Square, .Square], make: .Swap { from: bloodseed.states.of("stone"), to: bloodseed.states.of("emerald_ore") } }
+    Plan { steps: 3, at: [.Count { base: 7, spread: 0 }, .Square, .Range { low: 0, high: 0, most: 64 }, .Square, .Square], make: .Ore { state: bloodseed.states.of("infested_stone"), size: 9 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 4 } }
+    Plan { steps: 3, at: [.CountExtra { base: 0, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Pick { pick: 2 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Patch { patch: 10 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Patch { patch: 11 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Patch { patch: 12 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Patch { patch: 13 } }
+    Plan { steps: 5, at: [.Count { base: 5, spread: 0 }, .Square, .Height, .Spread32, .Count { base: -3, spread: 4 }], make: .PickOne { first: 47, count: 4 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 5 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 6 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 7 } }
+    Plan { steps: 3, at: [.CountExtra { base: 10, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Pick { pick: 3 } }
+    Plan { steps: 3, at: [.Count { base: 2, spread: 0 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 1 } }
+    Plan { steps: 4, at: [.Count { base: 7, spread: 0 }, .Square, .Height, .Spread32, .Square], make: .Patch { patch: 14 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 8 } }
+    Plan { steps: 3, at: [.CountExtra { base: 10, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Pick { pick: 4 } }
+    Plan { steps: 2, at: [.Square, .HeightDouble, .Square, .Square, .Square], make: .Patch { patch: 15 } }
+    Plan { steps: 3, at: [.Square, .Height, .Chance { one_in: 4 }, .Square, .Square], make: .Patch { patch: 2 } }
+    Plan { steps: 3, at: [.Square, .HeightDouble, .Chance { one_in: 8 }, .Square, .Square], make: .Patch { patch: 3 } }
+    Plan { steps: 2, at: [.Square, .HeightDouble, .Square, .Square, .Square], make: .Patch { patch: 16 } }
+    Plan { steps: 3, at: [.CountExtra { base: 2, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Tree { tree: 9 } }
+    Plan { steps: 3, at: [.Square, .Height, .Spread32, .Square, .Square], make: .Patch { patch: 17 } }
+    Plan { steps: 3, at: [.Count { base: 5, spread: 0 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 1 } }
+    Plan { steps: 2, at: [.Square, .HeightDouble, .Square, .Square, .Square], make: .Patch { patch: 8 } }
+    Plan { steps: 3, at: [.Count { base: 4, spread: 0 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 18 } }
+    Plan { steps: 4, at: [.Count { base: 8, spread: 0 }, .Square, .Height, .Chance { one_in: 4 }, .Square], make: .Patch { patch: 2 } }
+    Plan { steps: 4, at: [.Count { base: 8, spread: 0 }, .Square, .HeightDouble, .Chance { one_in: 8 }, .Square], make: .Patch { patch: 3 } }
+    Plan { steps: 3, at: [.Count { base: 20, spread: 0 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 4 } }
+    Plan { steps: 3, at: [.Square, .TopSolid, .Count { base: 64, spread: 0 }, .Square, .Square], make: .Seagrass { tall: 0.6 } }
+    Plan { steps: 3, at: [.Square, .TopSolid, .Count { base: 48, spread: 0 }, .Square, .Square], make: .Seagrass { tall: 0.4 } }
+    Plan { steps: 2, at: [.Chance { one_in: 16 }, .Iceberg, .Square, .Square, .Square], make: .Iceberg { state: bloodseed.states.of("packed_ice") } }
+    Plan { steps: 2, at: [.Chance { one_in: 200 }, .Iceberg, .Square, .Square, .Square], make: .Iceberg { state: bloodseed.states.of("blue_ice") } }
+    Plan { steps: 3, at: [.Count { base: 0, spread: 19 }, .Square, .Range { low: 30, high: 32, most: 64 }, .Square, .Square], make: .BlueIce }
+    Plan { steps: 3, at: [.CountExtra { base: 0, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Tree { tree: 4 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .HugeMushroom { red: true, cap: bloodseed.states.of("red_mushroom_block[down=false,east=true,north=true,south=true,up=true,west=true]"), stem: bloodseed.states.of("mushroom_stem[down=false,east=true,north=true,south=true,up=false,west=true]"), radius: 2 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .HugeMushroom { red: false, cap: bloodseed.states.of("brown_mushroom_block[down=false,east=true,north=true,south=true,up=true,west=true]"), stem: bloodseed.states.of("mushroom_stem[down=false,east=true,north=true,south=true,up=false,west=true]"), radius: 3 } }
+    Plan { steps: 2, at: [.Square, .Height, .Square, .Square, .Square], make: .PickBool { yes: 78, no: 79 } }
+    Plan { steps: 3, at: [.CountExtra { base: 3, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Pick { pick: 2 } }
+    Plan { steps: 3, at: [.Count { base: 16, spread: 0 }, .Square, .HeightDouble, .Square, .Square], make: .Bamboo { podzol: 0.0 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 10 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 11 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 12 } }
+    Plan { steps: 3, at: [.CountExtra { base: 50, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Pick { pick: 5 } }
+    Plan { steps: 4, at: [.Count { base: 4, spread: 0 }, .Square, .Height, .Spread32, .Square], make: .Patch { patch: 0 } }
+    Plan { steps: 3, at: [.Count { base: 25, spread: 0 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 19 } }
+    Plan { steps: 2, at: [.Square, .HeightDouble, .Square, .Square, .Square], make: .Patch { patch: 20 } }
+    Plan { steps: 2, at: [.Count { base: 50, spread: 0 }, .Square, .Square, .Square, .Square], make: .Vines }
+    Plan { steps: 3, at: [.CountExtra { base: 2, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Pick { pick: 6 } }
+    Plan { steps: 3, at: [.Square, .TopSolid, .Count { base: 48, spread: 0 }, .Square, .Square], make: .Seagrass { tall: 0.8 } }
+    Plan { steps: 3, at: [.CountExtra { base: 10, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Tree { tree: 5 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 13 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 14 } }
+    Plan { steps: 1, at: [.DarkOak, .Square, .Square, .Square, .Square], make: .Pick { pick: 7 } }
+    Plan { steps: 3, at: [.Chance { one_in: 12 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 16 } }
+    Plan { steps: 3, at: [.Count { base: 0, spread: 2 }, .Square, .Height, .Square, .Square], make: .ForestRock { state: bloodseed.states.of("mossy_cobblestone") } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 15 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 16 } }
+    Plan { steps: 3, at: [.CountExtra { base: 10, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Pick { pick: 8 } }
+    Plan { steps: 3, at: [.Count { base: 7, spread: 0 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 15 } }
+    Plan { steps: 4, at: [.Count { base: 3, spread: 0 }, .Square, .Height, .Chance { one_in: 4 }, .Square], make: .Patch { patch: 2 } }
+    Plan { steps: 4, at: [.Count { base: 3, spread: 0 }, .Square, .HeightDouble, .Chance { one_in: 8 }, .Square], make: .Patch { patch: 3 } }
+    Plan { steps: 4, at: [.Count { base: 7, spread: 0 }, .Square, .Height, .Spread32, .Square], make: .Patch { patch: 6 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 17 } }
+    Plan { steps: 3, at: [.CountExtra { base: 1, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Pick { pick: 9 } }
+    Plan { steps: 3, at: [.Count { base: 20, spread: 0 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 1 } }
+    Plan { steps: 3, at: [.Count { base: 20, spread: 0 }, .Square, .Range { low: 32, high: 32, most: 80 }, .Square, .Square], make: .Ore { state: bloodseed.states.of("gold_ore"), size: 9 } }
+    Plan { steps: 3, at: [.Count { base: 20, spread: 0 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 8 } }
+    Plan { steps: 3, at: [.Count { base: 13, spread: 0 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 4 } }
+    Plan { steps: 3, at: [.Count { base: 5, spread: 0 }, .Square, .HeightDouble, .Square, .Square], make: .Patch { patch: 9 } }
+    Plan { steps: 3, at: [.CountExtra { base: 5, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Tree { tree: 1 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .CoralTree }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .CoralClaw }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .CoralMushroom }
+    Plan { steps: 3, at: [.CountNoiseBiased { ratio: 20.0, size: 400.0, offset: 0.0 }, .Square, .TopSolid, .Square, .Square], make: .PickOne { first: 114, count: 3 } }
+    Plan { steps: 3, at: [.Square, .TopSolid, .Count { base: 80, spread: 0 }, .Square, .Square], make: .Seagrass { tall: 0.3 } }
+    Plan { steps: 3, at: [.Chance { one_in: 16 }, .Square, .TopSolid, .Square, .Square], make: .SeaPickles { base: 20, spread: 0 } }
+    Plan { steps: 3, at: [.CountNoiseBiased { ratio: 80.0, size: 80.0, offset: 0.0 }, .Square, .TopSolid, .Square, .Square], make: .Kelp }
+    Plan { steps: 3, at: [.Square, .TopSolid, .Count { base: 32, spread: 0 }, .Square, .Square], make: .Seagrass { tall: 0.3 } }
+    Plan { steps: 3, at: [.Square, .TopSolid, .Count { base: 80, spread: 0 }, .Square, .Square], make: .Seagrass { tall: 0.8 } }
+    Plan { steps: 3, at: [.Square, .TopSolid, .Count { base: 40, spread: 0 }, .Square, .Square], make: .Seagrass { tall: 0.8 } }
+    Plan { steps: 4, at: [.Count { base: 10, spread: 0 }, .Square, .Height, .Spread32, .Square], make: .Patch { patch: 21 } }
+    Plan { steps: 5, at: [.Count { base: 5, spread: 0 }, .Square, .Height, .Spread32, .Count { base: -1, spread: 4 }], make: .PickOne { first: 47, count: 4 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 18 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 19 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 20 } }
+    Plan { steps: 3, at: [.CountExtra { base: 6, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Pick { pick: 10 } }
+    Plan { steps: 4, at: [.Count { base: 100, spread: 0 }, .Square, .Height, .Spread32, .Square], make: .Patch { patch: 22 } }
+    Plan { steps: 3, at: [.Count { base: 3, spread: 0 }, .Square, .Height, .Square, .Square], make: .IceSpike }
+    Plan { steps: 3, at: [.Count { base: 2, spread: 0 }, .Square, .Height, .Square, .Square], make: .IcePatch { state: bloodseed.states.of("packed_ice"), base: 2, spread: 1, half: 1, instead: 2 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Tree { tree: 21 } }
+    Plan { steps: 3, at: [.CountExtra { base: 10, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Pick { pick: 11 } }
+    Plan { steps: 1, at: [.DarkOak, .Square, .Square, .Square, .Square], make: .Pick { pick: 12 } }
+    Plan { steps: 3, at: [.CountExtra { base: 10, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Pick { pick: 13 } }
+    Plan { steps: 3, at: [.CountExtra { base: 2, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Pick { pick: 9 } }
+    Plan { steps: 3, at: [.CountNoiseBiased { ratio: 160.0, size: 80.0, offset: 0.3 }, .Square, .TopSurface, .Square, .Square], make: .Bamboo { podzol: 0.2 } }
+    Plan { steps: 0, at: [.Square, .Square, .Square, .Square, .Square], make: .Patch { patch: 19 } }
+    Plan { steps: 3, at: [.CountExtra { base: 30, chance: 0.1, more: 1 }, .Square, .Height, .Square, .Square], make: .Pick { pick: 14 } }
+]
+
+/// Flowers, grass, mushrooms and other plants that are strewn.
+pub const PATCHES: [Patch; 23] = [
+    Patch { flower: true, what: .Two { first: bloodseed.states.of("poppy"), weight: 2, second: bloodseed.states.of("dandelion"), other: 1 }, how: .Single, only_on: .None, not_on: .None, tries: 64, dx: 7, dy: 3, dz: 7, replaces: false, falls: true, needs_water: false }
+    Patch { flower: false, what: .One { state: bloodseed.states.of("grass") }, how: .Single, only_on: .None, not_on: .None, tries: 32, dx: 7, dy: 3, dz: 7, replaces: false, falls: true, needs_water: false }
+    Patch { flower: false, what: .One { state: bloodseed.states.of("brown_mushroom") }, how: .Single, only_on: .None, not_on: .None, tries: 64, dx: 7, dy: 3, dz: 7, replaces: false, falls: false, needs_water: false }
+    Patch { flower: false, what: .One { state: bloodseed.states.of("red_mushroom") }, how: .Single, only_on: .None, not_on: .None, tries: 64, dx: 7, dy: 3, dz: 7, replaces: false, falls: false, needs_water: false }
+    Patch { flower: false, what: .One { state: bloodseed.states.of("sugar_cane[age=0]") }, how: .Column { least: 2, more: 2 }, only_on: .None, not_on: .None, tries: 20, dx: 4, dy: 0, dz: 4, replaces: false, falls: false, needs_water: true }
+    Patch { flower: false, what: .One { state: bloodseed.states.of("pumpkin") }, how: .Single, only_on: .Some(bloodseed.states.of("grass_block[snowy=false]")), not_on: .None, tries: 64, dx: 7, dy: 3, dz: 7, replaces: false, falls: false, needs_water: false }
+    Patch { flower: false, what: .One { state: bloodseed.states.of("tall_grass[half=lower]") }, how: .Double, only_on: .None, not_on: .None, tries: 64, dx: 7, dy: 3, dz: 7, replaces: false, falls: false, needs_water: false }
+    Patch { flower: true, what: .Plains, how: .Single, only_on: .None, not_on: .None, tries: 64, dx: 7, dy: 3, dz: 7, replaces: false, falls: true, needs_water: false }
+    Patch { flower: false, what: .One { state: bloodseed.states.of("dead_bush") }, how: .Single, only_on: .None, not_on: .None, tries: 4, dx: 7, dy: 3, dz: 7, replaces: false, falls: true, needs_water: false }
+    Patch { flower: false, what: .One { state: bloodseed.states.of("cactus[age=0]") }, how: .Column { least: 1, more: 2 }, only_on: .None, not_on: .None, tries: 10, dx: 7, dy: 3, dz: 7, replaces: false, falls: false, needs_water: false }
+    Patch { flower: false, what: .One { state: bloodseed.states.of("lilac[half=lower]") }, how: .Double, only_on: .None, not_on: .None, tries: 64, dx: 7, dy: 3, dz: 7, replaces: false, falls: false, needs_water: false }
+    Patch { flower: false, what: .One { state: bloodseed.states.of("rose_bush[half=lower]") }, how: .Double, only_on: .None, not_on: .None, tries: 64, dx: 7, dy: 3, dz: 7, replaces: false, falls: false, needs_water: false }
+    Patch { flower: false, what: .One { state: bloodseed.states.of("peony[half=lower]") }, how: .Double, only_on: .None, not_on: .None, tries: 64, dx: 7, dy: 3, dz: 7, replaces: false, falls: false, needs_water: false }
+    Patch { flower: true, what: .One { state: bloodseed.states.of("lily_of_the_valley") }, how: .Single, only_on: .None, not_on: .None, tries: 64, dx: 7, dy: 3, dz: 7, replaces: false, falls: true, needs_water: false }
+    Patch { flower: false, what: .One { state: bloodseed.states.of("large_fern[half=lower]") }, how: .Double, only_on: .None, not_on: .None, tries: 64, dx: 7, dy: 3, dz: 7, replaces: false, falls: false, needs_water: false }
+    Patch { flower: false, what: .Two { first: bloodseed.states.of("grass"), weight: 1, second: bloodseed.states.of("fern"), other: 4 }, how: .Single, only_on: .None, not_on: .None, tries: 32, dx: 7, dy: 3, dz: 7, replaces: false, falls: true, needs_water: false }
+    Patch { flower: false, what: .One { state: bloodseed.states.of("sweet_berry_bush[age=3]") }, how: .Single, only_on: .Some(bloodseed.states.of("grass_block[snowy=false]")), not_on: .None, tries: 64, dx: 7, dy: 3, dz: 7, replaces: false, falls: false, needs_water: false }
+    Patch { flower: true, what: .One { state: bloodseed.states.of("blue_orchid") }, how: .Single, only_on: .None, not_on: .None, tries: 64, dx: 7, dy: 3, dz: 7, replaces: false, falls: true, needs_water: false }
+    Patch { flower: false, what: .One { state: bloodseed.states.of("lily_pad") }, how: .Single, only_on: .None, not_on: .None, tries: 10, dx: 7, dy: 3, dz: 7, replaces: false, falls: true, needs_water: false }
+    Patch { flower: false, what: .Two { first: bloodseed.states.of("grass"), weight: 3, second: bloodseed.states.of("fern"), other: 1 }, how: .Single, only_on: .None, not_on: .Some(bloodseed.states.of("podzol[snowy=false]")), tries: 32, dx: 7, dy: 3, dz: 7, replaces: false, falls: true, needs_water: false }
+    Patch { flower: false, what: .One { state: bloodseed.states.of("melon") }, how: .Single, only_on: .Some(bloodseed.states.of("grass_block[snowy=false]")), not_on: .None, tries: 64, dx: 7, dy: 3, dz: 7, replaces: true, falls: false, needs_water: false }
+    Patch { flower: false, what: .One { state: bloodseed.states.of("sunflower[half=lower]") }, how: .Double, only_on: .None, not_on: .None, tries: 64, dx: 7, dy: 3, dz: 7, replaces: false, falls: false, needs_water: false }
+    Patch { flower: true, what: .Forest, how: .Single, only_on: .None, not_on: .None, tries: 64, dx: 7, dy: 3, dz: 7, replaces: false, falls: true, needs_water: false }
+]
+
+pub const TREES: [Tree; 22] = [
+    Tree { log: bloodseed.states.of("oak_log[axis=y]"), leaves: bloodseed.states.of("oak_leaves[distance=7,persistent=false]"), trunk: .Fancy, base: 3, a: 11, b: 0, crown: .Fancy, radius: (2, 0), offset: (4, 0), height: (4, 0), size: Size { limit: 0, upper_limit: 0, lower: 0, middle: 0, upper: 0, three: false, clipped: 4 }, water: 0, ignores_vines: true, stands_on: .Blocking, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.0, ground: .None }
+    Tree { log: bloodseed.states.of("oak_log[axis=y]"), leaves: bloodseed.states.of("oak_leaves[distance=7,persistent=false]"), trunk: .Straight, base: 4, a: 2, b: 0, crown: .Blob, radius: (2, 0), offset: (0, 0), height: (3, 0), size: Size { limit: 1, upper_limit: 0, lower: 0, middle: 0, upper: 1, three: false, clipped: -1 }, water: 0, ignores_vines: true, stands_on: .Floor, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.0, ground: .None }
+    Tree { log: bloodseed.states.of("oak_log[axis=y]"), leaves: bloodseed.states.of("oak_leaves[distance=7,persistent=false]"), trunk: .Fancy, base: 3, a: 11, b: 0, crown: .Fancy, radius: (2, 0), offset: (4, 0), height: (4, 0), size: Size { limit: 0, upper_limit: 0, lower: 0, middle: 0, upper: 0, three: false, clipped: 4 }, water: 0, ignores_vines: true, stands_on: .Blocking, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.05, ground: .None }
+    Tree { log: bloodseed.states.of("oak_log[axis=y]"), leaves: bloodseed.states.of("oak_leaves[distance=7,persistent=false]"), trunk: .Straight, base: 4, a: 2, b: 0, crown: .Blob, radius: (2, 0), offset: (0, 0), height: (3, 0), size: Size { limit: 1, upper_limit: 0, lower: 0, middle: 0, upper: 1, three: false, clipped: -1 }, water: 0, ignores_vines: true, stands_on: .Floor, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.05, ground: .None }
+    Tree { log: bloodseed.states.of("spruce_log[axis=y]"), leaves: bloodseed.states.of("spruce_leaves[distance=7,persistent=false]"), trunk: .Straight, base: 5, a: 2, b: 1, crown: .Spruce, radius: (2, 1), offset: (0, 2), height: (1, 1), size: Size { limit: 2, upper_limit: 0, lower: 0, middle: 0, upper: 2, three: false, clipped: -1 }, water: 0, ignores_vines: true, stands_on: .Floor, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.0, ground: .None }
+    Tree { log: bloodseed.states.of("birch_log[axis=y]"), leaves: bloodseed.states.of("birch_leaves[distance=7,persistent=false]"), trunk: .Straight, base: 5, a: 2, b: 0, crown: .Blob, radius: (2, 0), offset: (0, 0), height: (3, 0), size: Size { limit: 1, upper_limit: 0, lower: 0, middle: 0, upper: 1, three: false, clipped: -1 }, water: 0, ignores_vines: true, stands_on: .Floor, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.002, ground: .None }
+    Tree { log: bloodseed.states.of("oak_log[axis=y]"), leaves: bloodseed.states.of("oak_leaves[distance=7,persistent=false]"), trunk: .Fancy, base: 3, a: 11, b: 0, crown: .Fancy, radius: (2, 0), offset: (4, 0), height: (4, 0), size: Size { limit: 0, upper_limit: 0, lower: 0, middle: 0, upper: 0, three: false, clipped: 4 }, water: 0, ignores_vines: true, stands_on: .Blocking, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.002, ground: .None }
+    Tree { log: bloodseed.states.of("oak_log[axis=y]"), leaves: bloodseed.states.of("oak_leaves[distance=7,persistent=false]"), trunk: .Straight, base: 4, a: 2, b: 0, crown: .Blob, radius: (2, 0), offset: (0, 0), height: (3, 0), size: Size { limit: 1, upper_limit: 0, lower: 0, middle: 0, upper: 1, three: false, clipped: -1 }, water: 0, ignores_vines: true, stands_on: .Floor, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.002, ground: .None }
+    Tree { log: bloodseed.states.of("spruce_log[axis=y]"), leaves: bloodseed.states.of("spruce_leaves[distance=7,persistent=false]"), trunk: .Straight, base: 6, a: 4, b: 0, crown: .Pine, radius: (1, 0), offset: (1, 0), height: (3, 1), size: Size { limit: 2, upper_limit: 0, lower: 0, middle: 0, upper: 2, three: false, clipped: -1 }, water: 0, ignores_vines: true, stands_on: .Floor, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.0, ground: .None }
+    Tree { log: bloodseed.states.of("oak_log[axis=y]"), leaves: bloodseed.states.of("oak_leaves[distance=7,persistent=false]"), trunk: .Straight, base: 5, a: 3, b: 0, crown: .Blob, radius: (3, 0), offset: (0, 0), height: (3, 0), size: Size { limit: 1, upper_limit: 0, lower: 0, middle: 0, upper: 1, three: false, clipped: -1 }, water: 1, ignores_vines: false, stands_on: .Floor, cocoa: 0.0, trunk_vines: false, leaf_vines: true, bees: 0.0, ground: .None }
+    Tree { log: bloodseed.states.of("jungle_log[axis=y]"), leaves: bloodseed.states.of("oak_leaves[distance=7,persistent=false]"), trunk: .Straight, base: 1, a: 0, b: 0, crown: .Bush, radius: (2, 0), offset: (1, 0), height: (2, 0), size: Size { limit: 0, upper_limit: 0, lower: 0, middle: 0, upper: 0, three: false, clipped: -1 }, water: 0, ignores_vines: false, stands_on: .BlockingNoLeaves, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.0, ground: .None }
+    Tree { log: bloodseed.states.of("jungle_log[axis=y]"), leaves: bloodseed.states.of("jungle_leaves[distance=7,persistent=false]"), trunk: .MegaJungle, base: 10, a: 2, b: 19, crown: .Jungle, radius: (2, 0), offset: (0, 0), height: (2, 0), size: Size { limit: 1, upper_limit: 0, lower: 1, middle: 0, upper: 2, three: false, clipped: -1 }, water: 0, ignores_vines: false, stands_on: .Floor, cocoa: 0.0, trunk_vines: true, leaf_vines: true, bees: 0.0, ground: .None }
+    Tree { log: bloodseed.states.of("jungle_log[axis=y]"), leaves: bloodseed.states.of("jungle_leaves[distance=7,persistent=false]"), trunk: .Straight, base: 4, a: 8, b: 0, crown: .Blob, radius: (2, 0), offset: (0, 0), height: (3, 0), size: Size { limit: 1, upper_limit: 0, lower: 0, middle: 0, upper: 1, three: false, clipped: -1 }, water: 0, ignores_vines: true, stands_on: .Floor, cocoa: 0.2, trunk_vines: true, leaf_vines: true, bees: 0.0, ground: .None }
+    Tree { log: bloodseed.states.of("dark_oak_log[axis=y]"), leaves: bloodseed.states.of("dark_oak_leaves[distance=7,persistent=false]"), trunk: .DarkOak, base: 6, a: 2, b: 1, crown: .DarkOak, radius: (0, 0), offset: (0, 0), height: (0, 0), size: Size { limit: 1, upper_limit: 1, lower: 0, middle: 1, upper: 2, three: true, clipped: -1 }, water: 2147483647, ignores_vines: true, stands_on: .Blocking, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.0, ground: .None }
+    Tree { log: bloodseed.states.of("birch_log[axis=y]"), leaves: bloodseed.states.of("birch_leaves[distance=7,persistent=false]"), trunk: .Straight, base: 5, a: 2, b: 0, crown: .Blob, radius: (2, 0), offset: (0, 0), height: (3, 0), size: Size { limit: 1, upper_limit: 0, lower: 0, middle: 0, upper: 1, three: false, clipped: -1 }, water: 0, ignores_vines: true, stands_on: .Floor, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.0, ground: .None }
+    Tree { log: bloodseed.states.of("spruce_log[axis=y]"), leaves: bloodseed.states.of("spruce_leaves[distance=7,persistent=false]"), trunk: .Giant, base: 13, a: 2, b: 14, crown: .MegaPine, radius: (0, 0), offset: (0, 0), height: (13, 4), size: Size { limit: 1, upper_limit: 0, lower: 1, middle: 0, upper: 2, three: false, clipped: -1 }, water: 0, ignores_vines: false, stands_on: .Floor, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.0, ground: .Some(bloodseed.states.of("podzol[snowy=false]")) }
+    Tree { log: bloodseed.states.of("spruce_log[axis=y]"), leaves: bloodseed.states.of("spruce_leaves[distance=7,persistent=false]"), trunk: .Giant, base: 13, a: 2, b: 14, crown: .MegaPine, radius: (0, 0), offset: (0, 0), height: (3, 4), size: Size { limit: 1, upper_limit: 0, lower: 1, middle: 0, upper: 2, three: false, clipped: -1 }, water: 0, ignores_vines: false, stands_on: .Floor, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.0, ground: .Some(bloodseed.states.of("podzol[snowy=false]")) }
+    Tree { log: bloodseed.states.of("acacia_log[axis=y]"), leaves: bloodseed.states.of("acacia_leaves[distance=7,persistent=false]"), trunk: .Forking, base: 5, a: 2, b: 2, crown: .Acacia, radius: (2, 0), offset: (0, 0), height: (0, 0), size: Size { limit: 1, upper_limit: 0, lower: 0, middle: 0, upper: 2, three: false, clipped: -1 }, water: 0, ignores_vines: true, stands_on: .Floor, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.0, ground: .None }
+    Tree { log: bloodseed.states.of("birch_log[axis=y]"), leaves: bloodseed.states.of("birch_leaves[distance=7,persistent=false]"), trunk: .Straight, base: 5, a: 2, b: 0, crown: .Blob, radius: (2, 0), offset: (0, 0), height: (3, 0), size: Size { limit: 1, upper_limit: 0, lower: 0, middle: 0, upper: 1, three: false, clipped: -1 }, water: 0, ignores_vines: true, stands_on: .Floor, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.02, ground: .None }
+    Tree { log: bloodseed.states.of("oak_log[axis=y]"), leaves: bloodseed.states.of("oak_leaves[distance=7,persistent=false]"), trunk: .Fancy, base: 3, a: 11, b: 0, crown: .Fancy, radius: (2, 0), offset: (4, 0), height: (4, 0), size: Size { limit: 0, upper_limit: 0, lower: 0, middle: 0, upper: 0, three: false, clipped: 4 }, water: 0, ignores_vines: true, stands_on: .Blocking, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.02, ground: .None }
+    Tree { log: bloodseed.states.of("oak_log[axis=y]"), leaves: bloodseed.states.of("oak_leaves[distance=7,persistent=false]"), trunk: .Straight, base: 4, a: 2, b: 0, crown: .Blob, radius: (2, 0), offset: (0, 0), height: (3, 0), size: Size { limit: 1, upper_limit: 0, lower: 0, middle: 0, upper: 1, three: false, clipped: -1 }, water: 0, ignores_vines: true, stands_on: .Floor, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.02, ground: .None }
+    Tree { log: bloodseed.states.of("birch_log[axis=y]"), leaves: bloodseed.states.of("birch_leaves[distance=7,persistent=false]"), trunk: .Straight, base: 5, a: 2, b: 6, crown: .Blob, radius: (2, 0), offset: (0, 0), height: (3, 0), size: Size { limit: 1, upper_limit: 0, lower: 0, middle: 0, upper: 1, three: false, clipped: -1 }, water: 0, ignores_vines: true, stands_on: .Floor, cocoa: 0.0, trunk_vines: false, leaf_vines: false, bees: 0.002, ground: .None }
+]
+
+/// Chances for some plans, tried in turn, and the plan for the rest.
+pub const PICKS: [Pick; 15] = [
+    Pick { count: 1, chances: [(0.1, 17), (0.0, 0), (0.0, 0), (0.0, 0), (0.0, 0)], rest: 18 }
+    Pick { count: 1, chances: [(0.33333334, 33), (0.0, 0), (0.0, 0), (0.0, 0), (0.0, 0)], rest: 34 }
+    Pick { count: 2, chances: [(0.666, 45), (0.1, 17), (0.0, 0), (0.0, 0), (0.0, 0)], rest: 18 }
+    Pick { count: 2, chances: [(0.2, 52), (0.1, 53), (0.0, 0), (0.0, 0), (0.0, 0)], rest: 54 }
+    Pick { count: 1, chances: [(0.33333334, 58), (0.0, 0), (0.0, 0), (0.0, 0), (0.0, 0)], rest: 45 }
+    Pick { count: 3, chances: [(0.1, 17), (0.5, 83), (0.33333334, 84), (0.0, 0), (0.0, 0)], rest: 85 }
+    Pick { count: 2, chances: [(0.1, 17), (0.5, 83), (0.0, 0), (0.0, 0), (0.0, 0)], rest: 85 }
+    Pick { count: 5, chances: [(0.025, 79), (0.05, 78), (0.6666667, 94), (0.2, 95), (0.1, 17)], rest: 18 }
+    Pick { count: 3, chances: [(0.025641026, 99), (0.30769232, 100), (0.33333334, 58), (0.0, 0), (0.0, 0)], rest: 45 }
+    Pick { count: 1, chances: [(0.8, 106), (0.0, 0), (0.0, 0), (0.0, 0), (0.0, 0)], rest: 18 }
+    Pick { count: 2, chances: [(0.2, 126), (0.1, 127), (0.0, 0), (0.0, 0), (0.0, 0)], rest: 128 }
+    Pick { count: 1, chances: [(0.5, 133), (0.0, 0), (0.0, 0), (0.0, 0), (0.0, 0)], rest: 52 }
+    Pick { count: 5, chances: [(0.025, 78), (0.05, 79), (0.6666667, 94), (0.2, 95), (0.1, 17)], rest: 18 }
+    Pick { count: 2, chances: [(0.33333334, 99), (0.33333334, 58), (0.0, 0), (0.0, 0), (0.0, 0)], rest: 45 }
+    Pick { count: 3, chances: [(0.05, 17), (0.15, 83), (0.7, 84), (0.0, 0), (0.0, 0)], rest: 139 }
+]
+
+/// Blocks that a disk takes the place of.
+pub const INSTEAD: [[u16; 7]; 3] = [
+    [bloodseed.states.of("dirt"), bloodseed.states.of("grass_block[snowy=false]"), bloodseed.states.of("dirt"), bloodseed.states.of("dirt"), bloodseed.states.of("dirt"), bloodseed.states.of("dirt"), bloodseed.states.of("dirt")]
+    [bloodseed.states.of("dirt"), bloodseed.states.of("clay"), bloodseed.states.of("dirt"), bloodseed.states.of("dirt"), bloodseed.states.of("dirt"), bloodseed.states.of("dirt"), bloodseed.states.of("dirt")]
+    [bloodseed.states.of("dirt"), bloodseed.states.of("grass_block[snowy=false]"), bloodseed.states.of("podzol[snowy=false]"), bloodseed.states.of("coarse_dirt"), bloodseed.states.of("mycelium[snowy=false]"), bloodseed.states.of("snow_block"), bloodseed.states.of("ice")]
+]
+
+/// What is placed: the step of the game, the place in its list, and the plan. `of` says which part belongs to a biome.
+pub const ORDER: [Entry; 1191] = [
+    Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }
+    Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }
+    Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }
+    Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }
+    Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 19 }, Entry { step: 8, place: 1, plan: 20 }, Entry { step: 8, place: 2, plan: 21 }
+    Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }, Entry { step: 8, place: 5, plan: 24 }, Entry { step: 8, place: 6, plan: 25 }
+    Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }, Entry { step: 8, place: 9, plan: 28 }, Entry { step: 8, place: 10, plan: 29 }
+    Entry { step: 8, place: 11, plan: 30 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }
+    Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }
+    Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }
+    Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }
+    Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 32 }
+    Entry { step: 8, place: 1, plan: 35 }, Entry { step: 8, place: 2, plan: 36 }, Entry { step: 8, place: 3, plan: 37 }, Entry { step: 8, place: 4, plan: 22 }
+    Entry { step: 8, place: 5, plan: 23 }, Entry { step: 8, place: 6, plan: 24 }, Entry { step: 8, place: 7, plan: 25 }, Entry { step: 8, place: 8, plan: 26 }
+    Entry { step: 8, place: 9, plan: 27 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 1 }, Entry { step: 3, place: 0, plan: 38 }
+    Entry { step: 3, place: 1, plan: 2 }, Entry { step: 4, place: 0, plan: 39 }, Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }
+    Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }
+    Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }
+    Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }
+    Entry { step: 8, place: 0, plan: 20 }, Entry { step: 8, place: 1, plan: 21 }, Entry { step: 8, place: 2, plan: 40 }, Entry { step: 8, place: 3, plan: 22 }
+    Entry { step: 8, place: 4, plan: 23 }, Entry { step: 8, place: 5, plan: 41 }, Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 42 }
+    Entry { step: 8, place: 8, plan: 26 }, Entry { step: 8, place: 9, plan: 27 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }
+    Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }
+    Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }
+    Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }
+    Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }
+    Entry { step: 6, place: 14, plan: 43 }, Entry { step: 7, place: 0, plan: 44 }, Entry { step: 8, place: 0, plan: 46 }, Entry { step: 8, place: 1, plan: 20 }
+    Entry { step: 8, place: 2, plan: 21 }, Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }, Entry { step: 8, place: 5, plan: 24 }
+    Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }, Entry { step: 9, place: 0, plan: 31 }
+    Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }
+    Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }
+    Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }
+    Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }
+    Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 51 }, Entry { step: 8, place: 1, plan: 55 }, Entry { step: 8, place: 2, plan: 20 }
+    Entry { step: 8, place: 3, plan: 56 }, Entry { step: 8, place: 4, plan: 22 }, Entry { step: 8, place: 5, plan: 23 }, Entry { step: 8, place: 6, plan: 24 }
+    Entry { step: 8, place: 7, plan: 25 }, Entry { step: 8, place: 8, plan: 26 }, Entry { step: 8, place: 9, plan: 27 }, Entry { step: 9, place: 0, plan: 31 }
+    Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }
+    Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }
+    Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }
+    Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }
+    Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 57 }, Entry { step: 8, place: 1, plan: 59 }, Entry { step: 8, place: 2, plan: 20 }
+    Entry { step: 8, place: 3, plan: 60 }, Entry { step: 8, place: 4, plan: 61 }, Entry { step: 8, place: 5, plan: 62 }, Entry { step: 8, place: 6, plan: 22 }
+    Entry { step: 8, place: 7, plan: 23 }, Entry { step: 8, place: 8, plan: 24 }, Entry { step: 8, place: 9, plan: 25 }, Entry { step: 8, place: 10, plan: 26 }
+    Entry { step: 8, place: 11, plan: 27 }, Entry { step: 8, place: 12, plan: 63 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }
+    Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 38 }, Entry { step: 3, place: 1, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }
+    Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }
+    Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }
+    Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 15 }, Entry { step: 8, place: 0, plan: 64 }
+    Entry { step: 8, place: 1, plan: 65 }, Entry { step: 8, place: 2, plan: 66 }, Entry { step: 8, place: 3, plan: 67 }, Entry { step: 8, place: 4, plan: 68 }
+    Entry { step: 8, place: 5, plan: 69 }, Entry { step: 8, place: 6, plan: 70 }, Entry { step: 8, place: 7, plan: 22 }, Entry { step: 8, place: 8, plan: 23 }
+    Entry { step: 8, place: 9, plan: 71 }, Entry { step: 8, place: 10, plan: 25 }, Entry { step: 8, place: 11, plan: 26 }, Entry { step: 8, place: 12, plan: 27 }
+    Entry { step: 8, place: 13, plan: 72 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }
+    Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }
+    Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }
+    Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }
+    Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 19 }
+    Entry { step: 8, place: 1, plan: 20 }, Entry { step: 8, place: 2, plan: 21 }, Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }
+    Entry { step: 8, place: 5, plan: 24 }, Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }
+    Entry { step: 8, place: 9, plan: 73 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }
+    Entry { step: 2, place: 0, plan: 74 }, Entry { step: 2, place: 1, plan: 75 }, Entry { step: 3, place: 0, plan: 2 }, Entry { step: 4, place: 0, plan: 76 }
+    Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }
+    Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }
+    Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }
+    Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 19 }, Entry { step: 8, place: 1, plan: 20 }
+    Entry { step: 8, place: 2, plan: 21 }, Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }, Entry { step: 8, place: 5, plan: 24 }
+    Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }, Entry { step: 9, place: 0, plan: 31 }
+    Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }
+    Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }
+    Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }
+    Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }
+    Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 19 }, Entry { step: 8, place: 1, plan: 20 }, Entry { step: 8, place: 2, plan: 21 }
+    Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }, Entry { step: 8, place: 5, plan: 24 }, Entry { step: 8, place: 6, plan: 25 }
+    Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }
+    Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }
+    Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }
+    Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }
+    Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }
+    Entry { step: 8, place: 0, plan: 77 }, Entry { step: 8, place: 1, plan: 20 }, Entry { step: 8, place: 2, plan: 21 }, Entry { step: 8, place: 3, plan: 22 }
+    Entry { step: 8, place: 4, plan: 23 }, Entry { step: 8, place: 5, plan: 24 }, Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 26 }
+    Entry { step: 8, place: 8, plan: 27 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }
+    Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }
+    Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }
+    Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }
+    Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 80 }
+    Entry { step: 8, place: 1, plan: 61 }, Entry { step: 8, place: 2, plan: 62 }, Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }
+    Entry { step: 8, place: 5, plan: 24 }, Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }
+    Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }
+    Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }
+    Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }
+    Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }
+    Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 20 }, Entry { step: 8, place: 1, plan: 21 }
+    Entry { step: 8, place: 2, plan: 22 }, Entry { step: 8, place: 3, plan: 23 }, Entry { step: 8, place: 4, plan: 24 }, Entry { step: 8, place: 5, plan: 25 }
+    Entry { step: 8, place: 6, plan: 26 }, Entry { step: 8, place: 7, plan: 27 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 1 }
+    Entry { step: 3, place: 0, plan: 2 }, Entry { step: 4, place: 0, plan: 39 }, Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }
+    Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }
+    Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }
+    Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }
+    Entry { step: 8, place: 0, plan: 20 }, Entry { step: 8, place: 1, plan: 21 }, Entry { step: 8, place: 2, plan: 40 }, Entry { step: 8, place: 3, plan: 22 }
+    Entry { step: 8, place: 4, plan: 23 }, Entry { step: 8, place: 5, plan: 41 }, Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 42 }
+    Entry { step: 8, place: 8, plan: 26 }, Entry { step: 8, place: 9, plan: 27 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }
+    Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }
+    Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }
+    Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }
+    Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }
+    Entry { step: 6, place: 14, plan: 43 }, Entry { step: 7, place: 0, plan: 44 }, Entry { step: 8, place: 0, plan: 81 }, Entry { step: 8, place: 1, plan: 20 }
+    Entry { step: 8, place: 2, plan: 21 }, Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }, Entry { step: 8, place: 5, plan: 24 }
+    Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }, Entry { step: 9, place: 0, plan: 31 }
+    Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }
+    Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }
+    Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }
+    Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }
+    Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 82 }, Entry { step: 8, place: 1, plan: 86 }, Entry { step: 8, place: 2, plan: 87 }
+    Entry { step: 8, place: 3, plan: 88 }, Entry { step: 8, place: 4, plan: 22 }, Entry { step: 8, place: 5, plan: 23 }, Entry { step: 8, place: 6, plan: 24 }
+    Entry { step: 8, place: 7, plan: 25 }, Entry { step: 8, place: 8, plan: 26 }, Entry { step: 8, place: 9, plan: 27 }, Entry { step: 8, place: 10, plan: 89 }
+    Entry { step: 8, place: 11, plan: 90 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }
+    Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }
+    Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }
+    Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }
+    Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 91 }
+    Entry { step: 8, place: 1, plan: 87 }, Entry { step: 8, place: 2, plan: 88 }, Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }
+    Entry { step: 8, place: 5, plan: 24 }, Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }
+    Entry { step: 8, place: 9, plan: 89 }, Entry { step: 8, place: 10, plan: 90 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }
+    Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }
+    Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }
+    Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }
+    Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }
+    Entry { step: 8, place: 0, plan: 19 }, Entry { step: 8, place: 1, plan: 20 }, Entry { step: 8, place: 2, plan: 21 }, Entry { step: 8, place: 3, plan: 22 }
+    Entry { step: 8, place: 4, plan: 23 }, Entry { step: 8, place: 5, plan: 24 }, Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 26 }
+    Entry { step: 8, place: 8, plan: 27 }, Entry { step: 8, place: 9, plan: 92 }, Entry { step: 8, place: 10, plan: 29 }, Entry { step: 8, place: 11, plan: 30 }
+    Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }
+    Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }
+    Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }
+    Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }
+    Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 51 }, Entry { step: 8, place: 1, plan: 93 }
+    Entry { step: 8, place: 2, plan: 20 }, Entry { step: 8, place: 3, plan: 56 }, Entry { step: 8, place: 4, plan: 22 }, Entry { step: 8, place: 5, plan: 23 }
+    Entry { step: 8, place: 6, plan: 24 }, Entry { step: 8, place: 7, plan: 25 }, Entry { step: 8, place: 8, plan: 26 }, Entry { step: 8, place: 9, plan: 27 }
+    Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }
+    Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }
+    Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }
+    Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }
+    Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 96 }, Entry { step: 8, place: 1, plan: 51 }
+    Entry { step: 8, place: 2, plan: 20 }, Entry { step: 8, place: 3, plan: 56 }, Entry { step: 8, place: 4, plan: 22 }, Entry { step: 8, place: 5, plan: 23 }
+    Entry { step: 8, place: 6, plan: 24 }, Entry { step: 8, place: 7, plan: 25 }, Entry { step: 8, place: 8, plan: 26 }, Entry { step: 8, place: 9, plan: 27 }
+    Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }
+    Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }
+    Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }
+    Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }
+    Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 57 }, Entry { step: 8, place: 1, plan: 59 }
+    Entry { step: 8, place: 2, plan: 20 }, Entry { step: 8, place: 3, plan: 60 }, Entry { step: 8, place: 4, plan: 61 }, Entry { step: 8, place: 5, plan: 62 }
+    Entry { step: 8, place: 6, plan: 22 }, Entry { step: 8, place: 7, plan: 23 }, Entry { step: 8, place: 8, plan: 24 }, Entry { step: 8, place: 9, plan: 25 }
+    Entry { step: 8, place: 10, plan: 26 }, Entry { step: 8, place: 11, plan: 27 }, Entry { step: 8, place: 12, plan: 97 }, Entry { step: 9, place: 0, plan: 31 }
+    Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 2, place: 0, plan: 98 }, Entry { step: 3, place: 0, plan: 2 }
+    Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }
+    Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }
+    Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }
+    Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 57 }, Entry { step: 8, place: 1, plan: 101 }
+    Entry { step: 8, place: 2, plan: 20 }, Entry { step: 8, place: 3, plan: 102 }, Entry { step: 8, place: 4, plan: 67 }, Entry { step: 8, place: 5, plan: 103 }
+    Entry { step: 8, place: 6, plan: 104 }, Entry { step: 8, place: 7, plan: 22 }, Entry { step: 8, place: 8, plan: 23 }, Entry { step: 8, place: 9, plan: 24 }
+    Entry { step: 8, place: 10, plan: 25 }, Entry { step: 8, place: 11, plan: 26 }, Entry { step: 8, place: 12, plan: 27 }, Entry { step: 8, place: 13, plan: 63 }
+    Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }
+    Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }
+    Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }
+    Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }
+    Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 105 }, Entry { step: 8, place: 1, plan: 107 }
+    Entry { step: 8, place: 2, plan: 87 }, Entry { step: 8, place: 3, plan: 108 }, Entry { step: 8, place: 4, plan: 22 }, Entry { step: 8, place: 5, plan: 23 }
+    Entry { step: 8, place: 6, plan: 24 }, Entry { step: 8, place: 7, plan: 25 }, Entry { step: 8, place: 8, plan: 26 }, Entry { step: 8, place: 9, plan: 27 }
+    Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }
+    Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }
+    Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }
+    Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 109 }
+    Entry { step: 6, place: 12, plan: 14 }, Entry { step: 6, place: 13, plan: 15 }, Entry { step: 6, place: 14, plan: 16 }, Entry { step: 8, place: 0, plan: 21 }
+    Entry { step: 8, place: 1, plan: 110 }, Entry { step: 8, place: 2, plan: 22 }, Entry { step: 8, place: 3, plan: 23 }, Entry { step: 8, place: 4, plan: 111 }
+    Entry { step: 8, place: 5, plan: 25 }, Entry { step: 8, place: 6, plan: 112 }, Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }
+    Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }
+    Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }
+    Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }
+    Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 109 }
+    Entry { step: 6, place: 12, plan: 14 }, Entry { step: 6, place: 13, plan: 15 }, Entry { step: 6, place: 14, plan: 16 }, Entry { step: 8, place: 0, plan: 113 }
+    Entry { step: 8, place: 1, plan: 21 }, Entry { step: 8, place: 2, plan: 110 }, Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }
+    Entry { step: 8, place: 5, plan: 111 }, Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 112 }, Entry { step: 8, place: 8, plan: 26 }
+    Entry { step: 8, place: 9, plan: 27 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }
+    Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }
+    Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }
+    Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }
+    Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 19 }
+    Entry { step: 8, place: 1, plan: 20 }, Entry { step: 8, place: 2, plan: 21 }, Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }
+    Entry { step: 8, place: 5, plan: 24 }, Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }
+    Entry { step: 8, place: 9, plan: 117 }, Entry { step: 8, place: 10, plan: 118 }, Entry { step: 8, place: 11, plan: 119 }, Entry { step: 9, place: 0, plan: 31 }
+    Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }
+    Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }
+    Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }
+    Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }
+    Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 19 }, Entry { step: 8, place: 1, plan: 20 }, Entry { step: 8, place: 2, plan: 21 }
+    Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }, Entry { step: 8, place: 5, plan: 24 }, Entry { step: 8, place: 6, plan: 25 }
+    Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }, Entry { step: 8, place: 9, plan: 118 }, Entry { step: 8, place: 10, plan: 120 }
+    Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }
+    Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }
+    Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }
+    Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }
+    Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 19 }, Entry { step: 8, place: 1, plan: 20 }
+    Entry { step: 8, place: 2, plan: 21 }, Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }, Entry { step: 8, place: 5, plan: 24 }
+    Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }, Entry { step: 8, place: 9, plan: 121 }
+    Entry { step: 8, place: 10, plan: 29 }, Entry { step: 8, place: 11, plan: 30 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }
+    Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }
+    Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }
+    Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }
+    Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }
+    Entry { step: 8, place: 0, plan: 19 }, Entry { step: 8, place: 1, plan: 20 }, Entry { step: 8, place: 2, plan: 21 }, Entry { step: 8, place: 3, plan: 22 }
+    Entry { step: 8, place: 4, plan: 23 }, Entry { step: 8, place: 5, plan: 24 }, Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 26 }
+    Entry { step: 8, place: 8, plan: 27 }, Entry { step: 8, place: 9, plan: 122 }, Entry { step: 8, place: 10, plan: 29 }, Entry { step: 9, place: 0, plan: 31 }
+    Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }
+    Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }
+    Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }
+    Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }
+    Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 19 }, Entry { step: 8, place: 1, plan: 20 }, Entry { step: 8, place: 2, plan: 21 }
+    Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }, Entry { step: 8, place: 5, plan: 24 }, Entry { step: 8, place: 6, plan: 25 }
+    Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }, Entry { step: 8, place: 9, plan: 122 }, Entry { step: 8, place: 10, plan: 29 }
+    Entry { step: 8, place: 11, plan: 120 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }
+    Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }
+    Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }
+    Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }
+    Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 19 }
+    Entry { step: 8, place: 1, plan: 20 }, Entry { step: 8, place: 2, plan: 21 }, Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }
+    Entry { step: 8, place: 5, plan: 24 }, Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }
+    Entry { step: 8, place: 9, plan: 123 }, Entry { step: 8, place: 10, plan: 29 }, Entry { step: 8, place: 11, plan: 30 }, Entry { step: 9, place: 0, plan: 31 }
+    Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }
+    Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }
+    Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }
+    Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }
+    Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 32 }, Entry { step: 8, place: 1, plan: 124 }, Entry { step: 8, place: 2, plan: 35 }
+    Entry { step: 8, place: 3, plan: 36 }, Entry { step: 8, place: 4, plan: 37 }, Entry { step: 8, place: 5, plan: 24 }, Entry { step: 8, place: 6, plan: 22 }
+    Entry { step: 8, place: 7, plan: 23 }, Entry { step: 8, place: 8, plan: 25 }, Entry { step: 8, place: 9, plan: 26 }, Entry { step: 8, place: 10, plan: 27 }
+    Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }
+    Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }
+    Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }
+    Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }
+    Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 125 }, Entry { step: 8, place: 1, plan: 129 }
+    Entry { step: 8, place: 2, plan: 130 }, Entry { step: 8, place: 3, plan: 21 }, Entry { step: 8, place: 4, plan: 22 }, Entry { step: 8, place: 5, plan: 23 }
+    Entry { step: 8, place: 6, plan: 24 }, Entry { step: 8, place: 7, plan: 25 }, Entry { step: 8, place: 8, plan: 26 }, Entry { step: 8, place: 9, plan: 27 }
+    Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }
+    Entry { step: 3, place: 1, plan: 38 }, Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }
+    Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }
+    Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }
+    Entry { step: 6, place: 11, plan: 15 }, Entry { step: 8, place: 0, plan: 64 }, Entry { step: 8, place: 1, plan: 65 }, Entry { step: 8, place: 2, plan: 66 }
+    Entry { step: 8, place: 3, plan: 67 }, Entry { step: 8, place: 4, plan: 68 }, Entry { step: 8, place: 5, plan: 69 }, Entry { step: 8, place: 6, plan: 70 }
+    Entry { step: 8, place: 7, plan: 22 }, Entry { step: 8, place: 8, plan: 23 }, Entry { step: 8, place: 9, plan: 71 }, Entry { step: 8, place: 10, plan: 25 }
+    Entry { step: 8, place: 11, plan: 26 }, Entry { step: 8, place: 12, plan: 27 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }
+    Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }, Entry { step: 4, place: 0, plan: 131 }, Entry { step: 4, place: 1, plan: 132 }
+    Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }
+    Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }
+    Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }
+    Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 77 }, Entry { step: 8, place: 1, plan: 20 }
+    Entry { step: 8, place: 2, plan: 21 }, Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }, Entry { step: 8, place: 5, plan: 24 }
+    Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }, Entry { step: 9, place: 0, plan: 31 }
+    Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }
+    Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }
+    Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }
+    Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }
+    Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 86 }, Entry { step: 8, place: 1, plan: 87 }, Entry { step: 8, place: 2, plan: 88 }
+    Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }, Entry { step: 8, place: 5, plan: 24 }, Entry { step: 8, place: 6, plan: 25 }
+    Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }, Entry { step: 8, place: 9, plan: 89 }, Entry { step: 8, place: 10, plan: 90 }
+    Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }
+    Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }
+    Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }
+    Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }
+    Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 51 }, Entry { step: 8, place: 1, plan: 134 }
+    Entry { step: 8, place: 2, plan: 20 }, Entry { step: 8, place: 3, plan: 56 }, Entry { step: 8, place: 4, plan: 22 }, Entry { step: 8, place: 5, plan: 23 }
+    Entry { step: 8, place: 6, plan: 24 }, Entry { step: 8, place: 7, plan: 25 }, Entry { step: 8, place: 8, plan: 26 }, Entry { step: 8, place: 9, plan: 27 }
+    Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }
+    Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }
+    Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }
+    Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }
+    Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 135 }, Entry { step: 8, place: 1, plan: 51 }
+    Entry { step: 8, place: 2, plan: 20 }, Entry { step: 8, place: 3, plan: 56 }, Entry { step: 8, place: 4, plan: 22 }, Entry { step: 8, place: 5, plan: 23 }
+    Entry { step: 8, place: 6, plan: 24 }, Entry { step: 8, place: 7, plan: 25 }, Entry { step: 8, place: 8, plan: 26 }, Entry { step: 8, place: 9, plan: 27 }
+    Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 2, place: 0, plan: 98 }
+    Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }
+    Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }
+    Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }
+    Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 57 }
+    Entry { step: 8, place: 1, plan: 136 }, Entry { step: 8, place: 2, plan: 20 }, Entry { step: 8, place: 3, plan: 102 }, Entry { step: 8, place: 4, plan: 67 }
+    Entry { step: 8, place: 5, plan: 103 }, Entry { step: 8, place: 6, plan: 104 }, Entry { step: 8, place: 7, plan: 22 }, Entry { step: 8, place: 8, plan: 23 }
+    Entry { step: 8, place: 9, plan: 24 }, Entry { step: 8, place: 10, plan: 25 }, Entry { step: 8, place: 11, plan: 26 }, Entry { step: 8, place: 12, plan: 27 }
+    Entry { step: 8, place: 13, plan: 63 }, Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }
+    Entry { step: 3, place: 0, plan: 2 }, Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }
+    Entry { step: 6, place: 3, plan: 6 }, Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }
+    Entry { step: 6, place: 7, plan: 10 }, Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }
+    Entry { step: 6, place: 11, plan: 14 }, Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 137 }
+    Entry { step: 8, place: 1, plan: 20 }, Entry { step: 8, place: 2, plan: 66 }, Entry { step: 8, place: 3, plan: 22 }, Entry { step: 8, place: 4, plan: 23 }
+    Entry { step: 8, place: 5, plan: 24 }, Entry { step: 8, place: 6, plan: 25 }, Entry { step: 8, place: 7, plan: 26 }, Entry { step: 8, place: 8, plan: 27 }
+    Entry { step: 9, place: 0, plan: 31 }, Entry { step: 1, place: 0, plan: 0 }, Entry { step: 1, place: 1, plan: 1 }, Entry { step: 3, place: 0, plan: 2 }
+    Entry { step: 6, place: 0, plan: 3 }, Entry { step: 6, place: 1, plan: 4 }, Entry { step: 6, place: 2, plan: 5 }, Entry { step: 6, place: 3, plan: 6 }
+    Entry { step: 6, place: 4, plan: 7 }, Entry { step: 6, place: 5, plan: 8 }, Entry { step: 6, place: 6, plan: 9 }, Entry { step: 6, place: 7, plan: 10 }
+    Entry { step: 6, place: 8, plan: 11 }, Entry { step: 6, place: 9, plan: 12 }, Entry { step: 6, place: 10, plan: 13 }, Entry { step: 6, place: 11, plan: 14 }
+    Entry { step: 6, place: 12, plan: 15 }, Entry { step: 6, place: 13, plan: 16 }, Entry { step: 8, place: 0, plan: 138 }, Entry { step: 8, place: 1, plan: 140 }
+    Entry { step: 8, place: 2, plan: 87 }, Entry { step: 8, place: 3, plan: 88 }, Entry { step: 8, place: 4, plan: 22 }, Entry { step: 8, place: 5, plan: 23 }
+    Entry { step: 8, place: 6, plan: 24 }, Entry { step: 8, place: 7, plan: 25 }, Entry { step: 8, place: 8, plan: 26 }, Entry { step: 8, place: 9, plan: 27 }
+    Entry { step: 8, place: 10, plan: 89 }, Entry { step: 8, place: 11, plan: 90 }, Entry { step: 9, place: 0, plan: 31 }
+]
+
+/// Where the lists start, and where the last one ends.
+const STARTS: [u16; 42] = [0, 30, 58, 87, 116, 144, 175, 206, 234, 264, 291, 318, 345, 371, 399, 428, 458, 487, 517, 545, 573, 604, 637, 665, 693, 722, 752, 781, 811, 840, 870, 900, 929, 957, 987, 1016, 1045, 1073, 1101, 1134, 1161, 1191]
+
+/// Biomes and their lists.
+const LISTS: [(u8, u8); 68] = [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), (7, 7), (10, 8), (11, 9), (12, 10), (13, 10), (14, 11), (15, 11), (16, 12), (17, 13), (18, 4), (19, 5), (20, 14), (21, 15), (22, 15), (23, 16), (24, 17), (25, 12), (26, 12), (27, 18), (28, 18), (29, 19), (30, 20), (31, 20), (32, 21), (33, 21), (34, 14), (35, 22), (36, 22), (37, 23), (38, 24), (39, 23), (44, 25), (45, 26), (46, 27), (47, 28), (48, 29), (49, 30), (50, 8), (129, 31), (130, 13), (131, 3), (132, 32), (133, 5), (134, 33), (140, 34), (149, 35), (151, 16), (155, 36), (156, 36), (157, 37), (158, 20), (160, 38), (161, 38), (162, 3), (163, 39), (164, 39), (165, 23), (166, 24), (167, 23), (168, 40), (169, 40)]

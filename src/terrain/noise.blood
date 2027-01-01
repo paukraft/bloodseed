@@ -155,11 +155,12 @@ fn octave_shuffle_slow(mut r: bloodseed.java_random.Random, mut p: [u8; 256]) {
     }
 }
 
-@overflow(wrap)
-pub fn Octave.new(mut r: bloodseed.java_random.Random) -> Octave {
+/// Fills `p[0..256]` with a Java-identical Fisher-Yates shuffle using 8-lane SIMD LCG and magic division, returning `(x, y, z)`.
+@inline(always) @overflow(wrap)
+fn fill_octave_256(mut r: bloodseed.java_random.Random, mut p: [u8; 256]) -> (f64, f64, f64) {
     let (x, y, z) = (r.double() * 256.0, r.double() * 256.0, r.double() * 256.0)
     let saved = r.state
-    let p = IDENTITY
+    p = IDENTITY
     let mask = std.simd.u64x8.splat(LCG_MASK)
     let a8 = std.simd.u64x8.splat(STEP8_A)
     let c8 = std.simd.u64x8.splat(STEP8_C)
@@ -194,7 +195,29 @@ pub fn Octave.new(mut r: bloodseed.java_random.Random) -> Octave {
     } else {
         r.state = v.lane(7)
     }
+    (x, y, z)
+}
+
+@overflow(wrap)
+pub fn Octave.new(mut r: bloodseed.java_random.Random) -> Octave {
+    let p: [u8; 256] = [0; 256]
+    let (x, y, z) = fill_octave_256(mut r, mut p)
     Octave { x, y, z, p }
+}
+
+/// Fills `p[0..512]` with a doubled permutation table directly in place, returning `(x, y, z)`.
+@overflow(wrap)
+pub fn fill_octave_doubled(mut r: bloodseed.java_random.Random, mut p: [u8; 512]) -> (f64, f64, f64) {
+    let tmp: [u8; 256] = [0; 256]
+    let (x, y, z) = fill_octave_256(mut r, mut tmp)
+    let k: u64 = 0
+    while k < 256 {
+        let v = std.simd.u8x64.load_slice(tmp, k)
+        std.simd.u8x64.store_slice(v, mut p, k)
+        std.simd.u8x64.store_slice(v, mut p, k + 256)
+        k += 64
+    }
+    (x, y, z)
 }
 
 @inline(always) @overflow(wrap)
@@ -255,6 +278,55 @@ pub struct Octaves { pub list: Vec<Octave> }
 
 pub fn Octaves.new(mut r: bloodseed.java_random.Random, n: u64) -> Octaves { Octaves { list: [Octave.new(mut r) for _ in 0..n] } }
 
+@inline(always) @overflow(wrap)
+fn height_4(q0: Octave, q1: Octave, q2: Octave, q3: Octave, xv: simd<f64, 4>, zv: simd<f64, 4>, sv: simd<f64, 4>, wv: simd<f64, 4>) -> [f64; 4] {
+    let one = std.simd.f64x4.splat(1.0)
+    let zero = std.simd.f64x4.splat(0.0)
+    let fx = wrap4(xv * sv) + std.simd.f64x4.from_array([q0.x, q1.x, q2.x, q3.x])
+    let fz = wrap4(zv * sv) + std.simd.f64x4.from_array([q0.z, q1.z, q2.z, q3.z])
+    let ix = floor4(fx)
+    let iz = floor4(fz)
+    let dx = fx - ix
+    let dz = fz - iz
+    let dx1 = dx - one
+    let dz1 = dz - one
+    let u = fade4(dx)
+    let w = fade4(dz)
+    let ixa = ix.to_array()
+    let iza = iz.to_array()
+    let (i0, k0) = (mod256(ixa[0]), mod256(iza[0]))
+    let (i1, k1) = (mod256(ixa[1]), mod256(iza[1]))
+    let (i2, k2) = (mod256(ixa[2]), mod256(iza[2]))
+    let (i3, k3) = (mod256(ixa[3]), mod256(iza[3]))
+    let (aa0, ba0) = (q0.p[q0.p[i0].to_u64()].to_u64() + k0, q0.p[q0.p[(i0 + 1) & 255].to_u64()].to_u64() + k0)
+    let (aa1, ba1) = (q1.p[q1.p[i1].to_u64()].to_u64() + k1, q1.p[q1.p[(i1 + 1) & 255].to_u64()].to_u64() + k1)
+    let (aa2, ba2) = (q2.p[q2.p[i2].to_u64()].to_u64() + k2, q2.p[q2.p[(i2 + 1) & 255].to_u64()].to_u64() + k2)
+    let (aa3, ba3) = (q3.p[q3.p[i3].to_u64()].to_u64() + k3, q3.p[q3.p[(i3 + 1) & 255].to_u64()].to_u64() + k3)
+    let (h00_0, h10_0, h01_0, h11_0) = ((q0.p[aa0 & 255] & 15).to_u64(), (q0.p[ba0 & 255] & 15).to_u64(), (q0.p[(aa0 + 1) & 255] & 15).to_u64(), (q0.p[(ba0 + 1) & 255] & 15).to_u64())
+    let (h00_1, h10_1, h01_1, h11_1) = ((q1.p[aa1 & 255] & 15).to_u64(), (q1.p[ba1 & 255] & 15).to_u64(), (q1.p[(aa1 + 1) & 255] & 15).to_u64(), (q1.p[(ba1 + 1) & 255] & 15).to_u64())
+    let (h00_2, h10_2, h01_2, h11_2) = ((q2.p[aa2 & 255] & 15).to_u64(), (q2.p[ba2 & 255] & 15).to_u64(), (q2.p[(aa2 + 1) & 255] & 15).to_u64(), (q2.p[(ba2 + 1) & 255] & 15).to_u64())
+    let (h00_3, h10_3, h01_3, h11_3) = ((q3.p[aa3 & 255] & 15).to_u64(), (q3.p[ba3 & 255] & 15).to_u64(), (q3.p[(aa3 + 1) & 255] & 15).to_u64(), (q3.p[(ba3 + 1) & 255] & 15).to_u64())
+    let s00 = std.simd.f64x4.from_array([SLOPES_X[h00_0], SLOPES_X[h00_1], SLOPES_X[h00_2], SLOPES_X[h00_3]]) * dx + std.simd.f64x4.from_array([SLOPES_Z[h00_0], SLOPES_Z[h00_1], SLOPES_Z[h00_2], SLOPES_Z[h00_3]]) * dz + zero
+    let s10 = std.simd.f64x4.from_array([SLOPES_X[h10_0], SLOPES_X[h10_1], SLOPES_X[h10_2], SLOPES_X[h10_3]]) * dx1 + std.simd.f64x4.from_array([SLOPES_Z[h10_0], SLOPES_Z[h10_1], SLOPES_Z[h10_2], SLOPES_Z[h10_3]]) * dz
+    let s01 = std.simd.f64x4.from_array([SLOPES_X[h01_0], SLOPES_X[h01_1], SLOPES_X[h01_2], SLOPES_X[h01_3]]) * dx + std.simd.f64x4.from_array([SLOPES_Z[h01_0], SLOPES_Z[h01_1], SLOPES_Z[h01_2], SLOPES_Z[h01_3]]) * dz1
+    let s11 = std.simd.f64x4.from_array([SLOPES_X[h11_0], SLOPES_X[h11_1], SLOPES_X[h11_2], SLOPES_X[h11_3]]) * dx1 + std.simd.f64x4.from_array([SLOPES_Z[h11_0], SLOPES_Z[h11_1], SLOPES_Z[h11_2], SLOPES_Z[h11_3]]) * dz1
+    (mix4(w, mix4(u, s00, s10), mix4(u, s01, s11)) * wv).to_array()
+}
+
+@inline(always) @overflow(wrap)
+fn height_1(q: Octave, x: f64, z: f64, size: f64) -> f64 {
+    let (fx, fz) = (wrap(x * size) + q.x, wrap(z * size) + q.z)
+    let (ix, iz) = (std.f64.floor(fx), std.f64.floor(fz))
+    let (dx, dz) = (fx - ix, fz - iz)
+    let (u, w) = (fade(dx), fade(dz))
+    let (ii, kk) = (mod256(ix), mod256(iz))
+    let (aa, ba) = (q.p[q.p[ii].to_u64()].to_u64() + kk, q.p[q.p[(ii + 1) & 255].to_u64()].to_u64() + kk)
+    let (h00, h10, h01, h11) = ((q.p[aa & 255] & 15).to_u64(), (q.p[ba & 255] & 15).to_u64(), (q.p[(aa + 1) & 255] & 15).to_u64(), (q.p[(ba + 1) & 255] & 15).to_u64())
+    let low = mix(u, SLOPES_X[h00] * dx + SLOPES_Z[h00] * dz + 0.0, SLOPES_X[h10] * (dx - 1.0) + SLOPES_Z[h10] * dz)
+    let high = mix(u, SLOPES_X[h01] * dx + SLOPES_Z[h01] * (dz - 1.0), SLOPES_X[h11] * (dx - 1.0) + SLOPES_Z[h11] * (dz - 1.0))
+    mix(w, low, high)
+}
+
 /// Perlin octaves as a height: a wave twice as long is twice as high. `y` plays no part.
 @overflow(wrap)
 pub fn Octaves.height(o: Octaves, x: f64, z: f64, step: f64, most: f64) -> f64 {
@@ -262,8 +334,8 @@ pub fn Octaves.height(o: Octaves, x: f64, z: f64, step: f64, most: f64) -> f64 {
     let (sum, size, weight) = (0.0f64, 1.0 / (1u64 << (n - 1)).to_f64(), (1u64 << (n - 1)).to_f64() / ((1u64 << n) - 1).to_f64())
     if step != 0.0 && most < 0.0 {
         for i in 0..n {
-            let q = o.list[n - 1 - i]
-            sum += q.perlin(wrap(x * size), -q.y, wrap(z * size), step * size, most * size) * weight
+            let idx = n - 1 - i
+            sum += o.list[idx].perlin(wrap(x * size), -o.list[idx].y, wrap(z * size), step * size, most * size) * weight
             size *= 2.0
             weight *= 0.5
         }
@@ -272,65 +344,21 @@ pub fn Octaves.height(o: Octaves, x: f64, z: f64, step: f64, most: f64) -> f64 {
     // `y = -q.y` gives `fy = 0`, `dy = 0`, `v = 0`, `j = 0`: only the four `y = 0` corners count.
     let sizes = std.simd.f64x4.from_array([1.0, 2.0, 4.0, 8.0])
     let weights = std.simd.f64x4.from_array([1.0, 0.5, 0.25, 0.125])
-    let one = std.simd.f64x4.splat(1.0)
-    let zero = std.simd.f64x4.splat(0.0)
     let xv = std.simd.f64x4.splat(x)
     let zv = std.simd.f64x4.splat(z)
     let i: u64 = 0
     while i + 4 <= n {
         let idx = n - 1 - i
-        let q0 = o.list[idx]
-        let q1 = o.list[idx - 1]
-        let q2 = o.list[idx - 2]
-        let q3 = o.list[idx - 3]
         let sv = std.simd.f64x4.splat(size) * sizes
         let wv = std.simd.f64x4.splat(weight) * weights
-        let fx = wrap4(xv * sv) + std.simd.f64x4.from_array([q0.x, q1.x, q2.x, q3.x])
-        let fz = wrap4(zv * sv) + std.simd.f64x4.from_array([q0.z, q1.z, q2.z, q3.z])
-        let ix = floor4(fx)
-        let iz = floor4(fz)
-        let dx = fx - ix
-        let dz = fz - iz
-        let dx1 = dx - one
-        let dz1 = dz - one
-        let u = fade4(dx)
-        let w = fade4(dz)
-        let ixa = ix.to_array()
-        let iza = iz.to_array()
-        let (i0, k0) = (mod256(ixa[0]), mod256(iza[0]))
-        let (i1, k1) = (mod256(ixa[1]), mod256(iza[1]))
-        let (i2, k2) = (mod256(ixa[2]), mod256(iza[2]))
-        let (i3, k3) = (mod256(ixa[3]), mod256(iza[3]))
-        let (aa0, ba0) = (q0.p[q0.p[i0].to_u64()].to_u64() + k0, q0.p[q0.p[(i0 + 1) & 255].to_u64()].to_u64() + k0)
-        let (aa1, ba1) = (q1.p[q1.p[i1].to_u64()].to_u64() + k1, q1.p[q1.p[(i1 + 1) & 255].to_u64()].to_u64() + k1)
-        let (aa2, ba2) = (q2.p[q2.p[i2].to_u64()].to_u64() + k2, q2.p[q2.p[(i2 + 1) & 255].to_u64()].to_u64() + k2)
-        let (aa3, ba3) = (q3.p[q3.p[i3].to_u64()].to_u64() + k3, q3.p[q3.p[(i3 + 1) & 255].to_u64()].to_u64() + k3)
-        let (h00_0, h10_0, h01_0, h11_0) = ((q0.p[aa0 & 255] & 15).to_u64(), (q0.p[ba0 & 255] & 15).to_u64(), (q0.p[(aa0 + 1) & 255] & 15).to_u64(), (q0.p[(ba0 + 1) & 255] & 15).to_u64())
-        let (h00_1, h10_1, h01_1, h11_1) = ((q1.p[aa1 & 255] & 15).to_u64(), (q1.p[ba1 & 255] & 15).to_u64(), (q1.p[(aa1 + 1) & 255] & 15).to_u64(), (q1.p[(ba1 + 1) & 255] & 15).to_u64())
-        let (h00_2, h10_2, h01_2, h11_2) = ((q2.p[aa2 & 255] & 15).to_u64(), (q2.p[ba2 & 255] & 15).to_u64(), (q2.p[(aa2 + 1) & 255] & 15).to_u64(), (q2.p[(ba2 + 1) & 255] & 15).to_u64())
-        let (h00_3, h10_3, h01_3, h11_3) = ((q3.p[aa3 & 255] & 15).to_u64(), (q3.p[ba3 & 255] & 15).to_u64(), (q3.p[(aa3 + 1) & 255] & 15).to_u64(), (q3.p[(ba3 + 1) & 255] & 15).to_u64())
-        let s00 = std.simd.f64x4.from_array([SLOPES_X[h00_0], SLOPES_X[h00_1], SLOPES_X[h00_2], SLOPES_X[h00_3]]) * dx + std.simd.f64x4.from_array([SLOPES_Z[h00_0], SLOPES_Z[h00_1], SLOPES_Z[h00_2], SLOPES_Z[h00_3]]) * dz + zero
-        let s10 = std.simd.f64x4.from_array([SLOPES_X[h10_0], SLOPES_X[h10_1], SLOPES_X[h10_2], SLOPES_X[h10_3]]) * dx1 + std.simd.f64x4.from_array([SLOPES_Z[h10_0], SLOPES_Z[h10_1], SLOPES_Z[h10_2], SLOPES_Z[h10_3]]) * dz
-        let s01 = std.simd.f64x4.from_array([SLOPES_X[h01_0], SLOPES_X[h01_1], SLOPES_X[h01_2], SLOPES_X[h01_3]]) * dx + std.simd.f64x4.from_array([SLOPES_Z[h01_0], SLOPES_Z[h01_1], SLOPES_Z[h01_2], SLOPES_Z[h01_3]]) * dz1
-        let s11 = std.simd.f64x4.from_array([SLOPES_X[h11_0], SLOPES_X[h11_1], SLOPES_X[h11_2], SLOPES_X[h11_3]]) * dx1 + std.simd.f64x4.from_array([SLOPES_Z[h11_0], SLOPES_Z[h11_1], SLOPES_Z[h11_2], SLOPES_Z[h11_3]]) * dz1
-        let part = (mix4(w, mix4(u, s00, s10), mix4(u, s01, s11)) * wv).to_array()
+        let part = height_4(o.list[idx], o.list[idx - 1], o.list[idx - 2], o.list[idx - 3], xv, zv, sv, wv)
         sum = (((sum + part[0]) + part[1]) + part[2]) + part[3]
         size *= 16.0
         weight *= 0.0625
         i += 4
     }
     while i < n {
-        let q = o.list[n - 1 - i]
-        let (fx, fz) = (wrap(x * size) + q.x, wrap(z * size) + q.z)
-        let (ix, iz) = (std.f64.floor(fx), std.f64.floor(fz))
-        let (dx, dz) = (fx - ix, fz - iz)
-        let (u, w) = (fade(dx), fade(dz))
-        let (ii, kk) = (mod256(ix), mod256(iz))
-        let (aa, ba) = (q.p[q.p[ii].to_u64()].to_u64() + kk, q.p[q.p[(ii + 1) & 255].to_u64()].to_u64() + kk)
-        let (h00, h10, h01, h11) = ((q.p[aa & 255] & 15).to_u64(), (q.p[ba & 255] & 15).to_u64(), (q.p[(aa + 1) & 255] & 15).to_u64(), (q.p[(ba + 1) & 255] & 15).to_u64())
-        let low = mix(u, SLOPES_X[h00] * dx + SLOPES_Z[h00] * dz + 0.0, SLOPES_X[h10] * (dx - 1.0) + SLOPES_Z[h10] * dz)
-        let high = mix(u, SLOPES_X[h01] * dx + SLOPES_Z[h01] * (dz - 1.0), SLOPES_X[h11] * (dx - 1.0) + SLOPES_Z[h11] * (dz - 1.0))
-        sum += mix(w, low, high) * weight
+        sum += height_1(o.list[n - 1 - i], x, z, size) * weight
         size *= 2.0
         weight *= 0.5
         i += 1

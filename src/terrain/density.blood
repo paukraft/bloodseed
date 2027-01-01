@@ -95,8 +95,10 @@ priv struct FastOctave {
     j: [u8; 32]
     /// Bit `g` (0..7) is set if all four levels `4g..4g+3` share one `j`.
     uniform: u8
-    /// Bit `g` (1..7) is set if group `g` is uniform and has the same `j` as group `g - 1`.
-    same_prev: u8
+}
+
+fn FastOctave.empty() -> FastOctave {
+    FastOctave { x: 0.0, z: 0.0, p: [0; 512], dy: [0.0; 32], v: [0.0; 32], j: [0; 32], uniform: 0 }
 }
 
 @inline(always)
@@ -125,19 +127,11 @@ fn mix4(t: simd<f64, 4>, a: simd<f64, 4>, b: simd<f64, 4>) -> simd<f64, 4> { a +
 fn mod256(ix: f64) -> u64 { (ix + FLOOR_MAGIC).to_bits() & 255 }
 
 @overflow(wrap)
-fn FastOctave.from(o: bloodseed.noise.Octave, yb: [f64; 32], step: f64) -> FastOctave {
-    let p: [u8; 512] = [0; 512]
-    let k: u64 = 0
-    while k < 256 {
-        let v = std.simd.u8x64.load_slice(o.p, k)
-        std.simd.u8x64.store_slice(v, mut p, k)
-        std.simd.u8x64.store_slice(v, mut p, k + 256)
-        k += 64
-    }
-    let dy_arr: [f64; 32] = [0.0; 32]
-    let v_arr: [f64; 32] = [0.0; 32]
-    let j_arr: [u8; 32] = [0; 32]
-    let oy = std.simd.f64x4.splat(o.y)
+fn FastOctave.init(mut fo: FastOctave, mut r: bloodseed.java_random.Random, yb: [f64; 32], step: f64) {
+    let (ox, oy_s, oz) = bloodseed.noise.fill_octave_doubled(mut r, mut fo.p)
+    fo.x = ox
+    fo.z = oz
+    let oy = std.simd.f64x4.splat(oy_s)
     let flatten = step < 1.0
     let sv = std.simd.f64x4.splat(step)
     let y: u64 = 0
@@ -150,30 +144,26 @@ fn FastOctave.from(o: bloodseed.noise.Octave, yb: [f64; 32], step: f64) -> FastO
             let most = std.simd.f64x4.load_slice(Y_F64, y) * sv
             dy0 - floor4(std.simd.f64x4.min(most, dy0) / sv) * sv
         } else { dy0 }
-        std.simd.f64x4.store_slice(dy, mut dy_arr, y)
-        std.simd.f64x4.store_slice(v, mut v_arr, y)
+        std.simd.f64x4.store_slice(dy, mut fo.dy, y)
+        std.simd.f64x4.store_slice(v, mut fo.v, y)
         let iya = iy.to_array()
-        j_arr[y] = mod256(iya[0]).to_u8()
-        j_arr[y + 1] = mod256(iya[1]).to_u8()
-        j_arr[y + 2] = mod256(iya[2]).to_u8()
-        j_arr[y + 3] = mod256(iya[3]).to_u8()
+        fo.j[y] = mod256(iya[0]).to_u8()
+        fo.j[y + 1] = mod256(iya[1]).to_u8()
+        fo.j[y + 2] = mod256(iya[2]).to_u8()
+        fo.j[y + 3] = mod256(iya[3]).to_u8()
         y += 4
     }
     let uniform: u8 = 0
-    let same_prev: u8 = 0
-    if flatten {
+    if step < 0.33 {
         for g in 0..8u64 {
             let base = g * 4
-            let j0 = j_arr[base]
-            if j0 == j_arr[base + 1] && j0 == j_arr[base + 2] && j0 == j_arr[base + 3] {
+            let j0 = fo.j[base]
+            if j0 == fo.j[base + 1] && j0 == fo.j[base + 2] && j0 == fo.j[base + 3] {
                 uniform |= (1u64 << g).to_u8()
-                if g > 0 && ((uniform >> (g - 1).to_u8()) & 1) != 0 && j0 == j_arr[base - 4] {
-                    same_prev |= (1u64 << g).to_u8()
-                }
             }
         }
     }
-    FastOctave { x: o.x, z: o.z, p, dy: dy_arr, v: v_arr, j: j_arr, uniform, same_prev }
+    fo.uniform = uniform
 }
 
 /// The noise of one world.
@@ -186,19 +176,10 @@ pub struct Density {
 
 pub fn Density.new(seed: u64) -> Density {
     let r = bloodseed.java_random.Random.new(seed)
-    let octs = Vec.with_capacity<FastOctave>(40)
-    for k in 0..16u64 {
-        let o = bloodseed.noise.Octave.new(mut r)
-        octs.push(FastOctave.from(o, LOW_YB[k], ACROSS * SCALES[k]))
-    }
-    for k in 0..16u64 {
-        let o = bloodseed.noise.Octave.new(mut r)
-        octs.push(FastOctave.from(o, LOW_YB[k], ACROSS * SCALES[k]))
-    }
-    for k in 0..8u64 {
-        let o = bloodseed.noise.Octave.new(mut r)
-        octs.push(FastOctave.from(o, MAIN_YB[k], UP_MAIN * SCALES[k]))
-    }
+    let octs = Vec.filled(40, FastOctave.empty())
+    for k in 0..16u64 { octs[k].init(mut r, LOW_YB[k], ACROSS * SCALES[k]) }
+    for k in 0..16u64 { octs[16 + k].init(mut r, LOW_YB[k], ACROSS * SCALES[k]) }
+    for k in 0..8u64 { octs[32 + k].init(mut r, MAIN_YB[k], UP_MAIN * SCALES[k]) }
     let surface = bloodseed.noise.Octaves.new(mut r, 4)
     r.skip(2620)
     Density { octs, surface, depth: bloodseed.noise.Octaves.new(mut r, 16) }
@@ -216,9 +197,9 @@ fn weights() -> [[f32; 5]; 5] {
     out
 }
 
-/// Builds the 16-entry `A[h]` table such that `A[h] + SLOPES_Y[h] * y` equals `slope(h, x, y, z)` bit-for-bit.
+/// Builds the interleaved 32-element `[A[h], SLOPES_Y[h]]` table so one 128-bit load fetches both.
 @inline(always)
-fn make_a(x: f64, z: f64, x_zero: f64, z_zero: f64) -> [f64; 16] {
+fn make_t(x: f64, z: f64, x_zero: f64, z_zero: f64) -> [f64; 32] {
     let px = x + z_zero
     let nx = -x + z_zero
     let pz = z + x_zero
@@ -227,19 +208,311 @@ fn make_a(x: f64, z: f64, x_zero: f64, z_zero: f64) -> [f64; 16] {
     let np = -x + z
     let pn = x - z
     let nn = -x - z
-    [px, nx, px, nx, pp, np, pn, nn, pz, pz, nz, nz, px, pz, nx, nz]
+    [
+        px, 1.0,  nx, 1.0,  px, -1.0, nx, -1.0,
+        pp, 0.0,  np, 0.0,  pn, 0.0,  nn, 0.0,
+        pz, 1.0,  pz, -1.0, nz, 1.0,  nz, -1.0,
+        px, 1.0,  pz, -1.0, nx, 1.0,  nz, -1.0,
+    ]
 }
 
-/// Evaluates one octave on all active 4-level groups (`mask` bits `0..7`) and stores or adds into `acc`.
+@inline(always)
+fn load_slope4(tbl: [f64; 32], h0: u64, h1: u64, h2: u64, h3: u64, dy: simd<f64, 4>) -> simd<f64, 4> {
+    let r0 = std.simd.f64x2.load_slice(tbl, h0 << 1)
+    let r1 = std.simd.f64x2.load_slice(tbl, h1 << 1)
+    let r2 = std.simd.f64x2.load_slice(tbl, h2 << 1)
+    let r3 = std.simd.f64x2.load_slice(tbl, h3 << 1)
+    let a = std.simd.f64x4.from_array([r0.lane(0), r1.lane(0), r2.lane(0), r3.lane(0)])
+    let g = std.simd.f64x4.from_array([r0.lane(1), r1.lane(1), r2.lane(1), r3.lane(1)])
+    a + g * dy
+}
+
+/// Evaluates one fine group `g` (`y = 4g..4g+3`) for octave `o`.
 @inline(always) @overflow(wrap)
-fn eval_octave_groups(
+fn fine_group(
+    o: FastOctave,
+    pi0: u64,
+    pi1: u64,
+    kz: u64,
+    t00: [f64; 32],
+    t10: [f64; 32],
+    t01: [f64; 32],
+    t11: [f64; 32],
+    u: simd<f64, 4>,
+    w: simd<f64, 4>,
+    inv_nv: simd<f64, 4>,
+    y: u64
+) -> simd<f64, 4> {
+    let one = std.simd.f64x4.splat(1.0)
+    let dy = std.simd.f64x4.load_slice(o.dy, y)
+    let dy1 = dy - one
+    let v = std.simd.f64x4.load_slice(o.v, y)
+    let (j0, j1, j2, j3) = (o.j[y].to_u64(), o.j[y + 1].to_u64(), o.j[y + 2].to_u64(), o.j[y + 3].to_u64())
+
+    // Load (aa, ab) pairs in 4 u16 loads.
+    let (pa0, pa1, pa2, pa3) = (
+        std.bytes.load_u16_le(o.p, pi0 + j0).to_u64(),
+        std.bytes.load_u16_le(o.p, pi0 + j1).to_u64(),
+        std.bytes.load_u16_le(o.p, pi0 + j2).to_u64(),
+        std.bytes.load_u16_le(o.p, pi0 + j3).to_u64()
+    )
+    let (ha0, ha1, ha2, ha3) = (
+        std.bytes.load_u16_le(o.p, (pa0 & 255) + kz).to_u64(),
+        std.bytes.load_u16_le(o.p, (pa1 & 255) + kz).to_u64(),
+        std.bytes.load_u16_le(o.p, (pa2 & 255) + kz).to_u64(),
+        std.bytes.load_u16_le(o.p, (pa3 & 255) + kz).to_u64()
+    )
+    let s000 = load_slope4(t00, ha0 & 15, ha1 & 15, ha2 & 15, ha3 & 15, dy)
+    let s001 = load_slope4(t01, (ha0 >> 8) & 15, (ha1 >> 8) & 15, (ha2 >> 8) & 15, (ha3 >> 8) & 15, dy)
+
+    let (hb0, hb1, hb2, hb3) = (
+        std.bytes.load_u16_le(o.p, (pa0 >> 8) + kz).to_u64(),
+        std.bytes.load_u16_le(o.p, (pa1 >> 8) + kz).to_u64(),
+        std.bytes.load_u16_le(o.p, (pa2 >> 8) + kz).to_u64(),
+        std.bytes.load_u16_le(o.p, (pa3 >> 8) + kz).to_u64()
+    )
+    let s010 = load_slope4(t00, hb0 & 15, hb1 & 15, hb2 & 15, hb3 & 15, dy1)
+    let s011 = load_slope4(t01, (hb0 >> 8) & 15, (hb1 >> 8) & 15, (hb2 >> 8) & 15, (hb3 >> 8) & 15, dy1)
+
+    // Load (ba, bb) pairs in 4 u16 loads.
+    let (pb0, pb1, pb2, pb3) = (
+        std.bytes.load_u16_le(o.p, pi1 + j0).to_u64(),
+        std.bytes.load_u16_le(o.p, pi1 + j1).to_u64(),
+        std.bytes.load_u16_le(o.p, pi1 + j2).to_u64(),
+        std.bytes.load_u16_le(o.p, pi1 + j3).to_u64()
+    )
+    let (hc0, hc1, hc2, hc3) = (
+        std.bytes.load_u16_le(o.p, (pb0 & 255) + kz).to_u64(),
+        std.bytes.load_u16_le(o.p, (pb1 & 255) + kz).to_u64(),
+        std.bytes.load_u16_le(o.p, (pb2 & 255) + kz).to_u64(),
+        std.bytes.load_u16_le(o.p, (pb3 & 255) + kz).to_u64()
+    )
+    let s100 = load_slope4(t10, hc0 & 15, hc1 & 15, hc2 & 15, hc3 & 15, dy)
+    let x00 = mix4(u, s000, s100)
+    let s101 = load_slope4(t11, (hc0 >> 8) & 15, (hc1 >> 8) & 15, (hc2 >> 8) & 15, (hc3 >> 8) & 15, dy)
+    let x01 = mix4(u, s001, s101)
+
+    let (hd0, hd1, hd2, hd3) = (
+        std.bytes.load_u16_le(o.p, (pb0 >> 8) + kz).to_u64(),
+        std.bytes.load_u16_le(o.p, (pb1 >> 8) + kz).to_u64(),
+        std.bytes.load_u16_le(o.p, (pb2 >> 8) + kz).to_u64(),
+        std.bytes.load_u16_le(o.p, (pb3 >> 8) + kz).to_u64()
+    )
+    let s110 = load_slope4(t10, hd0 & 15, hd1 & 15, hd2 & 15, hd3 & 15, dy1)
+    let low = mix4(v, x00, mix4(u, s010, s110))
+    let s111 = load_slope4(t11, (hd0 >> 8) & 15, (hd1 >> 8) & 15, (hd2 >> 8) & 15, (hd3 >> 8) & 15, dy1)
+    let high = mix4(v, x01, mix4(u, s011, s111))
+
+    mix4(w, low, high) * inv_nv
+}
+
+/// Evaluates fine octaves `0..12` of `low` or `high` into `acc` in one call (no per-octave call/vzeroupper overhead).
+@inline(never) @overflow(wrap)
+fn eval_fine_12(
+    octs: [FastOctave],
+    ax_arr: [f64; 16],
+    cz_arr: [f64; 16],
+    mask: u8,
+    mut acc: [simd<f64, 4>; 8]
+) requires octs.len() >= 12 {
+    for oct in 0..12u64 {
+        let (fx, fz) = (ax_arr[oct] + octs[oct].x, cz_arr[oct] + octs[oct].z)
+        let (ix, iz) = (std.f64.floor(fx), std.f64.floor(fz))
+        let (dx, dz) = (fx - ix, fz - iz)
+        let (dx1, dz1) = (dx - 1.0, dz - 1.0)
+        let u = std.simd.f64x4.splat(fade(dx))
+        let w = std.simd.f64x4.splat(fade(dz))
+        let inv_nv = std.simd.f64x4.splat(INV_SCALES[oct])
+        let (ii, kz) = (mod256(ix), mod256(iz))
+        let pi0 = octs[oct].p[ii].to_u64()
+        let pi1 = octs[oct].p[ii + 1].to_u64()
+        let t00 = make_t(dx, dz, 0.0, 0.0)
+        let t10 = make_t(dx1, dz, -0.0, 0.0)
+        let t01 = make_t(dx, dz1, 0.0, -0.0)
+        let t11 = make_t(dx1, dz1, -0.0, -0.0)
+        let m = mask.to_u64()
+        while m != 0 {
+            let g = m.trailing_zeros()
+            m &= m - 1
+            acc[g] = acc[g] + fine_group(octs[oct], pi0, pi1, kz, t00, t10, t01, t11, u, w, inv_nv, g * 4)
+        }
+    }
+}
+
+/// Evaluates coarse octaves `12..16` of `low` or `high` into `acc`, caching hashes across uniform `j` runs.
+@inline(never) @overflow(wrap)
+fn eval_coarse_4(
+    octs: [FastOctave],
+    ax_arr: [f64; 16],
+    cz_arr: [f64; 16],
+    mask: u8,
+    mut acc: [simd<f64, 4>; 8]
+) requires octs.len() >= 16 {
+    let one = std.simd.f64x4.splat(1.0)
+    for oct in 12..16u64 {
+        let (fx, fz) = (ax_arr[oct] + octs[oct].x, cz_arr[oct] + octs[oct].z)
+        let (ix, iz) = (std.f64.floor(fx), std.f64.floor(fz))
+        let (dx, dz) = (fx - ix, fz - iz)
+        let (dx1, dz1) = (dx - 1.0, dz - 1.0)
+        let u = std.simd.f64x4.splat(fade(dx))
+        let w = std.simd.f64x4.splat(fade(dz))
+        let inv_nv = std.simd.f64x4.splat(INV_SCALES[oct])
+        let (ii, kz) = (mod256(ix), mod256(iz))
+        let pi0 = octs[oct].p[ii].to_u64()
+        let pi1 = octs[oct].p[ii + 1].to_u64()
+        let t00 = make_t(dx, dz, 0.0, 0.0)
+        let t10 = make_t(dx1, dz, -0.0, 0.0)
+        let t01 = make_t(dx, dz1, 0.0, -0.0)
+        let t11 = make_t(dx1, dz1, -0.0, -0.0)
+
+        let uni = (mask & octs[oct].uniform).to_u64()
+        if uni != 0 {
+            let cached_j: u64 = 999
+            let (ca000, ca100, ca010, ca110) = (one, one, one, one)
+            let (ca001, ca101, ca011, ca111) = (one, one, one, one)
+            let (cg000, cg100, cg010, cg110) = (one, one, one, one)
+            let (cg001, cg101, cg011, cg111) = (one, one, one, one)
+            while uni != 0 {
+                let g = uni.trailing_zeros()
+                uni &= uni - 1
+                let y = g * 4
+                let j = octs[oct].j[y].to_u64()
+                if j != cached_j {
+                    cached_j = j
+                    let pa = std.bytes.load_u16_le(octs[oct].p, pi0 + j).to_u64()
+                    let pb = std.bytes.load_u16_le(octs[oct].p, pi1 + j).to_u64()
+                    let ha = std.bytes.load_u16_le(octs[oct].p, (pa & 255) + kz).to_u64()
+                    let hb = std.bytes.load_u16_le(octs[oct].p, (pa >> 8) + kz).to_u64()
+                    let hc = std.bytes.load_u16_le(octs[oct].p, (pb & 255) + kz).to_u64()
+                    let hd = std.bytes.load_u16_le(octs[oct].p, (pb >> 8) + kz).to_u64()
+                    let (h000, h001) = ((ha & 15) << 1, ((ha >> 8) & 15) << 1)
+                    let (h100, h101) = ((hc & 15) << 1, ((hc >> 8) & 15) << 1)
+                    let (h010, h011) = ((hb & 15) << 1, ((hb >> 8) & 15) << 1)
+                    let (h110, h111) = ((hd & 15) << 1, ((hd >> 8) & 15) << 1)
+                    ca000 = std.simd.f64x4.splat(t00[h000]); cg000 = std.simd.f64x4.splat(t00[h000 + 1])
+                    ca100 = std.simd.f64x4.splat(t10[h100]); cg100 = std.simd.f64x4.splat(t10[h100 + 1])
+                    ca010 = std.simd.f64x4.splat(t00[h010]); cg010 = std.simd.f64x4.splat(t00[h010 + 1])
+                    ca110 = std.simd.f64x4.splat(t10[h110]); cg110 = std.simd.f64x4.splat(t10[h110 + 1])
+                    ca001 = std.simd.f64x4.splat(t01[h001]); cg001 = std.simd.f64x4.splat(t01[h001 + 1])
+                    ca101 = std.simd.f64x4.splat(t11[h101]); cg101 = std.simd.f64x4.splat(t11[h101 + 1])
+                    ca011 = std.simd.f64x4.splat(t01[h011]); cg011 = std.simd.f64x4.splat(t01[h011 + 1])
+                    ca111 = std.simd.f64x4.splat(t11[h111]); cg111 = std.simd.f64x4.splat(t11[h111 + 1])
+                }
+                let dy = std.simd.f64x4.load_slice(octs[oct].dy, y)
+                let dy1 = dy - one
+                let v = std.simd.f64x4.load_slice(octs[oct].v, y)
+                let low = mix4(v, mix4(u, ca000 + cg000 * dy, ca100 + cg100 * dy), mix4(u, ca010 + cg010 * dy1, ca110 + cg110 * dy1))
+                let high = mix4(v, mix4(u, ca001 + cg001 * dy, ca101 + cg101 * dy), mix4(u, ca011 + cg011 * dy1, ca111 + cg111 * dy1))
+                acc[g] = acc[g] + mix4(w, low, high) * inv_nv
+            }
+        }
+        let rem = (mask & ~octs[oct].uniform).to_u64()
+        while rem != 0 {
+            let g = rem.trailing_zeros()
+            rem &= rem - 1
+            acc[g] = acc[g] + fine_group(octs[oct], pi0, pi1, kz, t00, t10, t01, t11, u, w, inv_nv, g * 4)
+        }
+    }
+}
+
+/// Evaluates one coarse octave into `part[g]` and updates `msum[g]` and `active`.
+@inline(never) @overflow(wrap)
+fn eval_main_coarse_step(
     o: FastOctave,
     ax: f64,
     cz: f64,
     inv_n: f64,
-    mask: u8,
-    add: bool,
-    mut acc: [simd<f64, 4>; 8]
+    thresh: f64,
+    mut active: u8,
+    mut part: [simd<f64, 4>; 8],
+    mut msum: [simd<f64, 4>; 8]
+) {
+    let one = std.simd.f64x4.splat(1.0)
+    let (fx, fz) = (ax + o.x, cz + o.z)
+    let (ix, iz) = (std.f64.floor(fx), std.f64.floor(fz))
+    let (dx, dz) = (fx - ix, fz - iz)
+    let (dx1, dz1) = (dx - 1.0, dz - 1.0)
+    let u = std.simd.f64x4.splat(fade(dx))
+    let w = std.simd.f64x4.splat(fade(dz))
+    let inv_nv = std.simd.f64x4.splat(inv_n)
+    let (ii, kz) = (mod256(ix), mod256(iz))
+    let pi0 = o.p[ii].to_u64()
+    let pi1 = o.p[ii + 1].to_u64()
+    let t00 = make_t(dx, dz, 0.0, 0.0)
+    let t10 = make_t(dx1, dz, -0.0, 0.0)
+    let t01 = make_t(dx, dz1, 0.0, -0.0)
+    let t11 = make_t(dx1, dz1, -0.0, -0.0)
+    let thr = std.simd.f64x4.splat(thresh)
+    let nthr = std.simd.f64x4.splat(-thresh)
+
+    let uni = (active & o.uniform).to_u64()
+    if uni != 0 {
+        let cached_j: u64 = 999
+        let (ca000, ca100, ca010, ca110) = (one, one, one, one)
+        let (ca001, ca101, ca011, ca111) = (one, one, one, one)
+        let (cg000, cg100, cg010, cg110) = (one, one, one, one)
+        let (cg001, cg101, cg011, cg111) = (one, one, one, one)
+        while uni != 0 {
+            let g = uni.trailing_zeros()
+            uni &= uni - 1
+            let y = g * 4
+            let j = o.j[y].to_u64()
+            if j != cached_j {
+                cached_j = j
+                let pa = std.bytes.load_u16_le(o.p, pi0 + j).to_u64()
+                let pb = std.bytes.load_u16_le(o.p, pi1 + j).to_u64()
+                let ha = std.bytes.load_u16_le(o.p, (pa & 255) + kz).to_u64()
+                let hb = std.bytes.load_u16_le(o.p, (pa >> 8) + kz).to_u64()
+                let hc = std.bytes.load_u16_le(o.p, (pb & 255) + kz).to_u64()
+                let hd = std.bytes.load_u16_le(o.p, (pb >> 8) + kz).to_u64()
+                let (h000, h001) = ((ha & 15) << 1, ((ha >> 8) & 15) << 1)
+                let (h100, h101) = ((hc & 15) << 1, ((hc >> 8) & 15) << 1)
+                let (h010, h011) = ((hb & 15) << 1, ((hb >> 8) & 15) << 1)
+                let (h110, h111) = ((hd & 15) << 1, ((hd >> 8) & 15) << 1)
+                ca000 = std.simd.f64x4.splat(t00[h000]); cg000 = std.simd.f64x4.splat(t00[h000 + 1])
+                ca100 = std.simd.f64x4.splat(t10[h100]); cg100 = std.simd.f64x4.splat(t10[h100 + 1])
+                ca010 = std.simd.f64x4.splat(t00[h010]); cg010 = std.simd.f64x4.splat(t00[h010 + 1])
+                ca110 = std.simd.f64x4.splat(t10[h110]); cg110 = std.simd.f64x4.splat(t10[h110 + 1])
+                ca001 = std.simd.f64x4.splat(t01[h001]); cg001 = std.simd.f64x4.splat(t01[h001 + 1])
+                ca101 = std.simd.f64x4.splat(t11[h101]); cg101 = std.simd.f64x4.splat(t11[h101 + 1])
+                ca011 = std.simd.f64x4.splat(t01[h011]); cg011 = std.simd.f64x4.splat(t01[h011 + 1])
+                ca111 = std.simd.f64x4.splat(t11[h111]); cg111 = std.simd.f64x4.splat(t11[h111 + 1])
+            }
+            let dy = std.simd.f64x4.load_slice(o.dy, y)
+            let dy1 = dy - one
+            let v = std.simd.f64x4.load_slice(o.v, y)
+            let low = mix4(v, mix4(u, ca000 + cg000 * dy, ca100 + cg100 * dy), mix4(u, ca010 + cg010 * dy1, ca110 + cg110 * dy1))
+            let high = mix4(v, mix4(u, ca001 + cg001 * dy, ca101 + cg101 * dy), mix4(u, ca011 + cg011 * dy1, ca111 + cg111 * dy1))
+            let term = mix4(w, low, high) * inv_nv
+            part[g] = term
+            let s = msum[g] + term
+            msum[g] = s
+            if ((s > thr) | (s < nthr)).all() { active &= ~(1u64 << g).to_u8() }
+        }
+    }
+    let rem = (active & ~o.uniform).to_u64()
+    while rem != 0 {
+        let g = rem.trailing_zeros()
+        rem &= rem - 1
+        let term = fine_group(o, pi0, pi1, kz, t00, t10, t01, t11, u, w, inv_nv, g * 4)
+        part[g] = term
+        let s = msum[g] + term
+        msum[g] = s
+        if ((s > thr) | (s < nthr)).all() { active &= ~(1u64 << g).to_u8() }
+    }
+}
+
+/// Evaluates one fine octave of `main` into `part[g]` and updates `msum[g]` and `active`.
+@inline(never) @overflow(wrap)
+fn eval_main_fine_step(
+    o: FastOctave,
+    ax: f64,
+    cz: f64,
+    inv_n: f64,
+    thresh: f64,
+    mut active: u8,
+    mut part: [simd<f64, 4>; 8],
+    mut msum: [simd<f64, 4>; 8]
 ) {
     let (fx, fz) = (ax + o.x, cz + o.z)
     let (ix, iz) = (std.f64.floor(fx), std.f64.floor(fz))
@@ -247,87 +520,82 @@ fn eval_octave_groups(
     let (dx1, dz1) = (dx - 1.0, dz - 1.0)
     let u = std.simd.f64x4.splat(fade(dx))
     let w = std.simd.f64x4.splat(fade(dz))
-    let one = std.simd.f64x4.splat(1.0)
     let inv_nv = std.simd.f64x4.splat(inv_n)
     let (ii, kz) = (mod256(ix), mod256(iz))
     let pi0 = o.p[ii].to_u64()
     let pi1 = o.p[ii + 1].to_u64()
+    let t00 = make_t(dx, dz, 0.0, 0.0)
+    let t10 = make_t(dx1, dz, -0.0, 0.0)
+    let t01 = make_t(dx, dz1, 0.0, -0.0)
+    let t11 = make_t(dx1, dz1, -0.0, -0.0)
+    let thr = std.simd.f64x4.splat(thresh)
+    let nthr = std.simd.f64x4.splat(-thresh)
 
-    let a00 = make_a(dx, dz, 0.0, 0.0)
-    let a10 = make_a(dx1, dz, -0.0, 0.0)
-    let a01 = make_a(dx, dz1, 0.0, -0.0)
-    let a11 = make_a(dx1, dz1, -0.0, -0.0)
-
-    let cached_j: u64 = 999
-    let (ca000, ca100, ca010, ca110) = (one, one, one, one)
-    let (ca001, ca101, ca011, ca111) = (one, one, one, one)
-    let (cg000, cg100, cg010, cg110) = (one, one, one, one)
-    let (cg001, cg101, cg011, cg111) = (one, one, one, one)
-
-    for g in 0..8u64 {
-        if ((mask >> g.to_u8()) & 1) == 0 { continue }
-        let y = g * 4
-        let dy = std.simd.f64x4.load_slice(o.dy, y)
-        let dy1 = dy - one
-        let v = std.simd.f64x4.load_slice(o.v, y)
-        let res = if ((o.uniform >> g.to_u8()) & 1) != 0 {
-            let j = o.j[y].to_u64()
-            if j != cached_j {
-                cached_j = j
-                let aa = o.p[(pi0 + j) & 511].to_u64() + kz
-                let ab = o.p[(pi0 + j + 1) & 511].to_u64() + kz
-                let ba = o.p[(pi1 + j) & 511].to_u64() + kz
-                let bb = o.p[(pi1 + j + 1) & 511].to_u64() + kz
-                let h000 = (o.p[aa & 511] & 15).to_u64()
-                let h001 = (o.p[(aa + 1) & 511] & 15).to_u64()
-                let h100 = (o.p[ba & 511] & 15).to_u64()
-                let h101 = (o.p[(ba + 1) & 511] & 15).to_u64()
-                let h010 = (o.p[ab & 511] & 15).to_u64()
-                let h011 = (o.p[(ab + 1) & 511] & 15).to_u64()
-                let h110 = (o.p[bb & 511] & 15).to_u64()
-                let h111 = (o.p[(bb + 1) & 511] & 15).to_u64()
-                ca000 = std.simd.f64x4.splat(a00[h000]); cg000 = std.simd.f64x4.splat(SLOPES_Y[h000])
-                ca100 = std.simd.f64x4.splat(a10[h100]); cg100 = std.simd.f64x4.splat(SLOPES_Y[h100])
-                ca010 = std.simd.f64x4.splat(a00[h010]); cg010 = std.simd.f64x4.splat(SLOPES_Y[h010])
-                ca110 = std.simd.f64x4.splat(a10[h110]); cg110 = std.simd.f64x4.splat(SLOPES_Y[h110])
-                ca001 = std.simd.f64x4.splat(a01[h001]); cg001 = std.simd.f64x4.splat(SLOPES_Y[h001])
-                ca101 = std.simd.f64x4.splat(a11[h101]); cg101 = std.simd.f64x4.splat(SLOPES_Y[h101])
-                ca011 = std.simd.f64x4.splat(a01[h011]); cg011 = std.simd.f64x4.splat(SLOPES_Y[h011])
-                ca111 = std.simd.f64x4.splat(a11[h111]); cg111 = std.simd.f64x4.splat(SLOPES_Y[h111])
-            }
-            let low = mix4(v, mix4(u, ca000 + cg000 * dy, ca100 + cg100 * dy), mix4(u, ca010 + cg010 * dy1, ca110 + cg110 * dy1))
-            let high = mix4(v, mix4(u, ca001 + cg001 * dy, ca101 + cg101 * dy), mix4(u, ca011 + cg011 * dy1, ca111 + cg111 * dy1))
-            mix4(w, low, high) * inv_nv
-        } else {
-            let (j0, j1, j2, j3) = (o.j[y].to_u64(), o.j[y + 1].to_u64(), o.j[y + 2].to_u64(), o.j[y + 3].to_u64())
-            let (aa0, ab0, ba0, bb0) = (o.p[(pi0 + j0) & 511].to_u64() + kz, o.p[(pi0 + j0 + 1) & 511].to_u64() + kz, o.p[(pi1 + j0) & 511].to_u64() + kz, o.p[(pi1 + j0 + 1) & 511].to_u64() + kz)
-            let (aa1, ab1, ba1, bb1) = (o.p[(pi0 + j1) & 511].to_u64() + kz, o.p[(pi0 + j1 + 1) & 511].to_u64() + kz, o.p[(pi1 + j1) & 511].to_u64() + kz, o.p[(pi1 + j1 + 1) & 511].to_u64() + kz)
-            let (aa2, ab2, ba2, bb2) = (o.p[(pi0 + j2) & 511].to_u64() + kz, o.p[(pi0 + j2 + 1) & 511].to_u64() + kz, o.p[(pi1 + j2) & 511].to_u64() + kz, o.p[(pi1 + j2 + 1) & 511].to_u64() + kz)
-            let (aa3, ab3, ba3, bb3) = (o.p[(pi0 + j3) & 511].to_u64() + kz, o.p[(pi0 + j3 + 1) & 511].to_u64() + kz, o.p[(pi1 + j3) & 511].to_u64() + kz, o.p[(pi1 + j3 + 1) & 511].to_u64() + kz)
-
-            let (h0, h1, h2, h3) = ((o.p[aa0 & 511] & 15).to_u64(), (o.p[aa1 & 511] & 15).to_u64(), (o.p[aa2 & 511] & 15).to_u64(), (o.p[aa3 & 511] & 15).to_u64())
-            let s000 = std.simd.f64x4.from_array([a00[h0], a00[h1], a00[h2], a00[h3]]) + std.simd.f64x4.from_array([SLOPES_Y[h0], SLOPES_Y[h1], SLOPES_Y[h2], SLOPES_Y[h3]]) * dy
-            let (k0, k1, k2, k3) = ((o.p[ba0 & 511] & 15).to_u64(), (o.p[ba1 & 511] & 15).to_u64(), (o.p[ba2 & 511] & 15).to_u64(), (o.p[ba3 & 511] & 15).to_u64())
-            let s100 = std.simd.f64x4.from_array([a10[k0], a10[k1], a10[k2], a10[k3]]) + std.simd.f64x4.from_array([SLOPES_Y[k0], SLOPES_Y[k1], SLOPES_Y[k2], SLOPES_Y[k3]]) * dy
-            let (m0, m1, m2, m3) = ((o.p[ab0 & 511] & 15).to_u64(), (o.p[ab1 & 511] & 15).to_u64(), (o.p[ab2 & 511] & 15).to_u64(), (o.p[ab3 & 511] & 15).to_u64())
-            let s010 = std.simd.f64x4.from_array([a00[m0], a00[m1], a00[m2], a00[m3]]) + std.simd.f64x4.from_array([SLOPES_Y[m0], SLOPES_Y[m1], SLOPES_Y[m2], SLOPES_Y[m3]]) * dy1
-            let (n0, n1, n2, n3) = ((o.p[bb0 & 511] & 15).to_u64(), (o.p[bb1 & 511] & 15).to_u64(), (o.p[bb2 & 511] & 15).to_u64(), (o.p[bb3 & 511] & 15).to_u64())
-            let s110 = std.simd.f64x4.from_array([a10[n0], a10[n1], a10[n2], a10[n3]]) + std.simd.f64x4.from_array([SLOPES_Y[n0], SLOPES_Y[n1], SLOPES_Y[n2], SLOPES_Y[n3]]) * dy1
-            let low = mix4(v, mix4(u, s000, s100), mix4(u, s010, s110))
-
-            let (p0, p1, p2, p3) = ((o.p[(aa0 + 1) & 511] & 15).to_u64(), (o.p[(aa1 + 1) & 511] & 15).to_u64(), (o.p[(aa2 + 1) & 511] & 15).to_u64(), (o.p[(aa3 + 1) & 511] & 15).to_u64())
-            let s001 = std.simd.f64x4.from_array([a01[p0], a01[p1], a01[p2], a01[p3]]) + std.simd.f64x4.from_array([SLOPES_Y[p0], SLOPES_Y[p1], SLOPES_Y[p2], SLOPES_Y[p3]]) * dy
-            let (q0, q1, q2, q3) = ((o.p[(ba0 + 1) & 511] & 15).to_u64(), (o.p[(ba1 + 1) & 511] & 15).to_u64(), (o.p[(ba2 + 1) & 511] & 15).to_u64(), (o.p[(ba3 + 1) & 511] & 15).to_u64())
-            let s101 = std.simd.f64x4.from_array([a11[q0], a11[q1], a11[q2], a11[q3]]) + std.simd.f64x4.from_array([SLOPES_Y[q0], SLOPES_Y[q1], SLOPES_Y[q2], SLOPES_Y[q3]]) * dy
-            let (r0, r1, r2, r3) = ((o.p[(ab0 + 1) & 511] & 15).to_u64(), (o.p[(ab1 + 1) & 511] & 15).to_u64(), (o.p[(ab2 + 1) & 511] & 15).to_u64(), (o.p[(ab3 + 1) & 511] & 15).to_u64())
-            let s011 = std.simd.f64x4.from_array([a01[r0], a01[r1], a01[r2], a01[r3]]) + std.simd.f64x4.from_array([SLOPES_Y[r0], SLOPES_Y[r1], SLOPES_Y[r2], SLOPES_Y[r3]]) * dy1
-            let (t0, t1, t2, t3) = ((o.p[(bb0 + 1) & 511] & 15).to_u64(), (o.p[(bb1 + 1) & 511] & 15).to_u64(), (o.p[(bb2 + 1) & 511] & 15).to_u64(), (o.p[(bb3 + 1) & 511] & 15).to_u64())
-            let s111 = std.simd.f64x4.from_array([a11[t0], a11[t1], a11[t2], a11[t3]]) + std.simd.f64x4.from_array([SLOPES_Y[t0], SLOPES_Y[t1], SLOPES_Y[t2], SLOPES_Y[t3]]) * dy1
-            let high = mix4(v, mix4(u, s001, s101), mix4(u, s011, s111))
-            mix4(w, low, high) * inv_nv
-        }
-        acc[g] = if add { acc[g] + res } else { res }
+    let m = active.to_u64()
+    while m != 0 {
+        let g = m.trailing_zeros()
+        m &= m - 1
+        let term = fine_group(o, pi0, pi1, kz, t00, t10, t01, t11, u, w, inv_nv, g * 4)
+        part[g] = term
+        let s = msum[g] + term
+        msum[g] = s
+        if thresh > 0.0 && ((s > thr) | (s < nthr)).all() { active &= ~(1u64 << g).to_u8() }
     }
+}
+
+/// Evaluates `main` noise coarse-to-fine in a single pass, returning `(need_low, need_high)` group masks and `tv`.
+@inline(never) @overflow(wrap)
+fn eval_main(octs: [FastOctave], fx: f64, fz: f64, mut tv: [simd<f64, 4>; 8]) -> (u8, u8) requires octs.len() >= 8 {
+    let zero = std.simd.f64x4.splat(0.0)
+    let one = std.simd.f64x4.splat(1.0)
+    let mx_base = std.simd.f64x4.splat(fx * ACROSS_MAIN)
+    let mz_base = std.simd.f64x4.splat(fz * ACROSS_MAIN)
+    let max_arr: [f64; 8] = [0.0; 8]
+    let mcz_arr: [f64; 8] = [0.0; 8]
+    for s in [0u64, 4u64] {
+        let sv = std.simd.f64x4.load_slice(SCALES, s)
+        std.simd.f64x4.store_slice(wrap4(mx_base * sv), mut max_arr, s)
+        std.simd.f64x4.store_slice(wrap4(mz_base * sv), mut mcz_arr, s)
+    }
+
+    let msum: [simd<f64, 4>; 8] = [zero; 8]
+    let p7: [simd<f64, 4>; 8] = [zero; 8]
+    let p6: [simd<f64, 4>; 8] = [zero; 8]
+    let p5: [simd<f64, 4>; 8] = [zero; 8]
+    let p4: [simd<f64, 4>; 8] = [zero; 8]
+    let p3: [simd<f64, 4>; 8] = [zero; 8]
+    let p2: [simd<f64, 4>; 8] = [zero; 8]
+    let p1: [simd<f64, 4>; 8] = [zero; 8]
+    let p0: [simd<f64, 4>; 8] = [zero; 8]
+    let active: u8 = 0xff
+
+    eval_main_coarse_step(octs[7], max_arr[7], mcz_arr[7], INV_SCALES[7], MAIN_THRESH[7], mut active, mut p7, mut msum)
+    eval_main_coarse_step(octs[6], max_arr[6], mcz_arr[6], INV_SCALES[6], MAIN_THRESH[6], mut active, mut p6, mut msum)
+    if active != 0 { eval_main_coarse_step(octs[5], max_arr[5], mcz_arr[5], INV_SCALES[5], MAIN_THRESH[5], mut active, mut p5, mut msum) }
+    if active != 0 { eval_main_coarse_step(octs[4], max_arr[4], mcz_arr[4], INV_SCALES[4], MAIN_THRESH[4], mut active, mut p4, mut msum) }
+    if active != 0 { eval_main_fine_step(octs[3], max_arr[3], mcz_arr[3], INV_SCALES[3], MAIN_THRESH[3], mut active, mut p3, mut msum) }
+    if active != 0 { eval_main_fine_step(octs[2], max_arr[2], mcz_arr[2], INV_SCALES[2], MAIN_THRESH[2], mut active, mut p2, mut msum) }
+    if active != 0 { eval_main_fine_step(octs[1], max_arr[1], mcz_arr[1], INV_SCALES[1], MAIN_THRESH[1], mut active, mut p1, mut msum) }
+    if active != 0 { eval_main_fine_step(octs[0], max_arr[0], mcz_arr[0], INV_SCALES[0], 0.0, mut active, mut p0, mut msum) }
+
+    let need_low: u8 = 0
+    let need_high: u8 = 0
+    let ten = std.simd.f64x4.splat(10.0)
+    let half = std.simd.f64x4.splat(0.5)
+    let neg1 = std.simd.f64x4.splat(-1.0)
+    let two = std.simd.f64x4.splat(2.0)
+    for grp in 0..8u64 {
+        let t = if ((active >> grp.to_u8()) & 1) == 0 {
+            std.simd.f64x4.select(msum[grp] < zero, neg1, two)
+        } else {
+            let m = (((((((zero + p0[grp]) + p1[grp]) + p2[grp]) + p3[grp]) + p4[grp]) + p5[grp]) + p6[grp]) + p7[grp]
+            (m / ten + one) * half
+        }
+        tv[grp] = t
+        if (t <= one).any() { need_low |= (1u64 << grp).to_u8() }
+        if (t >= zero).any() { need_high |= (1u64 << grp).to_u8() }
+    }
+    (need_low, need_high)
 }
 
 /// The densities of the column at cell (`x`, `z`) of 4 blocks. `i` and `j` are its place in `grid`, two cells from the corner.
@@ -352,52 +620,12 @@ pub fn Density.column(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64, i: u
 
     let zero = std.simd.f64x4.splat(0.0)
     let one = std.simd.f64x4.splat(1.0)
+    let two = std.simd.f64x4.splat(2.0)
     let fx = x.to_f64()
     let fz = z.to_f64()
 
-    // Main noise first, coarse to fine, skipping fine octaves once all four levels in a group are past [-10, 10].
-    let mx_base = fx * ACROSS_MAIN
-    let mz_base = fz * ACROSS_MAIN
-    let parts: [[simd<f64, 4>; 8]; 8] = [[zero; 8]; 8]
-    let msum: [simd<f64, 4>; 8] = [zero; 8]
-    let active: u8 = 0xff
-    let k: u64 = 8
-    while k > 0 && active != 0 {
-        k -= 1
-        let n = SCALES[k]
-        let ax = bloodseed.noise.wrap(mx_base * n)
-        let cz = bloodseed.noise.wrap(mz_base * n)
-        eval_octave_groups(g.octs[32 + k], ax, cz, INV_SCALES[k], active, false, mut parts[k])
-        let thr = std.simd.f64x4.splat(MAIN_THRESH[k])
-        let nthr = std.simd.f64x4.splat(-MAIN_THRESH[k])
-        for grp in 0..8u64 {
-            if ((active >> grp.to_u8()) & 1) == 0 { continue }
-            msum[grp] = msum[grp] + parts[k][grp]
-            if k >= 1 && k <= 6 {
-                let done = (msum[grp] > thr) | (msum[grp] < nthr)
-                if done.all() { active &= ~(1u64 << grp).to_u8() }
-            }
-        }
-    }
-
     let tv: [simd<f64, 4>; 8] = [zero; 8]
-    let need_low: u8 = 0
-    let need_high: u8 = 0
-    let ten = std.simd.f64x4.splat(10.0)
-    let half = std.simd.f64x4.splat(0.5)
-    let neg1 = std.simd.f64x4.splat(-1.0)
-    let two = std.simd.f64x4.splat(2.0)
-    for grp in 0..8u64 {
-        let t = if ((active >> grp.to_u8()) & 1) == 0 {
-            std.simd.f64x4.select(msum[grp] < zero, neg1, two)
-        } else {
-            let m = (((((((zero + parts[0][grp]) + parts[1][grp]) + parts[2][grp]) + parts[3][grp]) + parts[4][grp]) + parts[5][grp]) + parts[6][grp]) + parts[7][grp]
-            (m / ten + one) * half
-        }
-        tv[grp] = t
-        if (t <= one).any() { need_low |= (1u64 << grp).to_u8() }
-        if (t >= zero).any() { need_high |= (1u64 << grp).to_u8() }
-    }
+    let (need_low, need_high) = eval_main(g.octs[32..40], fx, fz, mut tv)
 
     // Shared wrapped x and z for low and high octaves.
     let lx_base = std.simd.f64x4.splat(fx * ACROSS)
@@ -414,21 +642,18 @@ pub fn Density.column(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64, i: u
 
     let low_acc: [simd<f64, 4>; 8] = [zero; 8]
     if need_low != 0 {
-        for oct in 0..16u64 {
-            eval_octave_groups(g.octs[oct], ax_arr[oct], cz_arr[oct], INV_SCALES[oct], need_low, true, mut low_acc)
-        }
+        eval_fine_12(g.octs[0..12], ax_arr, cz_arr, need_low, mut low_acc)
+        eval_coarse_4(g.octs[0..16], ax_arr, cz_arr, need_low, mut low_acc)
     }
 
     let high_acc: [simd<f64, 4>; 8] = [zero; 8]
     if need_high != 0 {
-        for oct in 0..16u64 {
-            eval_octave_groups(g.octs[16 + oct], ax_arr[oct], cz_arr[oct], INV_SCALES[oct], need_high, true, mut high_acc)
-        }
+        eval_fine_12(g.octs[16..28], ax_arr, cz_arr, need_high, mut high_acc)
+        eval_coarse_4(g.octs[16..32], ax_arr, cz_arr, need_high, mut high_acc)
     }
 
     // Combine low/high, apply height falloff, and top slide (`y = 32` is always `-10.0`).
     let inv512 = std.simd.f64x4.splat(1.0 / 512.0)
-    let yscale = std.simd.f64x4.splat(2.0 / 32.0)
     let bump_v = std.simd.f64x4.splat(bump)
     let off_v = std.simd.f64x4.splat(-0.46875)
     let lift_v = std.simd.f64x4.splat(lift)
@@ -442,7 +667,7 @@ pub fn Density.column(g: Density, grid: bloodseed.gen.Grid, x: i64, z: i64, i: u
         let mid = la + t * (hb - la)
         let d = std.simd.f64x4.select(t < zero, la, std.simd.f64x4.select(t > one, hb, mid))
         let yv = std.simd.f64x4.load_slice(Y_F64, y)
-        let height_t = one - (yv * std.simd.f64x4.splat(2.0)) * std.simd.f64x4.splat(1.0 / 32.0) + bump_v
+        let height_t = one - (yv * two) * std.simd.f64x4.splat(1.0 / 32.0) + bump_v
         let sv = ((height_t + off_v) + lift_v) * steep_v
         let d2 = d + std.simd.f64x4.select(sv > zero, sv * four, sv)
         std.simd.f64x4.store_slice(d2, mut out, y)
