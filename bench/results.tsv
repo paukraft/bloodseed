@@ -592,3 +592,21 @@ mushroom	cubiomes + low bit filter	8	27600.6	hits	low part 1: 854 seeds, sum 001
 mushroom	Cubiomes Viewer	8	1988.27	hits	one by one: 297 seeds, sum 000000000481b282
 continents-all	bloodseed	8	1180678764.800982	hits	all: 183965067060 seeds
 continents-all	bloodseed, AVX2	8	840798564.0969031	hits	all: 183965067060 seeds
+continents	Minecraft 1.6.4, wanted cells only	1	27931500	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	8	153765400	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	1	24350100	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	8	174848600	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	1	24267100	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	8	156538200	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	1	28916800	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	8	149899000	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	1	24875300	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	8	202018400	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	1	14916100	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	8	109557000	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	1	27163800	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	8	164041300	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	1	21012600	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	8	144961300	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	1	29429100	seeds	one by one: 5081 with 3 cells, 0 with 8
+continents	Minecraft 1.6.4, wanted cells only	8	153448700	seeds	one by one: 5081 with 3 cells, 0 with 8

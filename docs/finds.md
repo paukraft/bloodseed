@@ -66,3 +66,19 @@ such seeds in ten minutes, and we picked this one by eye from the best 110. Land
 build/bloodseed render -7039075328590441024 -o boat.png --game 1.16.5 --layer full:4 --x 17068820 --z 17742573 --size 125 --pixels 8
 build/bloodseed picture shapes/boat.png --ink islets --cells 16 --from 21 --to 29 --gap 8 --draw boats.png      # find your own
 ```
+
+## The launch film
+
+The film shows other islands: ten seconds each on 100 machines with 8 threads, picked by eye. Java 1.6.4:
+
+| | Seed | Middle x | Middle z | Map width |
+|---|---|---|---|---|
+| United States | `8957903970690543260` | -8723712 | -24296960 | 27648 |
+| Germany | `-2945972625849919952` | 9371648 | 1034368 | 36352 |
+| India | `-7864191238974668292` | -3197952 | -7196416 | 38912 |
+| France | `-2914247201544216218` | 2327040 | 26413312 | 37888 |
+| Poland | `-8985777001500373284` | 24991744 | -6251520 | 37888 |
+| Earth | `6180219256974640790` | -16053248 | 3931648 | 27648 |
+
+Earth took 20 minutes on 500 machines. Every cell of these maps is the same in the game's own
+code.

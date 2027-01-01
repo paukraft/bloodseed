@@ -24,4 +24,5 @@ javac -nowarn -encoding UTF-8 -cp annotations.jar -d finder $(find mc_*_java/src
 javac -d mojang Truth.java ../Common.java ../Bench.java
 jar() { curl -sfLo "jars/$1.jar" "https://launcher.mojang.com/v1/objects/$2/server.jar"; echo "$2  jars/$1.jar" | sha1sum -c -; }
 jar 1.6.4 050f93c1f3fe9e2052398f7bd6aca10c63d64a87
+mkdir -p direct; javac -cp jars/1.6.4.jar -d direct ../Common.java ../Direct.java
 jar 1.12.2 886945bfb2b978778c3a0288fd7fab09d315b25f

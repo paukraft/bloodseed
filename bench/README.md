@@ -39,7 +39,8 @@ Cells of 4096 blocks: (-3,-2) (-3,-1) (-2,1) (1,-2) (2,-2) (3,-2) (1,1) (4,1). A
 
 | tool | seeds per second, 1 thread | 8 threads | time for all 2^64, 8 threads |
 |---|---|---|---|
-| Minecraft's own classes | 5.6 million | | 104,000 years with 1 thread, extrapolated |
+| Minecraft's own classes, its map of the window | 5.6 million | | 104,000 years with 1 thread, extrapolated |
+| Minecraft's own class, wanted cells only | 24.9 million | 154 million | 3,800 years, extrapolated |
 | cubiomes, its map of the window | 11.7 million | 30 million | 19,000 years, extrapolated |
 | cubiomes, wanted cells only | 104 million | 304 million | 1,900 years, extrapolated |
 | mc_biome `BiomeDevice` | 11.4 billion | | 51 years with 1 thread, extrapolated |
@@ -55,6 +56,8 @@ each of them has the eight cells once in 5^8 seeds.
 What the numbers mean:
 - The low bit filter is the known trick: whether a draw of 10 is even depends on the low 25 bits of the seed only, so
   255 of 256 low parts are ruled out at once. Seeds ruled out that way count as checked, for every tool.
+- Minecraft with "wanted cells only" is called directly, without reflection, in one process for each thread, see `Direct.java`.
+  It was measured half an hour after the rest, on nine more machines of the same type.
 - The two filters and "wanted cells only" are ours, written in `bench.c` with cubiomes' own functions. The last filter tests
   4096 seeds at a time with AVX-512. We know of no faster one that still tries seeds.
 - bloodseed does not try the upper 32 bits of the seed. It solves for them. The seeds are listed in memory and counted.
@@ -104,8 +107,8 @@ sea around the island. So this is a race of map generators.
 
 ## Where this comparison is not perfect
 
-- Minecraft's classes are called through Java reflection. We did not measure what that costs. It weighs more for single
-  cells (B, D) than for maps. Neither the game's classes nor mc_biome were tried with more than one thread. A longer warm-up
+- Except for "wanted cells only" in B, Minecraft's classes are called through Java reflection. That costs little for maps and
+  about half the speed for single continent cells. Neither the game's classes nor mc_biome were tried with more than one thread. A longer warm-up
   made them 12 to 20 % faster in some questions.
 - mc_biome keeps 1024 cells per layer, so large maps are made many times over. It is built for single places.
 - In D the number of islands depends on the low bits of the seed. bloodseed and the filter take turns over many low parts.
@@ -138,7 +141,8 @@ Starts nine large Boat machines ([boat.dev](https://boat.dev), costs money, need
 each, brings back `results.tsv` and `machine.txt`, and deletes the machines. It takes about 20 minutes. `LIBRARY` names other
 bloodseed sources than the folder above.
 
-- `bench.c`: cubiomes. `Bench.java`: Minecraft's classes, found by [`Truth.java`](../truth/Truth.java). `Finder.java`:
+- `bench.c`: cubiomes. `Bench.java`: Minecraft's classes, found by [`Truth.java`](../truth/Truth.java).
+  `Direct.java`: one of them called directly. `Finder.java`:
   mc_biome. `bench.blood`: bloodseed. `viewer-session.c`: the search for Cubiomes Viewer.
 - `build-bloodseed.sh` runs here, `setup.sh` and `run.sh` on the machines. `table.sh` prints the table of `results.tsv`.
 - Versions: cubiomes e61f905, cubiomes-viewer 3acc863, mc_biome_java 17af8cb, mc_core_java 0edc47a, mc_seed_java 55f6242,

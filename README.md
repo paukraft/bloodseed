@@ -40,18 +40,18 @@ build/bloodseed find --mushroom 0,0 --land 1,0 --draw found.png
 
 ## Benchmarks
 
-| 8 threads | bloodseed | cubiomes | |
-|---|---:|---:|---|
-| All 2^64 seeds with land in 8 given places | 156 s | 181 days, with our fastest filter on top | **about 100,000x** |
-| Coast map, 1.6.4 | 1.5 us | 25.2 us | **16x** |
-| Seeds with a mushroom island in one place, per second | 258,000 | 26,800, with our filter on top | **8.8x** |
-| Biome map, 1.12.2 | 8.7 us | 72.7 us | **8.4x** |
-| Biome map, 1.6.4 | 5.3 us | 27.0 us | **6.2x** |
-| Biome map down to 4 blocks, 1.12.2 | 9.4 us | 26.2 us | **2.8x** |
+| | bloodseed | Minecraft's own code | cubiomes |
+|---|---:|---:|---:|
+| All 2^64 seeds with land in 8 given places, 8 threads | **156 s** | 3,800 years | 181 days, with our fastest filter on top |
+| Biome map, 1.6.4 | **21 us** | 270 us (12x) | 168 us (8x) |
+| Biome map, 1.12.2 | **34 us** | 622 us (18x) | 350 us (10x) |
+| Coast map, 1.6.4 | **6.1 us** | 187 us (30x) | 117 us (19x) |
+| Biome map down to 4 blocks, 1.12.2 | **33 us** | not measured | 117 us (3.4x) |
+| Seeds with a mushroom island in one place, per second | **62,300** | 35 (1,800x) | 6,130 (10x), with our filter on top |
 
-<sub>Medians of nine machines with an 8-thread AMD EPYC. The 181 days are extrapolated. Without AVX-512 bloodseed is still 2 to 4
-times faster than cubiomes, and goes through all seeds in 218 s. <a href="bench/README.md">Every number, the method, and how to run it
-yourself</a>.</sub>
+<sub>In brackets: how many times faster bloodseed is. One thread where nothing else is said. Medians of nine machines with an AMD EPYC. Years and days are extrapolated. Only biomes are
+compared: a real new world also gets terrain. Without AVX-512 bloodseed is still 2 to 4 times faster than cubiomes, and goes
+through all seeds in 218 s. <a href="bench/README.md">Every number, the method, and how to run it yourself</a>.</sub>
 
 **Exact:** 529 million map cells in 15 versions compared with Mojang's own code. None differ. [Check it](truth/README.md).
 
