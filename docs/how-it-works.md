@@ -31,21 +31,14 @@ what holds it back.
 
 ## Inside
 
-| File | What it does |
+| Folder | What is in it |
 |---|---|
-| `search` | one search: threads, shards, checks, score, report |
-| `wish` | wishes as draws and map cells |
-| `solve` | all seeds with wanted draws |
-| `gen`, `version`, `rng` | exact maps of every layer and version |
-| `fine`, `sea` | the same from 1:64 down to 1:4: hills, shores, rivers, ocean temperature |
-| `land` | fast coasts for 1.0 to 1.6 |
-| `picture`, `ink`, `sweep`, `many`, `close`, `island`, `islet`, `fit`, `desert`, `hunt`, `match`, `palette` | the picture search |
-| `figure`, `earth` | what land is compared with: any outline, or Earth |
-| `earthsearch`, `hope`, `score`, `parts` | the search for land in that shape, and how much it looks like it |
-| `flat` | when a search has found most of what it can |
-| `outline` | maps under the outline |
-| `shapes/` | pictures to start from |
-| `render` | PNG |
-| `truth/` | maps made by Mojang's own code, and the check against them |
-| `bench/` | the benchmark |
-| `cli/`, `examples/` | the command line, and programs to copy |
+| `src/core` | the library: `search` (threads, shards, checks, score, report), `wish`, `solve` (all seeds with wanted draws), exact maps (`gen`, `version`, `rng`, and `fine`, `sea` from 1:64 down to 1:4), `land` (fast coasts for 1.0 to 1.6), `render` (PNG) |
+| `src/shapes` | land in the shape of an outline or of Earth: the target (`figure`, `earth`), the search (`earthsearch`, `hope`, `flat`), how much it looks like it (`score`, `parts`), maps under the outline (`outline`) |
+| `src/pictures` | small pictures from deserts, mushroom islands and islets: `hunt` starts them, `fit` and `islet` are for logos and faces |
+| `cli` | the command line and its guide |
+| `examples` | programs to copy |
+| `shapes` | pictures to start from |
+| `skills` | what agents should read |
+| `truth` | maps made by Mojang's own code, and the check against them |
+| `bench` | the benchmark |

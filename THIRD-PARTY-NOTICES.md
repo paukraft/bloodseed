@@ -5,7 +5,7 @@
 https://github.com/Cubitect/cubiomes
 
 bloodseed contains no program code of cubiomes. Its source was the reference for the rules, salts and order of the biome
-layers and of the ocean noise. The table of biome ids, names and map colours in `gen.blood` is taken from it. The colours
+layers and of the ocean noise. The table of biome ids, names and map colours in `src/core/gen.blood` is taken from it. The colours
 follow AMIDST. Expected values in the tests were made with it, or with the game itself. cubiomes has this license:
 
 ```
@@ -36,7 +36,7 @@ SOFTWARE.
 
 https://www.naturalearthdata.com
 
-The coastlines in `earth.blood` come from the 1:50m land data, and the country outlines in `shapes/` from the
+The coastlines in `src/shapes/earth.blood` come from the 1:50m land data, and the country outlines in `shapes/` from the
 1:50m country data. India comes from the 1:10m country data in the version with the borders as shown in India. All are in
 the public domain.
 

@@ -12,7 +12,7 @@ mkdir -p "$work/up/work"
 ./build-bloodseed.sh "$library" "$work/up/work/bench-bloodseed"
 BLOOD_CPU=x86-64-v3 ./build-bloodseed.sh "$library" "$work/up/work/bench-bloodseed-avx2"
 rm -rf "$work/up/work/bloodseed-package"
-sources=$(cat "$library"/*.blood bench.* ./*.java | sha256sum | cut -c1-16)
+sources=$(cat $(find "$library/src" -name '*.blood' | LC_ALL=C sort) bench.* ./*.java | sha256sum | cut -c1-16)
 cp ./*.java ./*.c setup.sh run.sh "$work/up"; cp "$truth/Truth.java" "$work/up/work"
 tar czf "$work/up.tgz" -C "$work/up" .
 one() { # NUMBER: one machine, from start to results

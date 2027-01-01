@@ -88,7 +88,7 @@ covers the blocks X*S to X*S+S-1. The origin is not exactly where players spawn.
 - Wishes may be far apart. The solver works on the eight rarest draws at once. More draws only sort
   out seeds after that.
 - `--within N`, or `places` in the SDK, moves all wishes together: more places, more seeds.
-- Any other draw: Wish.Raw with a salt from version.blood. rng.blood has the arithmetic.
+- Any other draw: Wish.Raw with a salt from src/core/version.blood. rng.blood beside it has the arithmetic.
 "# },
     Topic { name: "pictures", about: "draw maps, search a shape", text: r#"  bloodseed render SEED -o map.png --game 1.12.2 --layer zoom:64 --x 0 --z 0 --size 200 --pixels 4
 

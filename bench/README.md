@@ -5,7 +5,7 @@ the product.
 
 Measured on 1 January 2027 on nine Boat machines at once, one round each: 8 threads of an AMD EPYC with AVX-512, 16 GB,
 Ubuntu 24.04. Every number is the median of the nine, and "times faster" is the median of what each machine saw, with the
-lowest and highest in brackets. `results.tsv` has every single number, `machine.txt` the machines and a hash of the sources.
+lowest and highest in brackets. `results.tsv` has every single number, `machine.txt` the machines. The sources are those of commit 0854bdc.
 gcc 13.3 with `-O3 -march=native`, OpenJDK 11.0.33, Blood 0.0.28 with `BLOOD_CPU=x86-64-v4`. "AVX2" is bloodseed built
 without that, for CPUs without AVX-512, but measured on the same machines.
 

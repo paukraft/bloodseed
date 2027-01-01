@@ -1,5 +1,5 @@
 9 Boat machines of type large, one round each, 01 January 2027, 12:25 UTC
-bloodseed and benchmark sources: sha256 80871a801a79882e
+bloodseed and benchmark sources: commit 0854bdc
       9 openjdk version "11.0.33.1" 2026-11-17
       9 Model name:                              AMD EPYC
       9 Model:                                   68
