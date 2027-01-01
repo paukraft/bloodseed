@@ -2,7 +2,8 @@
 ///
 /// In the game it depends on the player which chunk comes first, and this can be seen where the trees of two chunks meet. Here the
 /// order is fixed: strips of 6 chunks from west to east, in a strip row by row from north to south, in a row from west to east.
-/// The chunks just outside the area come along, because their trees reach into it.
+/// The chunks just outside the area come along, because their trees reach into it. A ruined portal can throw a few blocks two chunks
+/// far: in the game they are lost when that chunk is made later, here always.
 namespace bloodseed.area
 
 /// What to make besides the ground and its caves. Everything keeps its own random numbers, so what you leave out changes nothing
@@ -64,12 +65,17 @@ pub struct Maker {
 }
 
 /// `jar` is the game itself, for structures that follow its plans. Without it those are left out.
-pub fn Maker.new(seed: u64, move jar: Option<bloodseed.templates.Jar>) -> Maker fails { bloodseed.version.UnknownLayer } {
+pub fn Maker.new(seed: u64, move jar: Option<bloodseed.templates.Jar>) -> Maker fails { bloodseed.version.UnknownLayer, bloodseed.templates.NotTheGame } {
+    let placer = bloodseed.place.Placer.new()
+    let plans: Option<bloodseed.templates.Jar> = if move jar is .Some(j) { placer.load_fossils(mut j)?; .Some(move j) } else { .None }
     Maker {
-        builder: bloodseed.structures.Builder.new(seed, jar)?, placer: bloodseed.place.Placer.new()
+        builder: bloodseed.structures.Builder.new(seed, plans)?, placer
         scene: bloodseed.scene.Scene.new(), chunk: bloodseed.chunk.Chunk.new(), standing: []
     }
 }
+
+/// Goes on with another world.
+pub fn Maker.enter(mut m: Maker, seed: u64) fails { bloodseed.version.UnknownLayer } { m.builder.enter(seed)? }
 
 /// Makes `w` by `h` chunks from chunk (`x0`, `z0`) on, and gives each to `each` as soon as it is finished, with its place and its
 /// blocks: 65,536 states of `bloodseed.states`, 256 layers from the bottom, each row by row from north to south.

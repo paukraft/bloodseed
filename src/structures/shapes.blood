@@ -3,11 +3,123 @@
 namespace bloodseed.shapes
 
 const AIR: u16 = bloodseed.states.of("air")
+const GRASS_BLOCK: u16 = bloodseed.states.of("grass_block[snowy=true]")
+const DIRT: u16 = bloodseed.states.of("dirt")
+const COARSE_DIRT: u16 = bloodseed.states.of("coarse_dirt")
+const PODZOL: u16 = bloodseed.states.of("podzol[snowy=true]")
+const MYCELIUM: u16 = bloodseed.states.of("mycelium[snowy=true]")
+const FARMLAND: u16 = bloodseed.states.of("farmland[moisture=0]")
+const GRASS_PATH: u16 = bloodseed.states.of("grass_path")
+const SAND: u16 = bloodseed.states.of("sand")
+const RED_SAND: u16 = bloodseed.states.of("red_sand")
+const TERRACOTTA: u16 = bloodseed.states.of("terracotta")
+const WHITE_TERRACOTTA: u16 = bloodseed.states.of("white_terracotta")
+const BLACK_TERRACOTTA: u16 = bloodseed.states.of("black_terracotta")
+const NETHERRACK: u16 = bloodseed.states.of("netherrack")
+const SOUL_SAND: u16 = bloodseed.states.of("soul_sand")
+const SOUL_SOIL: u16 = bloodseed.states.of("soul_soil")
+const WARPED_NYLIUM: u16 = bloodseed.states.of("warped_nylium")
+const CRIMSON_NYLIUM: u16 = bloodseed.states.of("crimson_nylium")
+const MAGMA_BLOCK: u16 = bloodseed.states.of("magma_block")
+const ICE: u16 = bloodseed.states.of("ice")
+const PACKED_ICE: u16 = bloodseed.states.of("packed_ice")
+const FROSTED_ICE: u16 = bloodseed.states.of("frosted_ice[age=0]")
+const BLUE_ICE: u16 = bloodseed.states.of("blue_ice")
+const BARRIER: u16 = bloodseed.states.of("barrier")
+const HONEY_BLOCK: u16 = bloodseed.states.of("honey_block")
 const SNOW_BLOCK: u16 = bloodseed.states.of("snow_block")
 const SNOW_FIRST: u16 = bloodseed.states.of("snow[layers=1]")
 const SNOW_FULL: u16 = bloodseed.states.of("snow[layers=8]")
+const HAY_BLOCK: u16 = bloodseed.states.of("hay_block[axis=x]")
+const COBWEB: u16 = bloodseed.states.of("cobweb")
 const VINE_FIRST: u16 = bloodseed.states.of("vine[east=true,north=true,south=true,up=true,west=true]")
+const LADDER: u16 = bloodseed.states.of("ladder[facing=north,waterlogged=true]")
+const BELL: u16 = bloodseed.states.of("bell[attachment=floor,facing=north,powered=true]")
+const LANTERN: u16 = bloodseed.states.of("lantern[hanging=true,waterlogged=true]")
+const SOUL_LANTERN: u16 = bloodseed.states.of("soul_lantern[hanging=true,waterlogged=true]")
+const CAMPFIRE: u16 = bloodseed.states.of("campfire[facing=north,lit=true,signal_fire=true,waterlogged=true]")
+const SOUL_CAMPFIRE: u16 = bloodseed.states.of("soul_campfire[facing=north,lit=true,signal_fire=true,waterlogged=true]")
+const TORCH: u16 = bloodseed.states.of("torch")
+const WALL_TORCH: u16 = bloodseed.states.of("wall_torch[facing=north]")
+const REDSTONE_TORCH: u16 = bloodseed.states.of("redstone_torch[lit=true]")
+const REDSTONE_WALL_TORCH: u16 = bloodseed.states.of("redstone_wall_torch[facing=north,lit=true]")
+const SOUL_TORCH: u16 = bloodseed.states.of("soul_torch")
+const SOUL_WALL_TORCH: u16 = bloodseed.states.of("soul_wall_torch[facing=north]")
+const LEVER: u16 = bloodseed.states.of("lever[face=floor,facing=north,powered=true]")
+const TRIPWIRE: u16 = bloodseed.states.of("tripwire[attached=true,disarmed=true,east=true,north=true,powered=true,south=true,west=true]")
 const REDSTONE_WIRE: u16 = bloodseed.states.of("redstone_wire[east=up,north=up,power=0,south=up,west=up]")
+const REDSTONE_BLOCK: u16 = bloodseed.states.of("redstone_block")
+const REPEATER: u16 = bloodseed.states.of("repeater[delay=1,facing=north,locked=true,powered=true]")
+const PISTON: u16 = bloodseed.states.of("piston[extended=true,facing=north]")
+const STICKY_PISTON: u16 = bloodseed.states.of("sticky_piston[extended=true,facing=north]")
+const CHEST: u16 = bloodseed.states.of("chest[facing=north,type=single,waterlogged=true]")
+const TRAPPED_CHEST: u16 = bloodseed.states.of("trapped_chest[facing=north,type=single,waterlogged=true]")
+const DISPENSER: u16 = bloodseed.states.of("dispenser[facing=north,triggered=true]")
+const DROPPER: u16 = bloodseed.states.of("dropper[facing=north,triggered=true]")
+const HOPPER: u16 = bloodseed.states.of("hopper[enabled=true,facing=down]")
+const BARREL: u16 = bloodseed.states.of("barrel[facing=north,open=true]")
+const CAULDRON: u16 = bloodseed.states.of("cauldron[level=0]")
+const COMPOSTER: u16 = bloodseed.states.of("composter[level=0]")
+const PUMPKIN: u16 = bloodseed.states.of("pumpkin")
+const CARVED_PUMPKIN: u16 = bloodseed.states.of("carved_pumpkin[facing=north]")
+const JACK_O_LANTERN: u16 = bloodseed.states.of("jack_o_lantern[facing=north]")
+const MELON: u16 = bloodseed.states.of("melon")
+const ATTACHED_PUMPKIN_STEM: u16 = bloodseed.states.of("attached_pumpkin_stem[facing=north]")
+const ATTACHED_MELON_STEM: u16 = bloodseed.states.of("attached_melon_stem[facing=north]")
+const PUMPKIN_STEM: u16 = bloodseed.states.of("pumpkin_stem[age=0]")
+const PUMPKIN_STEM_MATURE: u16 = bloodseed.states.of("pumpkin_stem[age=7]")
+const MELON_STEM: u16 = bloodseed.states.of("melon_stem[age=0]")
+const MELON_STEM_MATURE: u16 = bloodseed.states.of("melon_stem[age=7]")
+const WHEAT: u16 = bloodseed.states.of("wheat[age=0]")
+const CARROTS: u16 = bloodseed.states.of("carrots[age=0]")
+const POTATOES: u16 = bloodseed.states.of("potatoes[age=0]")
+const BEETROOTS: u16 = bloodseed.states.of("beetroots[age=0]")
+const SWEET_BERRY_BUSH: u16 = bloodseed.states.of("sweet_berry_bush[age=0]")
+const GRASS: u16 = bloodseed.states.of("grass")
+const FERN: u16 = bloodseed.states.of("fern")
+const DEAD_BUSH: u16 = bloodseed.states.of("dead_bush")
+const SEAGRASS: u16 = bloodseed.states.of("seagrass")
+const TALL_SEAGRASS: u16 = bloodseed.states.of("tall_seagrass[half=upper]")
+const KELP: u16 = bloodseed.states.of("kelp[age=0]")
+const KELP_PLANT: u16 = bloodseed.states.of("kelp_plant")
+const LILY_PAD: u16 = bloodseed.states.of("lily_pad")
+const SEA_PICKLE: u16 = bloodseed.states.of("sea_pickle[pickles=1,waterlogged=true]")
+const DANDELION: u16 = bloodseed.states.of("dandelion")
+const LILY_OF_THE_VALLEY: u16 = bloodseed.states.of("lily_of_the_valley")
+const WITHER_ROSE: u16 = bloodseed.states.of("wither_rose")
+const BROWN_MUSHROOM: u16 = bloodseed.states.of("brown_mushroom")
+const RED_MUSHROOM: u16 = bloodseed.states.of("red_mushroom")
+const BROWN_MUSHROOM_BLOCK: u16 = bloodseed.states.of("brown_mushroom_block[down=true,east=true,north=true,south=true,up=true,west=true]")
+const RED_MUSHROOM_BLOCK: u16 = bloodseed.states.of("red_mushroom_block[down=true,east=true,north=true,south=true,up=true,west=true]")
+const MUSHROOM_STEM: u16 = bloodseed.states.of("mushroom_stem[down=true,east=true,north=true,south=true,up=true,west=true]")
+const SUNFLOWER: u16 = bloodseed.states.of("sunflower[half=upper]")
+const LILAC: u16 = bloodseed.states.of("lilac[half=upper]")
+const ROSE_BUSH: u16 = bloodseed.states.of("rose_bush[half=upper]")
+const PEONY: u16 = bloodseed.states.of("peony[half=upper]")
+const TALL_GRASS: u16 = bloodseed.states.of("tall_grass[half=upper]")
+const LARGE_FERN: u16 = bloodseed.states.of("large_fern[half=upper]")
+const COCOA: u16 = bloodseed.states.of("cocoa[age=0,facing=north]")
+const JUNGLE_LOG: u16 = bloodseed.states.of("jungle_log[axis=x]")
+const STRIPPED_JUNGLE_LOG: u16 = bloodseed.states.of("stripped_jungle_log[axis=x]")
+const JUNGLE_WOOD: u16 = bloodseed.states.of("jungle_wood[axis=x]")
+const STRIPPED_JUNGLE_WOOD: u16 = bloodseed.states.of("stripped_jungle_wood[axis=x]")
+const WHITE_CARPET: u16 = bloodseed.states.of("white_carpet")
+const BLACK_CARPET: u16 = bloodseed.states.of("black_carpet")
+const FLOWER_POT: u16 = bloodseed.states.of("flower_pot")
+const POTTED_CACTUS: u16 = bloodseed.states.of("potted_cactus")
+const ANVIL: u16 = bloodseed.states.of("anvil[facing=north]")
+const CHIPPED_ANVIL: u16 = bloodseed.states.of("chipped_anvil[facing=north]")
+const DAMAGED_ANVIL: u16 = bloodseed.states.of("damaged_anvil[facing=north]")
+const BREWING_STAND: u16 = bloodseed.states.of("brewing_stand[has_bottle_0=true,has_bottle_1=true,has_bottle_2=true]")
+const CACTUS: u16 = bloodseed.states.of("cactus[age=0]")
+const CAKE: u16 = bloodseed.states.of("cake[bites=0]")
+const CHAIN: u16 = bloodseed.states.of("chain[axis=x,waterlogged=true]")
+const CHORUS_PLANT: u16 = bloodseed.states.of("chorus_plant[down=true,east=true,north=true,south=true,up=true,west=true]")
+const DRAGON_EGG: u16 = bloodseed.states.of("dragon_egg")
+const END_ROD: u16 = bloodseed.states.of("end_rod[facing=north]")
+const ENDER_CHEST: u16 = bloodseed.states.of("ender_chest[facing=north,waterlogged=true]")
+const GRINDSTONE: u16 = bloodseed.states.of("grindstone[face=floor,facing=north]")
+const TURTLE_EGG: u16 = bloodseed.states.of("turtle_egg[eggs=1,hatch=0]")
 
 /// Multi-state blocks: `(first_state, state_count)`.
 pub const MULTI: [(u16, u16); 468] = [
@@ -32,32 +144,6 @@ pub const MULTI: [(u16, u16); 468] = [
     (15067,2),(15069,2),(15071,32),(15103,32),(15135,64),(15199,64),(15263,32),(15295,32),(15327,80),(15407,80),(15487,24),(15511,24),(15535,64),(15599,64),(15663,32),(15695,32),(15727,8),(15735,8),(15743,4),(15747,12),(15759,9),(15768,16),(15784,24),(15808,24)
     (15837,5),(15848,80),(15928,324),(16252,6),(16262,6),(16268,80),(16348,324),(16673,80),(16753,6),(16759,2),(16761,24),(16785,324)
 ]
-
-const WLOG1: [u16; 101] = [
-    1954,2034,3381,3413,3445,3477,3509,3541,3637,3655,3735,3743,3751,3759,3767,3775,4111,4175,4239,4303,4367,4431,4729,4856,4936,5052,5174,5255,5408,5488,5568,6626,6747,7379
-    7459,7541,7608,7688,7768,8224,9142,9524,9526,9528,9530,9532,9534,9536,9538,9540,9542,9544,9546,9548,9550,9552,9554,9556,9558,9560,9562,9564,9572,9580,9588,9596,9604,9612
-    9620,9628,9636,9644,9653,9673,9753,9833,9913,9993,10073,10153,10233,10313,10393,10473,10553,10633,10713,14759,14890,14894,15135,15199,15327,15407,15663,15695,15727,15735,15848,16268,16673
-]
-const T_STAIRS: [u16; 36] = [1954,3655,4856,4936,5052,5174,5408,5488,5568,6747,7379,7459,7608,7688,7768,8224,9142,9673,9753,9833,9913,9993,10073,10153,10233,10313,10393,10473,10553,10633,10713,15327,15407,15848,16268,16673]
-const T_SLABS: [u16; 40] = [7848,7854,7860,8304,8310,8316,8322,8328,8334,8340,8346,8352,8358,8364,8370,8376,8382,8388,8394,8400,8406,8412,10793,10799,10805,10811,10817,10823,10829,10835,10841,10847,10853,10859,10865,15055,15061,16252,16262,16753]
-const T_WALLS: [u16; 17] = [5661,5985,10871,11195,11519,11843,12167,12491,12815,13139,13463,13787,14111,14435,15928,16348,16785]
-const T_FENCES: [u16; 9] = [3966,5020,8582,8614,8646,8678,8710,15071,15103]
-const T_BARS: [u16; 18] = [4697,4735,6867,6899,6931,6963,6995,7027,7059,7091,7123,7155,7187,7219,7251,7283,7315,7347]
-const T_GATES: [u16; 8] = [4824,8422,8454,8486,8518,8550,15263,15295]
-const T_DOORS: [u16; 9] = [3573,3809,8742,8806,8870,8934,8998,15535,15599]
-const T_BEDS: [u16; 16] = [1049,1065,1081,1097,1113,1129,1145,1161,1177,1193,1209,1225,1241,1257,1273,1289]
-const T_CARPETS: [u16; 16] = [7870,7871,7872,7873,7874,7875,7876,7877,7878,7879,7880,7881,7882,7883,7884,7885]
-const T_PLATES: [u16; 12] = [3807,3873,3875,3877,3879,3881,3883,6650,6666,15067,15069,16759]
-const T_BUTTONS: [u16; 10] = [3897,6350,6374,6398,6422,6446,6470,15487,15511,16761]
-const T_SSIGNS: [u16; 8] = [3381,3413,3445,3477,3509,3541,15663,15695]
-const T_WSIGNS: [u16; 8] = [3735,3743,3751,3759,3767,3775,15727,15735]
-const T_SBANNERS: [u16; 16] = [7901,7917,7933,7949,7965,7981,7997,8013,8029,8045,8061,8077,8093,8109,8125,8141]
-const T_WBANNERS: [u16; 16] = [8157,8161,8165,8169,8173,8177,8181,8185,8189,8193,8197,8201,8205,8209,8213,8217]
-const T_LOOT: [u16; 23] = [234,2034,6626,6732,6839,9276,9282,9288,9294,9300,9306,9312,9318,9324,9330,9336,9342,9348,9354,9360,9366,9372,14795]
-const T_BUSHES: [u16; 33] = [21,23,25,27,29,31,1342,1343,1344,1345,1412,1413,1414,1415,1416,1417,1418,1419,1420,1421,1422,1423,1424,1425,1426,3357,4776,4784,5018,6334,6342,9223,14962]
-const T_CORAL_FLOOR: [u16; 20] = [9524,9526,9528,9530,9532,9534,9536,9538,9540,9542,9544,9546,9548,9550,9552,9554,9556,9558,9560,9562]
-const T_CORAL_WALL: [u16; 10] = [9564,9572,9580,9588,9596,9604,9612,9620,9628,9636]
-const T_POST: [u16; 50] = [6614,6618,6622,5137,3931,4024,4729,9068,5158,9062,5255,6309,6310,6311,6312,6313,6314,6315,6316,6317,6318,6319,6320,6321,6322,6323,6324,6325,6326,6327,6328,6329,6330,6331,6332,6333,14825,15758,6732,14890,14894,5018,9644,6494,6514,6534,6554,6574,6594,9502]
 
 pub const F_DOORS: u32 = 1 << 0
 pub const F_STAIRS: u32 = 1 << 1
@@ -98,35 +184,68 @@ fn init_tables() -> Tables {
         if bloodseed.states.is(i.to_u16(), bloodseed.states.FULL_BLOCK) { flags[i] |= F_FULL_SHP }
         if bloodseed.states.is(i.to_u16(), bloodseed.states.LEAVES) { flags[i] |= F_CONN_EX }
     }
-    for (f, c) in MULTI { cnt[f.to_u64()] = c; for i in 0..c.to_u64() { first[f.to_u64() + i] = f } }
-    for f in WLOG1 { for i in 0..cnt[f.to_u64()].to_u64() { let s = f.to_u64() + i; flags[s] |= F_LBC; if i % 2 == 1 { wlog[s] = (s - 1).to_u16() } } }
-    for f in T_SLABS { for i in 0..cnt[f.to_u64()].to_u64() { let s = f.to_u64() + i; flags[s] |= F_LBC; if i < 4 && i % 2 == 1 { wlog[s] = (s - 1).to_u16() } } }
-    for f in [14898u16, 14930] { for i in 0..32u64 { let s = f.to_u64() + i; flags[s] |= F_LBC; if i % 2 == 1 { wlog[s] = (s - 1 + (if (i / 4) % 2 == 0 { 4u64 } else { 0 })).to_u16() } } }
-    for f in T_FENCES { for i in 0..32u64 { let s = f.to_u64() + i; flags[s] |= F_LBC; if (i / 2) % 2 == 1 { wlog[s] = (s - 2).to_u16() } } }
-    for f in T_BARS { for i in 0..32u64 { let s = f.to_u64() + i; flags[s] |= F_LBC; if (i / 2) % 2 == 1 { wlog[s] = (s - 2).to_u16() } } }
-    for f in T_WALLS { for i in 0..324u64 { let s = f.to_u64() + i; flags[s] |= F_LBC; if (i / 3) % 2 == 1 { wlog[s] = (s - 3).to_u16() } } }
-    mark_f(mut flags, cnt, [1345, 1346, 9474, 9500], F_LBC)
-    mark_f(mut flags, cnt, T_LOOT, F_LOOT); mark_f(mut flags, cnt, T_DOORS, F_DOORS); mark_f(mut flags, cnt, T_STAIRS, F_STAIRS)
-    mark_f(mut flags, cnt, T_SLABS, F_SLABS); mark_f(mut flags, cnt, T_WALLS, F_WALLS); mark_f(mut flags, cnt, T_FENCES, F_FENCES)
-    mark_f(mut flags, cnt, [3966, 8582, 8614, 8646, 8678, 8710, 15071, 15103], F_WOOD_FENCE)
-    mark_f(mut flags, cnt, T_BARS, F_BARS); mark_f(mut flags, cnt, T_GATES, F_GATES); mark_f(mut flags, cnt, [3929, 7888, 9253, 9652], F_ICE)
-    mark_f(mut flags, cnt, T_PLATES, F_PLATES | F_POST_OVR); mark_f(mut flags, cnt, T_BUTTONS, F_BUTTONS)
-    mark_f(mut flags, cnt, T_SSIGNS, F_SIGNS | F_POST_OVR); mark_f(mut flags, cnt, T_WSIGNS, F_SIGNS | F_POST_OVR)
-    mark_f(mut flags, cnt, T_SBANNERS, F_POST_OVR); mark_f(mut flags, cnt, T_WBANNERS, F_POST_OVR)
-    mark_f(mut flags, cnt, [1435, 3887, 4008, 5279], F_POST_OVR)
-    mark_f(mut flags, cnt, [3998, 4016, 4020, 4767, 7540, 9276, 9282, 9288, 9294, 9300, 9306, 9312, 9318, 9324, 9330, 9336, 9342, 9348, 9354, 9360, 9366, 9372], F_CONN_EX)
-    mark_f(mut flags, cnt, [1341, 9227, 15758, 9500, 7899, 7891, 7895, 7893, 4000, 7889, 14962, 7897, 3357], F_FULL_SHP)
+    for (f, c) in MULTI {
+        cnt[f.to_u64()] = c
+        let full = bloodseed.states.name(f)
+        let cut = full.find("[") catch { NotFound => full.len() }
+        let bname = full[0..cut].clone()
+        let (fl, k): (u32, u8) = (0, 0)
+        if bname.ends_with("_stairs") { fl |= F_STAIRS; k = 1 }
+        else if bname.ends_with("_slab") { fl |= F_SLABS }
+        else if bname.ends_with("_wall") { fl |= F_WALLS; k = 5 }
+        else if bname.ends_with("_fence") { fl |= F_FENCES | (if bname != "nether_brick_fence" { F_WOOD_FENCE } else { 0 }); k = 2 }
+        else if bname.ends_with("_pane") || bname == "iron_bars" { fl |= F_BARS; k = 4 }
+        else if bname.ends_with("_fence_gate") { fl |= F_GATES; k = 3 }
+        else if bname.ends_with("_door") { fl |= F_DOORS; k = 7 }
+        else if bname.ends_with("_bed") { k = 8 }
+        else if bname.ends_with("_pressure_plate") { fl |= F_PLATES | F_POST_OVR; k = 18 }
+        else if bname.ends_with("_button") { fl |= F_BUTTONS; k = 19 }
+        else if bname.ends_with("_wall_sign") { fl |= F_SIGNS | F_POST_OVR; k = 20 }
+        else if bname.ends_with("_sign") { fl |= F_SIGNS | F_POST_OVR; k = 21 }
+        else if bname.ends_with("_wall_banner") { fl |= F_POST_OVR; k = 20 }
+        else if bname.ends_with("_banner") { fl |= F_POST_OVR; k = 21 }
+        else if bname.ends_with("shulker_box") { fl |= F_LOOT | F_CONN_EX }
+        else if bname.ends_with("_coral_wall_fan") { k = 12 }
+        else if bname.ends_with("_coral") || bname.ends_with("_coral_fan") { k = 30 }
+        else if bname.ends_with("_sapling") { k = 23 }
+        else if (bname.ends_with("_skull") || bname.ends_with("_head")) && !bname.ends_with("_wall_skull") && !bname.ends_with("_wall_head") { fl |= F_POST_COV }
+        let is_wlog1 = full.ends_with("waterlogged=true]") && !bname.ends_with("_slab") && !bname.ends_with("campfire")
+        for i in 0..c.to_u64() {
+            let s = f.to_u64() + i
+            first[s] = f; flags[s] |= fl
+            if k != 0 { kind[s] = k }
+            if is_wlog1 { flags[s] |= F_LBC; if i % 2 == 1 { wlog[s] = (s - 1).to_u16() } }
+            else if fl & F_SLABS != 0 { flags[s] |= F_LBC; if i < 4 && i % 2 == 1 { wlog[s] = (s - 1).to_u16() } }
+            else if f == CAMPFIRE || f == SOUL_CAMPFIRE { flags[s] |= F_LBC; if i % 2 == 1 { wlog[s] = (s - 1 + (if (i / 4) % 2 == 0 { 4u64 } else { 0 })).to_u16() } }
+            else if fl & (F_FENCES | F_BARS) != 0 { flags[s] |= F_LBC; if (i / 2) % 2 == 1 { wlog[s] = (s - 2).to_u16() } }
+            else if fl & F_WALLS != 0 { flags[s] |= F_LBC; if (i / 3) % 2 == 1 { wlog[s] = (s - 3).to_u16() } }
+        }
+    }
+    mark_f(mut flags, cnt, [SEAGRASS, TALL_SEAGRASS, KELP, KELP_PLANT], F_LBC)
+    mark_f(mut flags, cnt, [DISPENSER, CHEST, TRAPPED_CHEST, HOPPER, DROPPER, BARREL], F_LOOT)
+    mark_f(mut flags, cnt, [ICE, PACKED_ICE, FROSTED_ICE, BLUE_ICE], F_ICE)
+    mark_f(mut flags, cnt, [TORCH, REDSTONE_TORCH, SOUL_TORCH, TRIPWIRE], F_POST_OVR)
+    mark_f(mut flags, cnt, [PUMPKIN, CARVED_PUMPKIN, JACK_O_LANTERN, MELON, BARRIER], F_CONN_EX)
+    mark_f(mut flags, cnt, [COBWEB, GRASS_PATH, HONEY_BLOCK, KELP_PLANT, SOUL_SAND, SUNFLOWER, LILAC, ROSE_BUSH, PEONY, TALL_GRASS, LARGE_FERN, SWEET_BERRY_BUSH, WHEAT], F_FULL_SHP)
     flags[SNOW_FULL.to_u64()] |= F_FULL_SHP
-    mark_f(mut flags, cnt, [5145, 14967, 6732], F_RIGID_UP); mark_f(mut flags, cnt, T_POST, F_POST_COV)
-    mark_k(mut kind, cnt, T_STAIRS, 1); mark_k(mut kind, cnt, T_FENCES, 2); mark_k(mut kind, cnt, T_GATES, 3); mark_k(mut kind, cnt, T_BARS, 4)
-    mark_k(mut kind, cnt, T_WALLS, 5); mark_k(mut kind, cnt, [2034, 6626], 6); mark_k(mut kind, cnt, T_DOORS, 7); mark_k(mut kind, cnt, T_BEDS, 8)
-    mark_k(mut kind, cnt, [8, 12, 5016], 9); mark_k(mut kind, cnt, [14898, 14930], 10); mark_k(mut kind, cnt, [VINE_FIRST], 11); mark_k(mut kind, cnt, [3637], 12)
-    mark_k(mut kind, cnt, T_CORAL_WALL, 12); mark_k(mut kind, cnt, T_CARPETS, 13); mark_k(mut kind, cnt, [14890, 14894], 14); mark_k(mut kind, cnt, [14858], 15)
-    mark_k(mut kind, cnt, [1435, 3887, 4008], 16); mark_k(mut kind, cnt, [1436, 3889, 4009], 17); mark_k(mut kind, cnt, T_PLATES, 18); mark_k(mut kind, cnt, T_BUTTONS, 19)
-    mark_k(mut kind, cnt, [3783], 19); mark_k(mut kind, cnt, T_WSIGNS, 20); mark_k(mut kind, cnt, T_WBANNERS, 20); mark_k(mut kind, cnt, T_SSIGNS, 21)
-    mark_k(mut kind, cnt, T_SBANNERS, 21); mark_k(mut kind, cnt, [1346, 7889, 7891, 7893, 7895, 7897, 7899], 22); mark_k(mut kind, cnt, T_BUSHES, 23); mark_k(mut kind, cnt, [SNOW_FIRST], 24)
-    mark_k(mut kind, cnt, [9644], 25); mark_k(mut kind, cnt, [REDSTONE_WIRE], 26); mark_k(mut kind, cnt, [5162], 27); mark_k(mut kind, cnt, [4505, 4569, 4633], 28)
-    mark_k(mut kind, cnt, [4768, 4772], 29); mark_k(mut kind, cnt, T_CORAL_FLOOR, 30)
+    mark_f(mut flags, cnt, [CAULDRON, COMPOSTER, HOPPER], F_RIGID_UP)
+    mark_f(mut flags, cnt, [ANVIL, CHIPPED_ANVIL, DAMAGED_ANVIL, BREWING_STAND, CACTUS, CAKE, CHAIN, CHORUS_PLANT, DRAGON_EGG, END_ROD, ENDER_CHEST, GRINDSTONE, HONEY_BLOCK, HOPPER, LANTERN, SOUL_LANTERN, LILY_PAD, SEA_PICKLE, TURTLE_EGG], F_POST_COV)
+    for s in FLOWER_POT.to_u64()..=POTTED_CACTUS.to_u64() { flags[s] |= F_POST_COV }
+    for s in WHITE_CARPET.to_u64()..=BLACK_CARPET.to_u64() { kind[s] = 13 }
+    for s in DANDELION.to_u64()..=LILY_OF_THE_VALLEY.to_u64() { kind[s] = 23 }
+    mark_k(mut kind, cnt, [CHEST, TRAPPED_CHEST], 6)
+    mark_k(mut kind, cnt, [GRASS_BLOCK, PODZOL, MYCELIUM], 9)
+    mark_k(mut kind, cnt, [CAMPFIRE, SOUL_CAMPFIRE], 10)
+    mark_k(mut kind, cnt, [VINE_FIRST], 11); mark_k(mut kind, cnt, [LADDER], 12)
+    mark_k(mut kind, cnt, [LANTERN, SOUL_LANTERN], 14); mark_k(mut kind, cnt, [BELL], 15)
+    mark_k(mut kind, cnt, [TORCH, REDSTONE_TORCH, SOUL_TORCH], 16)
+    mark_k(mut kind, cnt, [WALL_TORCH, REDSTONE_WALL_TORCH, SOUL_WALL_TORCH], 17)
+    mark_k(mut kind, cnt, [LEVER], 19)
+    mark_k(mut kind, cnt, [TALL_SEAGRASS, SUNFLOWER, LILAC, ROSE_BUSH, PEONY, TALL_GRASS, LARGE_FERN], 22)
+    mark_k(mut kind, cnt, [GRASS, FERN, DEAD_BUSH, SEAGRASS, BROWN_MUSHROOM, RED_MUSHROOM, WHEAT, PUMPKIN_STEM, MELON_STEM, LILY_PAD, CARROTS, POTATOES, BEETROOTS, SWEET_BERRY_BUSH], 23)
+    mark_k(mut kind, cnt, [SNOW_FIRST], 24); mark_k(mut kind, cnt, [SEA_PICKLE], 25); mark_k(mut kind, cnt, [REDSTONE_WIRE], 26)
+    mark_k(mut kind, cnt, [COCOA], 27); mark_k(mut kind, cnt, [BROWN_MUSHROOM_BLOCK, RED_MUSHROOM_BLOCK, MUSHROOM_STEM], 28)
+    mark_k(mut kind, cnt, [ATTACHED_PUMPKIN_STEM, ATTACHED_MELON_STEM], 29)
     Tables { first, wlog, flags, kind }
 }
 
@@ -138,6 +257,8 @@ fn init_tables() -> Tables {
 @inline(always) pub fn flags_of(state: u16) -> u32 { T.flags[state.to_u64()] }
 /// Waterlogged version of `state`, or `state` itself if unchanged.
 @inline(always) pub fn waterlogged(state: u16) -> u16 { T.wlog[state.to_u64()] }
+/// Whether `state` can ever change in `after`.
+@inline(always) pub fn has_shape(state: u16) -> bool { T.kind[state.to_u64()] != 0 }
 
 @inline(always) fn get_l(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> u16 { if bloodseed.scene.inside(x, y, z) { s.get(x, y, z) } else { AIR } }
 @inline(always) fn is_sturdy(st: u16, side: bloodseed.pieces.Side) -> bool { bloodseed.states.is(st, bloodseed.states.STURDY[side.number()]) }
@@ -157,7 +278,7 @@ fn can_center(st: u16, side: bloodseed.pieces.Side) -> bool {
     if side is .Up | .Down {
         let (f, b) = (T.flags[st.to_u64()], block_of(st))
         if f & (F_FENCES | F_WALLS | F_BARS | F_GATES | F_POST_COV) != 0 { return true }
-        if b == 14858 || b == 1329 || b == 1348 || b == 2034 || b == 6626 { return true }
+        if b == BELL || b == STICKY_PISTON || b == PISTON || b == CHEST || b == TRAPPED_CHEST { return true }
     }
     false
 }
@@ -175,7 +296,7 @@ fn wall_top_mask(ab: u16) -> u64 {
         return if t == 0 { 1 } else { match chest_dir(dir_nswe(o / 6), t) { .North => 3, .East => 5, .South => 9, .West => 17, _ => 1 } }
     }
     if k == 15 { return if o / 8 < 2 { 1 } else if ((o / 2) % 4) < 2 { 11 } else { 21 } }
-    if b == 1329 || b == 1348 { return if o < 6 { match o { 0 => 29, 1 => 27, 2 => 23, 3 => 15, _ => 31 } } else { 31 } }
+    if b == STICKY_PISTON || b == PISTON { return if o < 6 { match o { 0 => 29, 1 => 27, 2 => 23, 3 => 15, _ => 31 } } else { 31 } }
     if T.flags[ab.to_u64()] & F_POST_COV != 0 { 1 } else { 0 }
 }
 
@@ -215,16 +336,16 @@ fn stair_shape(st: u16, s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) -> u16
     0
 }
 
-fn is_dirt(s: u16) -> bool { let b = block_of(s); b == 8 || b == 10 || b == 11 || b == 12 || b == 3365 }
+fn is_dirt(s: u16) -> bool { let b = block_of(s); b == GRASS_BLOCK || b == DIRT || b == COARSE_DIRT || b == PODZOL || b == FARMLAND }
 
 fn bush_ok(st: u16, below: u16) -> bool {
     let b = block_of(st)
-    if b == 3357 || b == 4776 || b == 4784 || b == 6334 || b == 6342 || b == 9223 { return block_of(below) == 3365 }
-    if b == 1344 { return below == 66 || below == 67 || below == 10 || below == 11 || block_of(below) == 12 || below == 7886 || (below >= 6851 && below <= 6866) }
-    if b == 5018 { return (bloodseed.states.is(below, bloodseed.states.WET) && bloodseed.states.is(below, bloodseed.states.SOURCE)) || T.flags[below.to_u64()] & F_ICE != 0 }
-    if b == 1425 || b == 1426 { let bb = block_of(below); return bb == 5016 || bb == 12 || below == 14978 || below == 14995 }
-    if b == 1423 { return is_dirt(below) || below == 3999 || below == 4000 || below == 4001 }
-    if b == 1346 || b == 1345 { return is_sturdy(below, .Up) && below != 9257 }
+    if b == WHEAT || b == PUMPKIN_STEM || b == MELON_STEM || b == CARROTS || b == POTATOES || b == BEETROOTS { return block_of(below) == FARMLAND }
+    if b == DEAD_BUSH { return below == SAND || below == RED_SAND || below == DIRT || below == COARSE_DIRT || block_of(below) == PODZOL || below == TERRACOTTA || (below >= WHITE_TERRACOTTA && below <= BLACK_TERRACOTTA) }
+    if b == LILY_PAD { return (bloodseed.states.is(below, bloodseed.states.WET) && bloodseed.states.is(below, bloodseed.states.SOURCE)) || T.flags[below.to_u64()] & F_ICE != 0 }
+    if b == BROWN_MUSHROOM || b == RED_MUSHROOM { let bb = block_of(below); return bb == MYCELIUM || bb == PODZOL || below == WARPED_NYLIUM || below == CRIMSON_NYLIUM }
+    if b == WITHER_ROSE { return is_dirt(below) || below == NETHERRACK || below == SOUL_SAND || below == SOUL_SOIL }
+    if b == TALL_SEAGRASS || b == SEAGRASS { return is_sturdy(below, .Up) && below != MAGMA_BLOCK }
     is_dirt(below)
 }
 
@@ -233,8 +354,8 @@ fn wire_side(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, d: bloodseed.piec
     let nb = get_l(s, x + dx, y, z + dz)
     if can_up && is_sturdy(nb, .Up) && block_of(get_l(s, x + dx, y + 1, z + dz)) == REDSTONE_WIRE { return if is_sturdy(nb, d.opposite()) { 0 } else { 1 } }
     let b = block_of(nb)
-    if b == REDSTONE_WIRE || b == 3887 || b == 3889 || b == 3783 || b == 6697 || T.flags[nb.to_u64()] & (F_BUTTONS | F_PLATES) != 0 { return 1 }
-    if b == 4031 { let f = dir_nswe(((nb - b) / 4) % 4); if d == f || d == f.opposite() { return 1 } }
+    if b == REDSTONE_WIRE || b == REDSTONE_TORCH || b == REDSTONE_WALL_TORCH || b == LEVER || b == REDSTONE_BLOCK || T.flags[nb.to_u64()] & (F_BUTTONS | F_PLATES) != 0 { return 1 }
+    if b == REPEATER { let f = dir_nswe(((nb - b) / 4) % 4); if d == f || d == f.opposite() { return 1 } }
     if !bloodseed.states.is(nb, bloodseed.states.SOLID_RENDER) && block_of(get_l(s, x + dx, y - 1, z + dz)) == REDSTONE_WIRE { return 1 }
     2
 }
@@ -302,7 +423,7 @@ fn after_kind(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, state: u16, side
             if same_block(state, near) && ((near - b) % 2 == 1) != foot { b + (o / 4) * 4 + (((near - b) / 2) % 2) * 2 + (o % 2) } else { AIR }
         }
         9 => if side != .Up { state } else if near == SNOW_BLOCK || block_of(near) == SNOW_FIRST { b } else { b + 1 }
-        10 => if side != .Down { state } else { let sig = block_of(near) == 7867; if sig == ((o & 2) == 0) { state } else if sig { state - 2 } else { state + 2 } }
+        10 => if side != .Down { state } else { let sig = block_of(near) == HAY_BLOCK; if sig == ((o & 2) == 0) { state } else if sig { state - 2 } else { state + 2 } }
         11 => {
             if side == .Down { return state }
             let ab = get_l(s, x, y + 1, z)
@@ -329,7 +450,7 @@ fn after_kind(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, state: u16, side
             state
         }
         16 => if side == .Down && !can_center(near, .Up) { AIR } else { state }
-        17 => { let f = dir_nswe(if b == 3889 { o / 2 } else { o }); if side == f.opposite() && !is_sturdy(near, f) { AIR } else { state } }
+        17 => { let f = dir_nswe(if b == REDSTONE_WALL_TORCH { o / 2 } else { o }); if side == f.opposite() && !is_sturdy(near, f) { AIR } else { state } }
         18 => if side == .Down && !is_sturdy(near, .Up) && T.flags[near.to_u64()] & F_RIGID_UP == 0 && !can_center(near, .Up) { AIR } else { state }
         19 => { let (face, f) = (o / 8, dir_nswe((o / 2) % 4)); let a: bloodseed.pieces.Side = match face { 0 => .Down, 2 => .Up, _ => f.opposite() }; if side == a && !is_sturdy(near, a.opposite()) { AIR } else { state } }
         20 => { let f = dir_nswe(if T.flags[state.to_u64()] & F_SIGNS != 0 { o / 2 } else { o }); if side == f.opposite() && !bloodseed.states.is(near, bloodseed.states.SOLID) { AIR } else { state } }
@@ -342,8 +463,8 @@ fn after_kind(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, state: u16, side
         23 => if !bush_ok(state, get_l(s, x, y - 1, z)) { AIR } else { state }
         24 => {
             let below = get_l(s, x, y - 1, z)
-            if below == 3929 || below == 7888 || below == 7540 { AIR }
-            else if below == 15758 || below == 4000 || below == SNOW_FULL || bloodseed.states.is(below, bloodseed.states.FULL_BLOCK | bloodseed.states.STURDY_UP) { state }
+            if below == ICE || below == PACKED_ICE || below == BARRIER { AIR }
+            else if below == HONEY_BLOCK || below == SOUL_SAND || below == SNOW_FULL || bloodseed.states.is(below, bloodseed.states.FULL_BLOCK | bloodseed.states.STURDY_UP) { state }
             else { AIR }
         }
         25 => { let bl = get_l(s, x, y - 1, z); if bloodseed.states.is(bl, bloodseed.states.AIR) || (!is_sturdy(bl, .Up) && !bloodseed.states.is(bl, bloodseed.states.SOLID)) { AIR } else { state } }
@@ -360,9 +481,9 @@ fn after_kind(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, state: u16, side
             }
             wire_full(s, x, y, z, REDSTONE_WIRE + 576 + pwr * 9 + 4)
         }
-        27 => { let nb = block_of(near); if side == dir_nswe(o % 4) && !(nb == 82 || nb == 97 || nb == 118 || nb == 136) { AIR } else { state } }
+        27 => { let nb = block_of(near); if side == dir_nswe(o % 4) && !(nb == JUNGLE_LOG || nb == STRIPPED_JUNGLE_LOG || nb == JUNGLE_WOOD || nb == STRIPPED_JUNGLE_WOOD) { AIR } else { state } }
         28 => if same_block(state, near) { let bit: u16 = match side { .Down => 32, .East => 16, .North => 8, .South => 4, .Up => 2, .West => 1 }; if o & bit == 0 { state + bit } else { state } } else { state }
-        29 => { let f = dir_nswe(o); if side == f && near != (if b == 4768 { 3998u16 } else { 4767 }) { if b == 4768 { 4783 } else { 4791 } } else { state } }
+        29 => { let f = dir_nswe(o); if side == f && near != (if b == ATTACHED_PUMPKIN_STEM { PUMPKIN } else { MELON }) { if b == ATTACHED_PUMPKIN_STEM { PUMPKIN_STEM_MATURE } else { MELON_STEM_MATURE } } else { state } }
         30 => if side == .Down && !is_sturdy(near, .Up) { AIR } else { state }
         _ => state
     }

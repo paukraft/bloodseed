@@ -38,8 +38,15 @@ fn entry(s: bloodseed.scene.Scene, step: u8, place: u8) -> Option<bloodseed.plan
     .None
 }
 
-fn compare(path: str, only: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer } {
-    let (s, c, p) = (bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new(), bloodseed.place.Placer.new())
+fn placer() -> bloodseed.place.Placer needs { std.sys.Fs } fails { std.sys.IoError, bloodseed.templates.NotTheGame } {
+    let jar = bloodseed.templates.Jar.open("truth/jars/1.16.5.jar")?
+    let p = bloodseed.place.Placer.new()
+    p.load_fossils(mut jar)?
+    p
+}
+
+fn compare(path: str, only: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer, bloodseed.templates.NotTheGame } {
+    let (s, c, p) = (bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new(), placer()?)
     let (seed, world): (u64, bloodseed.terrain.World) = (0, bloodseed.terrain.World.new(0)?)
     let here = ""
     let counts: Vec<(str, u64, u64, u64)> = []
@@ -82,8 +89,8 @@ fn compare(path: str, only: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fail
     sum
 }
 
-fn diff(a: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer } {
-    let (s, c, p) = (bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new(), bloodseed.place.Placer.new())
+fn diff(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, bloodseed.version.UnknownLayer, bloodseed.templates.NotTheGame } {
+    let (s, c, p) = (bloodseed.scene.Scene.new(), bloodseed.chunk.Chunk.new(), placer()?)
     let world = bloodseed.terrain.World.new(std.num.parse_i64(a[1])?.to_u64())?
     s.prepare(mut world, std.num.parse_i64(a[2])?, std.num.parse_i64(a[3])?, mut c)
     if a[4] == "all" { p.all(mut s, { _e => true }) } else if entry(s, std.num.parse_u64(a[4])?.to_u8(), std.num.parse_u64(a[5])?.to_u8()) is .Some(e) { let _ = p.one(mut s, e) }

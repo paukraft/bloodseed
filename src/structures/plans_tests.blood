@@ -1,0 +1,176 @@
+namespace bloodseed.ruins
+
+test "shapes updates fences, walls, stairs, doors, snow, vines and plants" {
+    let s = bloodseed.scene.Scene.new()
+    s.enter(1, 1, 0, 0)
+    let stone = bloodseed.states.of("stone")
+    let sand = bloodseed.states.of("sand")
+    let dirt = bloodseed.states.of("dirt")
+    let grass_block = bloodseed.states.of("grass_block[snowy=false]")
+    let grass_snowy = bloodseed.states.of("grass_block[snowy=true]")
+    let grass_tuft = bloodseed.states.of("grass")
+    let leaves = bloodseed.states.of("oak_leaves[distance=1,persistent=false]")
+    let snow1 = bloodseed.states.of("snow[layers=1]")
+    let fence0 = bloodseed.states.of("oak_fence[east=false,north=false,south=false,waterlogged=false,west=false]")
+    let fence_e = bloodseed.states.of("oak_fence[east=true,north=false,south=false,waterlogged=false,west=false]")
+
+    // Fence connects to solid stone on the east side, not to leaves.
+    s.set(5, 64, 5, fence0)
+    s.set(6, 64, 5, stone)
+    assert bloodseed.shapes.after(s, 5, 64, 5, fence0, .East, stone) == fence_e
+    s.set(6, 64, 5, leaves)
+    assert bloodseed.shapes.after(s, 5, 64, 5, fence0, .East, leaves) == fence0
+
+    // Real tree-edge case: grass block under a tuft is replaced by sand, then leaves arrive beside the tuft -> tuft breaks.
+    s.set(8, 63, 8, sand)
+    s.set(8, 64, 8, grass_tuft)
+    s.set(9, 64, 8, leaves)
+    assert bloodseed.shapes.after(s, 8, 64, 8, grass_tuft, .East, leaves) == AIR
+    s.set(8, 63, 8, dirt)
+    assert bloodseed.shapes.after(s, 8, 64, 8, grass_tuft, .East, leaves) == grass_tuft
+
+    // Tall grass halves check both their partner and ground.
+    let tg_low = bloodseed.states.of("tall_grass[half=lower]")
+    let tg_up = bloodseed.states.of("tall_grass[half=upper]")
+    s.set(10, 63, 10, dirt); s.set(10, 64, 10, tg_low); s.set(10, 65, 10, tg_up)
+    assert bloodseed.shapes.after(s, 10, 64, 10, tg_low, .Up, AIR) == AIR
+    assert bloodseed.shapes.after(s, 10, 65, 10, tg_up, .Down, AIR) == AIR
+    s.set(10, 63, 10, sand)
+    assert bloodseed.shapes.after(s, 10, 64, 10, tg_low, .East, leaves) == AIR
+
+    // Grass turns snowy under snow, and reverts when snow goes away.
+    assert bloodseed.shapes.after(s, 2, 64, 2, grass_block, .Up, snow1) == grass_snowy
+    assert bloodseed.shapes.after(s, 2, 64, 2, grass_snowy, .Up, AIR) == grass_block
+
+    // Vine keeps `up=true` when ceiling is solid, drops when all supports vanish.
+    let vine_up = bloodseed.states.of("vine[east=false,north=false,south=false,up=true,west=false]")
+    s.set(3, 66, 3, stone); s.set(3, 65, 3, vine_up)
+    assert bloodseed.shapes.after(s, 3, 65, 3, vine_up, .East, AIR) == vine_up
+    s.set(3, 66, 3, AIR)
+    assert bloodseed.shapes.after(s, 3, 65, 3, vine_up, .Up, AIR) == AIR
+
+    // Mushrooms survive only on mycelium, podzol and nylium (sky counts as full light).
+    let shroom = bloodseed.states.of("brown_mushroom")
+    for ok_ground in [bloodseed.states.of("mycelium[snowy=false]"), bloodseed.states.of("podzol[snowy=false]"), bloodseed.states.of("crimson_nylium"), bloodseed.states.of("warped_nylium")] {
+        s.set(4, 63, 4, ok_ground); s.set(4, 64, 4, shroom)
+        assert bloodseed.shapes.after(s, 4, 64, 4, shroom, .East, leaves) == shroom
+    }
+    s.set(4, 63, 4, stone)
+    assert bloodseed.shapes.after(s, 4, 64, 4, shroom, .East, leaves) == AIR
+
+    // Wall torch drops when backing turns to air; cocoa drops when jungle log disappears.
+    let wtorch = bloodseed.states.of("wall_torch[facing=east]")
+    s.set(6, 65, 6, AIR); s.set(7, 65, 6, wtorch)
+    assert bloodseed.shapes.after(s, 7, 65, 6, wtorch, .West, AIR) == AIR
+    let cocoa = bloodseed.states.of("cocoa[age=0,facing=north]")
+    s.set(7, 65, 8, AIR); s.set(7, 65, 9, cocoa)
+    assert bloodseed.shapes.after(s, 7, 65, 9, cocoa, .North, AIR) == AIR
+
+    // Stairs form an outer_right corner when stairs to the north face east (to the right).
+    let st_n = bloodseed.states.of("oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]")
+    let st_e = bloodseed.states.of("oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]")
+    let st_n_or = bloodseed.states.of("oak_stairs[facing=north,half=bottom,shape=outer_right,waterlogged=false]")
+    s.set(11, 64, 11, st_n); s.set(11, 64, 10, st_e); s.set(11, 64, 12, AIR)
+    assert bloodseed.shapes.after(s, 11, 64, 11, st_n, .North, st_e) == st_n_or
+}
+
+test "stamp geometry, parse_state and zero_pos" {
+    let tpl = bloodseed.templates.Template { size: (5, 3, 7), looks: [[]] }
+    let turns: [bloodseed.turns.Turn; 4] = [.None, .Right, .Half, .Left]
+    let mirrors: [bloodseed.turns.Mirror; 3] = [.None, .LeftRight, .FrontBack]
+    for m in mirrors { for t in turns {
+        let pivot: (i64, i64, i64) = (2, 0, 3)
+        let pos: (i64, i64, i64) = (10, 60, -20)
+        let b = bloodseed.stamp.box_of(tpl, pos, t, pivot, m)
+        let set = bloodseed.stamp.Settings { mirror: m, turn: t, pivot }
+        for x in 0..5i64 { for y in 0..3i64 { for z in 0..7i64 {
+            let (wx, wy, wz) = bloodseed.stamp.world_pos(pos, set, (x, y, z))
+            assert b.has(wx, wy, wz)
+        } } }
+        let z0 = bloodseed.stamp.zero_pos(pos, m, t, 5, 7)
+        let set0 = bloodseed.stamp.Settings { mirror: m, turn: t }
+        let b0 = set0.box_of(tpl, z0)
+        assert b0.x0 == pos.0 && b0.z0 == pos.2
+    } }
+    assert bloodseed.stamp.parse_state("minecraft:stone") == bloodseed.states.of("stone")
+    assert bloodseed.stamp.parse_state("minecraft:air]]") == AIR
+    assert bloodseed.stamp.parse_state("oak_stairs[facing=east]") == bloodseed.states.of("oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]")
+    assert bloodseed.stamp.parse_state("minecraft:barrel") == bloodseed.states.of("barrel[facing=north,open=false]")
+}
+
+test "stamp processors, waterlogging, known_shape and markers" {
+    let s = bloodseed.scene.Scene.new()
+    s.enter(1, 1, 0, 0)
+    let stone = bloodseed.states.of("stone")
+    let cobble = bloodseed.states.of("cobblestone")
+    let blackstone = bloodseed.states.of("blackstone")
+    let fence = bloodseed.states.of("oak_fence[east=false,north=false,south=false,waterlogged=false,west=false]")
+    let fence_w = bloodseed.states.of("oak_fence[east=false,north=false,south=false,waterlogged=true,west=false]")
+    let fence_e = bloodseed.states.of("oak_fence[east=true,north=false,south=false,waterlogged=false,west=false]")
+    let sblock = bloodseed.states.of("structure_block[mode=save]")
+    let jigsaw = bloodseed.states.of("jigsaw[orientation=down_east]")
+    let bone = bloodseed.states.of("bone_block[axis=y]")
+    let coal = bloodseed.states.of("coal_ore")
+
+    let tpl = bloodseed.templates.Template {
+        size: (4, 1, 1)
+        looks: [[
+            bloodseed.templates.Block { x: 0, y: 0, z: 0, state: cobble, data: .None }
+            bloodseed.templates.Block { x: 1, y: 0, z: 0, state: sblock, data: .Some(.Fields([("mode", .Text("DATA")), ("metadata", .Text("chest"))])) }
+            bloodseed.templates.Block { x: 2, y: 0, z: 0, state: jigsaw, data: .Some(.Fields([("final_state", .Text("minecraft:stone"))])) }
+            bloodseed.templates.Block { x: 3, y: 0, z: 0, state: fence, data: .None }
+        ]]
+    }
+    // Waterlogging + BlackstoneReplace + JigsawReplace + IgnoreStructureBlock + neighbour shape.
+    s.set(5, 64, 5, WATER)
+    s.set(6, 64, 5, stone)
+    let set = bloodseed.stamp.Settings {
+        processors: [bloodseed.stamp.Processor.ignore_structure_block(), .BlackstoneReplace, .JigsawReplace]
+    }
+    let r = bloodseed.java_random.Random.new(7)
+    assert bloodseed.stamp.place(tpl, mut s, (2, 64, 5), (2, 64, 5), mut set, mut r)
+    assert s.get(2, 64, 5) == blackstone
+    assert s.get(3, 64, 5) == AIR
+    assert s.get(4, 64, 5) == stone
+    // Fence at (5,64,5) was in water with stone on its east and west sides.
+    assert s.get(5, 64, 5) == bloodseed.states.of("oak_fence[east=true,north=false,south=false,waterlogged=true,west=true]")
+    let marks = bloodseed.stamp.data_markers(tpl, (2, 64, 5), mut set)
+    assert marks.len() == 1 && marks[0].0 == "chest" && marks[0].1 == 3
+
+    // known_shape: true skips neighbour connection pass; known_shape: false connects.
+    let ftpl = bloodseed.templates.Template { size: (1, 1, 1), looks: [[bloodseed.templates.Block { x: 0, y: 0, z: 0, state: fence, data: .None }]] }
+    s.set(10, 64, 10, AIR); s.set(11, 64, 10, stone)
+    let sk = bloodseed.stamp.Settings { known_shape: true }
+    assert bloodseed.stamp.place(ftpl, mut s, (10, 64, 10), (10, 64, 10), mut sk, mut r)
+    assert s.get(10, 64, 10) == fence
+    let su = bloodseed.stamp.Settings { known_shape: false }
+    assert bloodseed.stamp.place(ftpl, mut s, (10, 64, 10), (10, 64, 10), mut su, mut r)
+    assert s.get(10, 64, 10) == fence_e
+
+    // Flood-fill waterlogging from adjacent source + shared-random Rot (fossil pattern).
+    s.set(10, 64, 12, AIR); s.set(10, 64, 11, WATER)
+    let sw = bloodseed.stamp.Settings { known_shape: true }
+    assert bloodseed.stamp.place(ftpl, mut s, (10, 64, 12), (10, 64, 12), mut sw, mut r)
+    assert s.get(10, 64, 12) == fence_w
+
+    // Rules processor + LavaSubmerged + Rot with shared random.
+    let rtpl = bloodseed.templates.Template { size: (2, 1, 1), looks: [[
+        bloodseed.templates.Block { x: 0, y: 0, z: 0, state: bone, data: .None }
+        bloodseed.templates.Block { x: 1, y: 0, z: 0, state: fence, data: .None }
+    ]] }
+    s.set(3, 64, 12, LAVA)
+    let rs = bloodseed.stamp.Settings {
+        random: .Some(bloodseed.java_random.Random.new(123))
+        processors: [.Rules([bloodseed.stamp.Rule { input: .Block(bone), location: .Always, output: coal }]), .LavaSubmerged, .Rot(1.0)]
+    }
+    assert bloodseed.stamp.place(rtpl, mut s, (2, 64, 12), (2, 64, 12), mut rs, mut r)
+    assert s.get(2, 64, 12) == coal && s.get(3, 64, 12) == LAVA
+}
+
+test "ruins return none cleanly without a jar" {
+    let b = bloodseed.structures.Builder.new(42, .None)?
+    assert make_igloo(mut b, 0, 0)? is .None
+    assert make_shipwreck(mut b, 0, 0)? is .None
+    assert make_ocean_ruin(mut b, 0, 0)? is .None
+    assert make_ruined_portal(mut b, 0, 0)? is .None
+}

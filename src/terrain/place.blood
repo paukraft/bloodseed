@@ -9,12 +9,22 @@ pub fn chunk_seed(seed: u64, cx: i64, cz: i64) -> u64 {
     (cx * 16).to_u64() * a + (cz * 16).to_u64() * b ^ seed
 }
 
-/// Noise that is the same in all worlds. It thins out flowers and trees.
-pub struct Placer { info: bloodseed.noise.Octaves }
+pub struct Placer {
+    /// Noise that is the same in all worlds. It thins out flowers and trees.
+    info: bloodseed.noise.Octaves
+    /// The plans of fossils from the game's jar. Without them no fossil is placed.
+    fossils: Vec<bloodseed.templates.Template>
+}
 
 pub fn Placer.new() -> Placer {
     let r = bloodseed.java_random.Random.new(2345)
-    Placer { info: bloodseed.noise.Octaves.new(mut r, 1) }
+    Placer { info: bloodseed.noise.Octaves.new(mut r, 1), fossils: [] }
+}
+
+/// Reads the plans of fossils from the game.
+pub fn Placer.load_fossils(mut p: Placer, mut jar: bloodseed.templates.Jar) fails { bloodseed.templates.NotTheGame } {
+    p.fossils = []
+    for name in bloodseed.rocks.FOSSIL_NAMES { p.fossils.push(jar.plan(name.clone())?.to_owned()) }
 }
 
 /// The kinds of structures in each step. They come first, and the game counts on after them.
@@ -169,7 +179,7 @@ fn Placer.make(p: Placer, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_ra
         .Iceberg { state } => bloodseed.rocks.iceberg(state, mut s, mut r, x, y, z)
         .ForestRock { state } => bloodseed.rocks.forest_rock(state, mut s, mut r, x, y, z)
         .MonsterRoom => bloodseed.rocks.monster_room(mut s, mut r, x, y, z)
-        .Fossil => bloodseed.rocks.fossil(mut s, mut r, x, y, z)
+        .Fossil => bloodseed.rocks.fossil(p.fossils, mut s, mut r, x, y, z)
         .DesertWell => bloodseed.rocks.desert_well(mut s, x, y, z)
         .IceSpike => bloodseed.rocks.ice_spike(mut s, mut r, x, y, z)
         .BlueIce => bloodseed.rocks.blue_ice(mut s, mut r, x, y, z)

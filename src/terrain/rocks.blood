@@ -659,7 +659,42 @@ pub fn monster_room(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.R
     true
 }
 
-pub fn fossil(mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool { false }
+/// The 16 fossil template paths: 8 bone plans followed by their 8 coal-ore overlays.
+pub const FOSSIL_NAMES: [str; 16] = [
+    "fossil/spine_1", "fossil/spine_2", "fossil/spine_3", "fossil/spine_4"
+    "fossil/skull_1", "fossil/skull_2", "fossil/skull_3", "fossil/skull_4"
+    "fossil/spine_1_coal", "fossil/spine_2_coal", "fossil/spine_3_coal", "fossil/spine_4_coal"
+    "fossil/skull_1_coal", "fossil/skull_2_coal", "fossil/skull_3_coal", "fossil/skull_4_coal"
+]
+
+/// A buried bone-block and coal-ore fossil from the game's 16 fossil plans.
+pub fn fossil(fossils: [bloodseed.templates.Template], mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, _y: i64, z: i64) -> bool {
+    if fossils.len() < 16 { return false }
+    let turn = bloodseed.stamp.random_turn(mut r)
+    let k = r.below(8).to_u64()
+    let bone = fossils[k]
+    let coal = fossils[k + 8]
+    let (wx0, wz0) = (s.cx * 16 + x, s.cz * 16 + z)
+    let (cx, cz) = (wx0 >> 4, wz0 >> 4)
+    let clip = bloodseed.pieces.Box { x0: cx * 16, y0: 0, z0: cz * 16, x1: cx * 16 + 15, y1: 256, z1: cz * 16 + 15 }
+    let sz = bloodseed.stamp.size(bone, turn)
+    let dx = r.below((16 - sz.0).to_i32()).to_i64()
+    let dz = r.below((16 - sz.2).to_i32()).to_i64()
+    let min_y: i64 = 256
+    for ix in 0..sz.0 { for iz in 0..sz.2 {
+        let h = s.height(.OldFloor, x + ix + dx, z + iz + dz)
+        if h < min_y { min_y = h }
+    } }
+    let fy = std.num.max(min_y - 15 - r.below(10).to_i64(), 10i64)
+    let zero = bloodseed.stamp.zero_pos((wx0 + dx, fy, wz0 + dz), .None, turn, bone.size.0, bone.size.2)
+    let set = bloodseed.stamp.Settings { turn, clip: .Some(clip), random: .Some(r), processors: [.Rot(0.9)] }
+    let _ = bloodseed.stamp.place(bone, mut s, zero, zero, mut set, mut r)
+    if set.random is .Some(nr) { r = nr }
+    set.processors = [.Rot(0.1)]
+    let _ = bloodseed.stamp.place(coal, mut s, zero, zero, mut set, mut r)
+    if set.random is .Some(nr) { r = nr }
+    true
+}
 
 /// A sandstone well in the desert.
 pub fn desert_well(mut s: bloodseed.scene.Scene, x: i64, y_in: i64, z: i64) -> bool {

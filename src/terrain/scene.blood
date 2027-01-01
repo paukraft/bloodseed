@@ -43,7 +43,7 @@ pub struct Scene {
     /// each block: see `bloodseed.caves`.
     centres: [u8; 64]
     floods: Vec<[u64; 1024]>
-    /// For each chunk of the field the first layer above all cave air that was placed, which can be over everything else.
+    /// For each chunk of the field a layer above all cave air, which can be over everything else.
     caves: [u16; 64]
     /// The middle chunk in the field, and where the chunks around it start in a layer.
     slot: u64
@@ -226,6 +226,9 @@ pub fn Scene.load(mut s: Scene, i: i64, j: i64, w: bloodseed.terrain.World, c: b
         for x in 0..16u64 { s.biomes[to + x] = biomes[z * 16 + x] }
     }
     let top = s.ceiling(i, j)
+    // Cave air can be over the ground, where a cave took a whole hilltop away.
+    while top < 256 && !c.blocks[top << 8..(top + 16) << 8].all({ b => b == bloodseed.blocks.AIR }) { top += 16 }
+    s.caves[slot] = top.to_u16()
     for y in 0..std.num.max(top, old) { for z in 0..16u64 {
         states_of(c.blocks, y << 8 | z << 4).store_slice(mut s.blocks, y * LAYER.to_u64() + from + z * side)
     } }

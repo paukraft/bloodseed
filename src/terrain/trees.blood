@@ -8,26 +8,13 @@ const GRASS_SNOWY: u16 = bloodseed.states.of("grass_block[snowy=true]")
 const GRASS_PLAIN: u16 = bloodseed.states.of("grass_block[snowy=false]")
 const PODZOL_SNOWY: u16 = bloodseed.states.of("podzol[snowy=true]")
 const PODZOL_PLAIN: u16 = bloodseed.states.of("podzol[snowy=false]")
-const MYCELIUM_SNOWY: u16 = bloodseed.states.of("mycelium[snowy=true]")
-const MYCELIUM_PLAIN: u16 = bloodseed.states.of("mycelium[snowy=false]")
 const FARMLAND_FIRST: u16 = bloodseed.states.of("farmland[moisture=0]")
 const FARMLAND_LAST: u16 = bloodseed.states.of("farmland[moisture=7]")
 const WATER_FIRST: u16 = bloodseed.states.of("water[level=0]")
 const WATER_LAST: u16 = bloodseed.states.of("water[level=15]")
-const SNOW_FIRST: u16 = bloodseed.states.of("snow[layers=1]")
-const SNOW_LAST: u16 = bloodseed.states.of("snow[layers=8]")
-const SNOW_BLOCK: u16 = bloodseed.states.of("snow_block")
 
 const LEAVES_FIRST: u16 = bloodseed.states.of("oak_leaves[distance=1,persistent=true]")
 const LEAVES_LAST: u16 = bloodseed.states.of("dark_oak_leaves[distance=7,persistent=false]")
-const JUNGLE_LOG_X: u16 = bloodseed.states.of("jungle_log[axis=x]")
-const JUNGLE_LOG_Z: u16 = bloodseed.states.of("jungle_log[axis=z]")
-const STRIPPED_JUNGLE_LOG_X: u16 = bloodseed.states.of("stripped_jungle_log[axis=x]")
-const STRIPPED_JUNGLE_LOG_Z: u16 = bloodseed.states.of("stripped_jungle_log[axis=z]")
-const JUNGLE_WOOD_X: u16 = bloodseed.states.of("jungle_wood[axis=x]")
-const JUNGLE_WOOD_Z: u16 = bloodseed.states.of("jungle_wood[axis=z]")
-const STRIPPED_JUNGLE_WOOD_X: u16 = bloodseed.states.of("stripped_jungle_wood[axis=x]")
-const STRIPPED_JUNGLE_WOOD_Z: u16 = bloodseed.states.of("stripped_jungle_wood[axis=z]")
 
 const GRASS: u16 = bloodseed.states.of("grass")
 const DEAD_BUSH: u16 = bloodseed.states.of("dead_bush")
@@ -43,9 +30,6 @@ const VINE_EAST: u16 = bloodseed.states.of("vine[east=true,north=false,south=fal
 const VINE_WEST: u16 = bloodseed.states.of("vine[east=false,north=false,south=false,up=false,west=true]")
 const VINE_NORTH: u16 = bloodseed.states.of("vine[east=false,north=true,south=false,up=false,west=false]")
 const VINE_SOUTH: u16 = bloodseed.states.of("vine[east=false,north=false,south=true,up=false,west=false]")
-
-const COCOA_FIRST: u16 = bloodseed.states.of("cocoa[age=0,facing=north]")
-const COCOA_LAST: u16 = bloodseed.states.of("cocoa[age=2,facing=east]")
 
 /// Cocoa states indexed by [age][horizontal dir: 0=north, 1=east, 2=south, 3=west].
 const COCOA: [[u16; 4]; 3] = [
@@ -166,14 +150,6 @@ fn is_soil_or_farmland(st: u16) -> bool { is_soil(st) || (st >= FARMLAND_FIRST &
 /// Dirt, coarse dirt or podzol (already bare earth, left untouched by `set_dirt`).
 @inline(always)
 fn is_bare_dirt(st: u16) -> bool { st == DIRT || st == COARSE_DIRT || st == PODZOL_PLAIN || st == PODZOL_SNOWY }
-
-@inline(always)
-fn is_jungle_log(st: u16) -> bool {
-    (st >= JUNGLE_LOG_X && st <= JUNGLE_LOG_Z)
-        || (st >= STRIPPED_JUNGLE_LOG_X && st <= STRIPPED_JUNGLE_LOG_Z)
-        || (st >= JUNGLE_WOOD_X && st <= JUNGLE_WOOD_Z)
-        || (st >= STRIPPED_JUNGLE_WOOD_X && st <= STRIPPED_JUNGLE_WOOD_Z)
-}
 
 @inline(always)
 fn set_dirt(mut s: bloodseed.scene.Scene, x: i64, y: i64, z: i64) {
@@ -916,84 +892,16 @@ fn update_leaves(mut s: bloodseed.scene.Scene, box: Box, logs: Vec<Pos>, decos: 
     sh
 }
 
-@inline(always)
-fn is_snowy_top(st: u16) -> bool { st == SNOW_BLOCK || (st >= SNOW_FIRST && st <= SNOW_LAST) }
-
-@inline(always)
-fn vine_support(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, dir: u64) -> bool {
-    let opp = dir ^ 1
-    bloodseed.states.is(get_block(s, x + DX[dir], y + DY[dir], z + DZ[dir]), bloodseed.states.FULL_BLOCK | bloodseed.states.STURDY[opp])
-}
-
-fn vine_updated(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, st: u16) -> u16 {
-    // Bit layout in states.blood: east=16, north=8, south=4, up=2, west=1 (0 means true, 1 means false).
-    let off = (st - VINE_FIRST).to_u32()
-    let has_east = (off & 16) == 0
-    let has_north = (off & 8) == 0
-    let has_south = (off & 4) == 0
-    let has_up = (off & 2) == 0
-    let has_west = (off & 1) == 0
-
-    let above = get_block(s, x, y + 1, z)
-    let above_vine = is_vine(above)
-    let aoff = if above_vine { (above - VINE_FIRST).to_u32() } else { 31u32 }
-
-    if has_up { has_up = vine_support(s, x, y, z, 1) }
-    if has_north { has_north = vine_support(s, x, y, z, 2) || (above_vine && (aoff & 8) == 0) }
-    if has_east { has_east = vine_support(s, x, y, z, 5) || (above_vine && (aoff & 16) == 0) }
-    if has_south { has_south = vine_support(s, x, y, z, 3) || (above_vine && (aoff & 4) == 0) }
-    if has_west { has_west = vine_support(s, x, y, z, 4) || (above_vine && (aoff & 1) == 0) }
-
-    if !(has_east || has_north || has_south || has_up || has_west) { return AIR }
-    let n = (if has_east { 0u16 } else { 16 })
-        | (if has_north { 0u16 } else { 8 })
-        | (if has_south { 0u16 } else { 4 })
-        | (if has_up { 0u16 } else { 2 })
-        | (if has_west { 0u16 } else { 1 })
-    VINE_FIRST + n
-}
-
-/// Computes `BlockState.updateShape` for blocks that can change state around trees.
-fn update_one_shape(s: bloodseed.scene.Scene, x: i64, y: i64, z: i64, st: u16, dir: u64, neighbor: u16) -> u16 {
-    if st == GRASS_SNOWY || st == GRASS_PLAIN {
-        if dir == 1 { return if is_snowy_top(neighbor) { GRASS_SNOWY } else { GRASS_PLAIN } }
-        return st
-    }
-    if st == PODZOL_SNOWY || st == PODZOL_PLAIN {
-        if dir == 1 { return if is_snowy_top(neighbor) { PODZOL_SNOWY } else { PODZOL_PLAIN } }
-        return st
-    }
-    if st == MYCELIUM_SNOWY || st == MYCELIUM_PLAIN {
-        if dir == 1 { return if is_snowy_top(neighbor) { MYCELIUM_SNOWY } else { MYCELIUM_PLAIN } }
-        return st
-    }
-    if is_vine(st) {
-        if dir == 0 { return st }
-        return vine_updated(s, x, y, z, st)
-    }
-    if st >= SUNFLOWER_UPPER && st <= LARGE_FERN_LOWER {
-        // Half of a tall plant goes when the other half is gone. Upper and lower halves take turns in the list.
-        let lower = (st - SUNFLOWER_UPPER) % 2 == 1
-        if get_block(s, x, if lower { y + 1 } else { y - 1 }, z) == (if lower { st - 1 } else { st + 1 }) { return st }
-        return if !lower || dir == 1 { AIR } else { st }
-    }
-    if st >= COCOA_FIRST && st <= COCOA_LAST {
-        // Cocoa facing order in states.blood: north=0, south=1, west=2, east=3 -> Direction index 2, 3, 4, 5.
-        let face_dir = ((st - COCOA_FIRST) % 4).to_u64() + 2
-        if dir == face_dir && !is_jungle_log(get_block(s, x + DX[dir], y + DY[dir], z + DZ[dir])) { return AIR }
-        return st
-    }
-    st
-}
+const SIDES: [bloodseed.pieces.Side; 6] = [.Down, .Up, .North, .South, .West, .East]
 
 @inline(always)
 fn edge_face(mut s: bloodseed.scene.Scene, x1: i64, y1: i64, z1: i64, d: u64) {
     let (x2, y2, z2) = (x1 + DX[d], y1 + DY[d], z1 + DZ[d])
     let s1 = get_block(s, x1, y1, z1)
     let s2 = get_block(s, x2, y2, z2)
-    let u1 = update_one_shape(s, x1, y1, z1, s1, d, s2)
+    let u1 = bloodseed.shapes.after(s, x1, y1, z1, s1, SIDES[d], s2)
     if u1 != s1 && bloodseed.scene.inside(x1, y1, z1) { s.set(x1, y1, z1, u1) }
-    let u2 = update_one_shape(s, x2, y2, z2, s2, d ^ 1, u1)
+    let u2 = bloodseed.shapes.after(s, x2, y2, z2, s2, SIDES[d ^ 1], u1)
     if u2 != s2 && bloodseed.scene.inside(x2, y2, z2) { s.set(x2, y2, z2, u2) }
 }
 

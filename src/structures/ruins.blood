@@ -399,23 +399,34 @@ pub struct RuinedPortal {
     box: bloodseed.pieces.Box
 }
 
-fn portal_y(mut r: bloodseed.java_random.Random, mut h: bloodseed.heights.Heights, vp: PortalPlace, base_h: i64, y_span: i64, box0: bloodseed.pieces.Box) -> i64 {
+fn portal_y(mut r: bloodseed.java_random.Random, mut h: bloodseed.heights.Heights, vp: PortalPlace, base_h: i64, y_span: i64, box0: bloodseed.pieces.Box, hint_cx: i64, hint_cz: i64) -> i64 {
     let y = match vp {
         .InMountain => { let hi = base_h - y_span; if 70 < hi { rand_inc(mut r, 70, hi) } else { hi } }
         .Underground => { let hi = base_h - y_span; if 15 < hi { rand_inc(mut r, 15, hi) } else { hi } }
         .PartlyBuried => base_h - y_span + rand_inc(mut r, 2, 8)
         .OnLandSurface | .OnOceanFloor => base_h
     }
-    let corners: [(i64, i64); 4] = [(box0.x0, box0.z0), (box0.x1, box0.z0), (box0.x0, box0.z1), (box0.x1, box0.z1)]
+    let corners: [(i64, i64); 4] = [(box0.x0, box0.z0), (box0.x0, box0.z1), (box0.x1, box0.z0), (box0.x1, box0.z1)]
     let cols: [[u8; 256]; 4] = [[0u8; 256]; 4]
+    let done: [bool; 4] = [false; 4]
     let chunk = bloodseed.chunk.Chunk.new()
-    let (lcx, lcz, has): (i64, i64, bool) = (0, 0, false)
-    for k in 0..4u64 {
-        let (wx, wz) = corners[k]
-        let (cx, cz) = (wx >> 4, wz >> 4)
-        if !has || cx != lcx || cz != lcz { h.world.fill(cx, cz, .Noise, mut chunk); lcx = cx; lcz = cz; has = true }
-        let cidx = ((wz & 15) * 16 + (wx & 15)).to_u64()
-        for cy in 0..256u64 { cols[k][cy] = chunk.blocks[cy << 8 | cidx] }
+    // Visit the chunk already cached by `raw_height` first, then each remaining unique corner chunk once.
+    for pass in 0..5u64 {
+        let (tx, tz, found): (i64, i64, bool) = (hint_cx, hint_cz, false)
+        if pass == 0 {
+            for k in 0..4u64 { if (corners[k].0 >> 4) == hint_cx && (corners[k].1 >> 4) == hint_cz { found = true; break } }
+        } else {
+            for k in 0..4u64 { if !done[k] { tx = corners[k].0 >> 4; tz = corners[k].1 >> 4; found = true; break } }
+        }
+        if !found { continue }
+        h.world.fill(tx, tz, .Noise, mut chunk)
+        for k in 0..4u64 {
+            if !done[k] && (corners[k].0 >> 4) == tx && (corners[k].1 >> 4) == tz {
+                let cidx = ((corners[k].1 & 15) * 16 + (corners[k].0 & 15)).to_u64()
+                for cy in 0..256u64 { cols[k][cy] = chunk.blocks[cy << 8 | cidx] }
+                done[k] = true
+            }
+        }
     }
     let cy = y
     while cy > 15 {
@@ -469,7 +480,7 @@ pub fn make_ruined_portal(mut b: bloodseed.structures.Builder, x: i64, z: i64) -
     let ctr = box0.centre()
     let top: bloodseed.heights.Top = if vp == .OnOceanFloor { .Floor } else { .Surface }
     let base_h = b.heights.raw_height(ctr.0, ctr.2, top) - 1
-    let y = portal_y(mut r, mut b.heights, vp, base_h, box0.y1 - box0.y0 + 1, box0)
+    let y = portal_y(mut r, mut b.heights, vp, base_h, box0.y1 - box0.y0 + 1, box0, ctr.0 >> 4, ctr.2 >> 4)
     let pos = (x * 16, y, z * 16)
     if check_cold { cold = biome_temp(bloodseed.climate.OF[biome.to_u64()], pos.0, pos.1, pos.2) < 0.15 }
     .Some(RuinedPortal { name, pos, pivot, turn, mirror, place: vp, cold, mossiness, air_pocket, overgrown, vines, box: box0.moved(0, y, 0) })

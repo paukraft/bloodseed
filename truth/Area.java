@@ -20,6 +20,8 @@ public class Area extends Structures {
     /** What the game knows of each chunk before it makes any ground: which structures start there, and which reach into it. */
     final Map<Long, Object> plans = new HashMap<>();
     final Map<Long, Object> grounds = new HashMap<>();
+    /** The same ground again, only to ask for its height. */
+    final Map<Long, Object> spare = new HashMap<>();
 
     Area(long seed) throws Exception { super(seed); }
 
@@ -47,8 +49,10 @@ public class Area extends Structures {
     /** All that stands in a chunk: in each step the structures, then the features. */
     void fill(int cx, int cz, boolean structures, boolean features) throws Exception {
         Ground g = new Ground(cx, cz, 2, (x, z) -> {
-            Object chunk = grounds.get(key(x, z));
-            if (chunk == null) grounds.put(key(x, z), chunk = carved(x, z));
+            // A ruined portal can throw a few blocks two chunks far. In the game they are lost when that chunk is made later, here always.
+            Map<Long, Object> from = Math.abs(x - cx) > 1 || Math.abs(z - cz) > 1 ? spare : grounds;
+            Object chunk = from.get(key(x, z));
+            if (chunk == null) from.put(key(x, z), chunk = carved(x, z));
             return chunk;
         });
         Object biome = noiseBiome.invoke(source, (cx << 2) + 2, 2, (cz << 2) + 2), random = make(RN, new Class<?>[0]);
