@@ -38,7 +38,21 @@ public class Structures extends Features {
         Map<String, Object> out = new TreeMap<>();
         for (Map.Entry<?, ?> e : ((Map<?, ?>) method(C + "ProtoChunk", "getAllStarts()").invoke(chunk)).entrySet())
             if ((Boolean) method(SS, "isValid()").invoke(e.getValue())) out.put((String) method(SF, "getFeatureName()").invoke(e.getKey()), e.getValue());
+        for (Object s : out.values()) for (Object p : (List<?>) method(SS, "getPieces()").invoke(s))
+            if (type(G + "structure.PoolElementStructurePiece").isInstance(p)) renew(field(G + "structure.PoolElementStructurePiece", "element").get(p));
         return out;
+    }
+
+    static final Set<Object> renewed = Collections.newSetFromMap(new IdentityHashMap<>());
+
+    /** Trees and plants in villages are features too, and keep their lists from one village to the next. Here they start anew: see `fresh`. */
+    static void renew(Object element) throws Exception {
+        String pools = G + "feature.structures.";
+        if (type(pools + "ListPoolElement").isInstance(element)) for (Object e : (List<?>) field(pools + "ListPoolElement", "elements").get(element)) renew(e);
+        if (!type(pools + "FeaturePoolElement").isInstance(element) || !renewed.add(element)) return;
+        Object feature = ((java.util.function.Supplier<?>) field(pools + "FeaturePoolElement", "feature").get(element)).get();
+        java.util.function.Supplier<Object> s = () -> { try { return fresh(feature); } catch (Exception e) { throw new IllegalStateException(e); } };
+        set(element, pools + "FeaturePoolElement", "feature", s);
     }
 
     /** Lets the game know of one structure only, in every chunk that it touches. */

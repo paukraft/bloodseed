@@ -707,6 +707,11 @@ pub fn ice_patch(state: u16, base: i32, spread: i32, half: i32, instead: u16, mu
     s.get(x, h, z) == SNOW && round(state, base, spread, half, instead, mut s, mut r, x, h, z)
 }
 
+const SNOWY: [u16; 3] = [bloodseed.states.of("grass_block[snowy=true]"), bloodseed.states.of("podzol[snowy=true]"), bloodseed.states.of("mycelium[snowy=true]")]
+
+/// The same ground as if no snow lay on it. That state comes right after the other one.
+fn without_snow(state: u16) -> u16 { if state == SNOWY[0] || state == SNOWY[1] || state == SNOWY[2] { state + 1 } else { state } }
+
 @overflow(wrap)
 fn round(state: u16, base: i32, spread: i32, half: i32, instead: u16, mut s: bloodseed.scene.Scene, mut r: bloodseed.java_random.Random, x: i64, y: i64, z: i64) -> bool {
     let wide = bloodseed.place.between(base, spread, mut r).to_i64()
@@ -715,7 +720,7 @@ fn round(state: u16, base: i32, spread: i32, half: i32, instead: u16, mut s: blo
     for i in x - wide..=x + wide { for j in z - wide..=z + wide {
         if (i - x) * (i - x) + (j - z) * (j - z) > wide * wide { continue }
         for h in y - half.to_i64()..=y + half.to_i64() {
-            let cur = s.get(i, h, j)
+            let cur = without_snow(s.get(i, h, j))
             if cur == t[0] || cur == t[1] || (instead >= 2 && (cur == t[2] || cur == t[3] || cur == t[4] || cur == t[5] || cur == t[6])) {
                 s.set(i, h, j, state)
                 placed = true
