@@ -1,0 +1,57 @@
+/// How often a random world looks like Earth, to tell how long Minecraft's own code would have to try. Draws the coast of 10 x 6
+/// continent cells for one random seed after the other and tries Earth at 735 places and sizes in each, then finer around the best.
+///
+///   blood build bloodseed.bench_earth.main -o build/bench-earth && build/bench-earth NUMBER SECONDS
+///
+/// Prints how many maps it drew and how many reach each score, the share of Earth's land and theirs that lies on each other.
+/// One thread. Give every process another NUMBER.
+namespace bloodseed.bench_earth
+
+const CORNER: i64 = 100
+const WIDTH: u64 = 10
+const HEIGHT: u64 = 6
+const CELL: i64 = 4096
+/// Maps below this after a coarse look do not get the full one, and below the second no finer one.
+const PROMISING: f64 = 0.33
+const GOOD: f64 = 0.42
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        let (number, seconds): (u64, u64) = (0, 0)
+        try { number = std.num.parse_u64(a[0])?; seconds = std.num.parse_u64(a[1])? } catch { _ => { std.sys.Stdio.eprintln("bench-earth NUMBER SECONDS"); return 2 } }
+        let earth = bloodseed.figure.earth()
+        let places: Vec<bloodseed.earth.Placement> = []
+        for half in 12..17i64 {
+            let (w, h) = (half * CELL / 2, half * CELL / 4)
+            for x in 0..=(WIDTH.to_i64() * CELL - w) / 1024 { for z in 0..=(HEIGHT.to_i64() * CELL - h) / 1024 {
+                places.push(bloodseed.earth.Placement { scale: half.to_f64() / 2.0, x: CORNER * CELL + x * 1024, z: CORNER * CELL + z * 1024 })
+            } }
+        }
+        let targets = [bloodseed.score.Target.new(earth, p, CORNER, CORNER, WIDTH, HEIGHT) for p in places]
+        let coarse = [i for i in 0..places.len() if places[i].x % 2048 == 0 && places[i].z % 2048 == 0 && places[i].scale % 1.0 == 0.0]
+        let l = bloodseed.land.Land.new(CORNER, CORNER, WIDTH, HEIGHT)
+        let counts: [u64; 100] = [0; 100]
+        let (maps, state): (u64, u64) = (0, number)
+        let end = std.perf.now_ns() + seconds * 1000000000
+        while std.perf.now_ns() < end {
+            state = bloodseed.rng.step(state, maps)
+            let seed = state ^ (state >> 31)
+            l.start(seed)
+            l.continents()
+            let _ = l.to_2048()
+            let _ = l.to_1024()
+            let _ = l.to_512()
+            let map = l.to_256()
+            let (best, at): (f64, u64) = (0.0, 0)
+            for i in coarse { let s = targets[i].score(map); if s > best { best = s; at = i } }
+            if best > PROMISING { for i in 0..targets.len() { let s = targets[i].score(map); if s > best { best = s; at = i } } }
+            if best > GOOD { best = bloodseed.earthsearch.World { seed, place: places[at], score: best, least: 1.0, rank: best }.settle(earth, false).score }
+            counts[(best * 100.0).to_u64()] += 1
+            maps += 1
+        }
+        std.sys.Stdio.write_out("maps $maps\n") catch { _ => return 1 }
+        for i in 0..100u64 { if counts[i] > 0 { std.sys.Stdio.write_out("${if i < 10 { "0.0" } else { "0." }}$i ${counts[i]}\n") catch { _ => return 1 } } }
+    }
+    0
+}

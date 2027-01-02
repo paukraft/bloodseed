@@ -1,6 +1,6 @@
 # Benchmark
 
-Five questions, answered by Mojang's own code, by the seed tools we found, and by bloodseed. This folder is not part of
+Six questions, answered by Mojang's own code, by the seed tools we found, and by bloodseed. This folder is not part of
 the product.
 
 A to D were measured on 1 January 2027 on nine Boat machines at once, one round each: 8 threads of an AMD EPYC with AVX-512, 16 GB,
@@ -120,6 +120,29 @@ without AVX-512. Both sides make the chunks in the same order, because in the ga
 
     blood build bloodseed.golden_area.main -o build/area && build/area bench 32
     java -Xmx6g -cp truth/classes Area bench JAR MAP 32    # see truth/README.md
+
+## F. Finding Earth
+
+Maps that share 0.48 or more of their land with Earth (the land both have, divided by the land either has). In 1.6.4, 24,576 to
+32,768 blocks wide, 8 threads. The best one we ever found, the one in the film, has 0.559.
+
+| | found per second |
+|---|---|
+| Minecraft's own classes | less than 1 in 13 minutes, estimated |
+| **bloodseed** | **at least 400**, measured in three runs of 30 seconds |
+| times faster | more than 300,000, estimated. We say "over 100,000" |
+
+Minecraft can only draw one random world after the other, so the question is how rare such a map is. `earth.blood` drew the coasts
+of 100,226,473 random seeds, 10 x 6 continent cells each, and tried Earth at 735 places and sizes in every one: 63 reached 0.46, 12
+reached 0.47, and none 0.48. So with 95 % certainty it is rarer than 1 in 33 million. Minecraft needs 187 us for such a map (C),
+which makes 42,800 a second if 8 threads are 8 times as fast. Comparing the maps with Earth is free for Minecraft here.
+
+bloodseed stopped counting at the best 12,000 of each run, and the worst of these still had 0.489. It was measured on the
+machine of E, Minecraft's 187 us on the machines of C. bloodseed looks at the most promising places first and does not promise to
+find every good map.
+
+    blood build bloodseed.bench_earth.main -o build/bench-earth && build/bench-earth NUMBER SECONDS    # one thread
+    build/bloodseed earth --area --seconds 30 --threads 8 --keep 12000
 
 ## Same answers
 
